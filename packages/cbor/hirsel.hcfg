@@ -1,0 +1,13 @@
+pkg_v1.Package(
+    name: "hirsel.ai/cbor",
+    version: "1.0.0",
+    charge: ChargeV1,
+    sources: [("cbor.hirsel", "cbor")],
+    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    tests: Some(Tests(
+        sources: [("laws/cbor_laws.hirsel", "cbor_laws"), ("fixtures/appendix_rows.hirsel", "cbor_laws"), ("fixtures/cbor2_rows.hirsel", "cbor_laws")],
+        limit: 268435456,
+        grants: [],
+        runs: [],
+    )),
+)

@@ -1,0 +1,726 @@
+/// CBOR (RFC 8949) values. Negative integers carry the encoded magnitude n:
+/// the mathematical value is -1 - n, so n = 2^64 - 1 means -2^64.
+/// Float payloads are the IEEE bits at their width. Tags are never interpreted
+/// implicitly.
+pub type Value = Unsigned(u64) | Negative(u64) | ByteString(Bytes) | Text(String) | Array(List[
+    Value]) | Map(List[Entry]) | Tag(u64, Box[Value]) | Simple(u8) | Float16(u16) | Float32(u32)
+    | Float64(u64)
+
+pub type Entry {
+    key: Value,
+    value: Value
+}
+
+/// Caller bounds for one decode. `items` counts every decoded data item,
+/// including keys and array elements; one indefinite string is one item.
+/// `depth` counts edges below the root. `string_bytes` bounds each byte or
+/// text string after chunk concatenation.
+pub type Limits {
+    input_bytes: u64,
+    depth: u64,
+    items: u64,
+    string_bytes: u64
+}
+
+pub fn limits() -> Limits {
+    Limits(input_bytes: 1048576, depth: 128, items: 1048576, string_bytes: 1048576)
+}
+
+/// Input positions are zero-based byte offsets. `ReservedAdditionalInfo` is
+/// additional information 28, 29 or 30. `InvalidIndefinite` is additional
+/// information 31 on a major type without an indefinite form. `Trailing` is
+/// the offset of the first byte after one complete item.
+pub type Error = Truncated(at: u64, needed: u64) | ReservedAdditionalInfo(at: u64, info: u8)
+    | InvalidBreak(at: u64) | InvalidIndefinite(at: u64, major: u8) | BadUtf8(at: u64)
+    | DuplicateKey(at: u64) | InputLimit | DepthLimit(at: u64) | ItemLimit(at: u64)
+    | StringLimit(at: u64) | Malformed(at: u64) | Trailing(at: u64)
+
+pub type EncodeError = DuplicateMapKey()
+
+pub type Decoded {
+    value: Value,
+    end: u64
+}
+
+pub const SIMPLE_FALSE: u8 = 20
+pub const SIMPLE_TRUE: u8 = 21
+pub const SIMPLE_NULL: u8 = 22
+pub const SIMPLE_UNDEFINED: u8 = 23
+
+type Read {
+    at: u64,
+    items_left: u64,
+    depth_limit: u64,
+    string_limit: u64
+}
+
+/// Decodes one item and returns the offset after it. Indefinite lengths are
+/// accepted. The input slice itself is bounded before parsing.
+pub fn decode_prefix(input: Bytes, budget: Limits) -> Result[Decoded, Error] {
+    if list.len(input) > budget.input_bytes {
+        return Error(InputLimit)
+    }
+    let mut r = Read(at: 0, items_left: budget.items, depth_limit: budget.depth,
+        string_limit: budget.string_bytes)
+    let value = read_value(input, mut r, 0)?
+    Ok(Decoded(value: take value, end: r.at))
+}
+
+/// Decodes one item and refuses trailing bytes.
+pub fn decode(input: Bytes, budget: Limits) -> Result[Value, Error] {
+    let total = list.len(input)
+    let decoded = decode_prefix(input, budget)?
+    let Decoded(value: answer, end) = take decoded
+    if end != total {
+        Error(Trailing(at: end))
+    } else {
+        Ok(take answer)
+    }
+}
+
+fn read_byte(input: Bytes, mut r: Read) -> Result[u8, Error] {
+    if r.at >= list.len(input) {
+        return Error(Truncated(at: r.at, needed: 1))
+    }
+    let b = input[r.at]
+    r.at += 1
+    Ok(b)
+}
+
+fn read_uint(input: Bytes, mut r: Read, count: u64, start: u64) -> Result[u64, Error] {
+    if count > list.len(input) - r.at {
+        return Error(Truncated(at: r.at, needed: count))
+    }
+    let mut n: u64 = 0
+    for _ in 0 .. count {
+        n = (n << 8) | int.widen(input[r.at])
+        r.at += 1
+    }
+    let _ = start
+    Ok(n)
+}
+
+fn read_argument(input: Bytes, mut r: Read, info: u8, start: u64) -> Result[(u64, bool), Error] {
+    if info < 24 {
+        return Ok((int.widen(info), false))
+    }
+    if info == 24 {
+        return Ok((read_uint(input, mut r, 1, start)?, false))
+    }
+    if info == 25 {
+        return Ok((read_uint(input, mut r, 2, start)?, false))
+    }
+    if info == 26 {
+        return Ok((read_uint(input, mut r, 4, start)?, false))
+    }
+    if info == 27 {
+        return Ok((read_uint(input, mut r, 8, start)?, false))
+    }
+    if info == 31 {
+        return Ok((0, true))
+    }
+    Error(ReservedAdditionalInfo(at: start, info))
+}
+
+fn one_item(mut r: Read) -> Result[(), Error] {
+    if r.items_left == 0 {
+        return Error(ItemLimit(at: r.at))
+    }
+    r.items_left -= 1
+    Ok(())
+}
+
+fn child_depth(r: Read, depth: u64) -> Result[u64, Error] {
+    if depth >= r.depth_limit {
+        Error(DepthLimit(at: r.at))
+    } else {
+        Ok(depth + 1)
+    }
+}
+
+fn read_span(input: Bytes, mut r: Read, count: u64, string_start: u64) -> Result[Bytes, Error] {
+    if count > r.string_limit {
+        return Error(StringLimit(at: string_start))
+    }
+    if count > list.len(input) - r.at {
+        return Error(Truncated(at: r.at, needed: count))
+    }
+    let start = r.at
+    r.at += count
+    let mut out: Bytes = list.with_capacity(count)
+    list.append(mut out, list.slice(input, start, r.at))
+    Ok(take out)
+}
+
+fn text_of(take raw: Bytes, base: u64) -> Result[String, Error] {
+    if let Error(problem) = string.validate_utf8(raw) {
+        return Error(BadUtf8(at: base + problem.valid_up_to))
+    }
+    match string.from_utf8(take raw) {
+        Ok(text) => Ok(text),
+        Error(_) => fail("cbor: UTF-8 validation and conversion disagreed"),
+    }
+}
+
+fn read_indefinite_string(input: Bytes, mut r: Read, major: u8, first: u64) -> Result[Bytes,
+    Error] {
+    let mut out: Bytes = list.new()
+    loop {
+        if r.at >= list.len(input) {
+            return Error(Truncated(at: r.at, needed: 1))
+        }
+        if input[r.at] == 0xff {
+            r.at += 1
+            return Ok(take out)
+        }
+        let start = r.at
+        let initial = input[r.at]
+        r.at += 1
+        if initial >> 5 != major {
+            return Error(Malformed(at: start))
+        }
+        let info = initial & 31
+        if info == 31 {
+            return Error(InvalidIndefinite(at: start, major))
+        }
+        let (count, _) = read_argument(input, mut r, info, start)?
+        if count > r.string_limit - list.len(out) {
+            return Error(StringLimit(at: first))
+        }
+        let piece = read_span_without_string_cap(input, mut r, count, start)?
+        list.append(mut out, piece)
+    }
+}
+
+fn read_span_without_string_cap(input: Bytes, mut r: Read, count: u64, start: u64) -> Result[Bytes,
+    Error] {
+    if count > list.len(input) - r.at {
+        return Error(Truncated(at: r.at, needed: count))
+    }
+    let lo = r.at
+    r.at += count
+    let mut out: Bytes = list.with_capacity(count)
+    list.append(mut out, list.slice(input, lo, r.at))
+    let _ = start
+    Ok(take out)
+}
+
+fn same_span(input: Bytes, a: (u64, u64), b: (u64, u64)) -> bool {
+    a.1 - a.0 == b.1 - b.0 && list.compare_bytes(list.slice(input, a.0, a.1), list.slice(input,
+        b.0, b.1)) == Equal
+}
+
+fn duplicate_span(input: Bytes, spans: List[(u64, u64)], lo: u64, hi: u64) -> bool {
+    for span in spans {
+        if same_span(input, span, (lo, hi)) {
+            return true
+        }
+    }
+    false
+}
+
+fn read_value(input: Bytes, mut r: Read, depth: u64) -> Result[Value, Error] {
+    one_item(mut r)?
+    if r.at >= list.len(input) {
+        return Error(Truncated(at: r.at, needed: 1))
+    }
+    let start = r.at
+    let initial = input[r.at]
+    r.at += 1
+    if initial == 0xff {
+        return Error(InvalidBreak(at: start))
+    }
+    let major = initial >> 5
+    let info = initial & 31
+    let (argument, indefinite) = read_argument(input, mut r, info, start)?
+    match major {
+        0 => {
+            if indefinite {
+                return Error(InvalidIndefinite(at: start, major))
+            }
+            Ok(Unsigned(argument))
+        },
+        1 => {
+            if indefinite {
+                return Error(InvalidIndefinite(at: start, major))
+            }
+            Ok(Negative(argument))
+        },
+        2 => {
+            let raw = if indefinite {
+                read_indefinite_string(input, mut r, major, start)?
+            } else {
+                read_span(input, mut r, argument, start)?
+            }
+            Ok(ByteString(take raw))
+        },
+        3 => {
+            let raw = if indefinite {
+                read_indefinite_string(input, mut r, major, start)?
+            } else {
+                read_span(input, mut r, argument, start)?
+            }
+            let text = text_of(take raw, start)?
+            Ok(Text(text))
+        },
+        4 => {
+            let mut items: List[Value] = list.new()
+            if indefinite {
+                loop {
+                    if r.at >= list.len(input) {
+                        return Error(Truncated(at: r.at, needed: 1))
+                    }
+                    if input[r.at] == 0xff {
+                        r.at += 1
+                        break
+                    }
+                    let inner_depth = child_depth(r, depth)?
+                    list.push(mut items, read_value(input, mut r, inner_depth)?)
+                }
+            } else {
+                for _ in 0 .. argument {
+                    let inner_depth = child_depth(r, depth)?
+                    list.push(mut items, read_value(input, mut r, inner_depth)?)
+                }
+            }
+            Ok(Array(take items))
+        },
+        5 => {
+            let mut entries: List[Entry] = list.new()
+            let mut spans: List[(u64, u64)] = list.new()
+            let mut remaining = argument
+            loop {
+                if indefinite {
+                    if r.at >= list.len(input) {
+                        return Error(Truncated(at: r.at, needed: 1))
+                    }
+                    if input[r.at] == 0xff {
+                        r.at += 1
+                        break
+                    }
+                } else {
+                    if remaining == 0 {
+                        break
+                    }
+                    remaining -= 1
+                }
+                let inner_depth = child_depth(r, depth)?
+                let key_start = r.at
+                let key = read_value(input, mut r, inner_depth)?
+                let key_end = r.at
+                if duplicate_span(input, spans, key_start, key_end) {
+                    return Error(DuplicateKey(at: key_start))
+                }
+                list.push(mut spans, (key_start, key_end))
+                let item = read_value(input, mut r, inner_depth)?
+                list.push(mut entries, Entry(key: take key, value: take item))
+            }
+            Ok(Map(take entries))
+        },
+        6 => {
+            if indefinite {
+                return Error(InvalidIndefinite(at: start, major))
+            }
+            let inner_depth = child_depth(r, depth)?
+            let content = read_value(input, mut r, inner_depth)?
+            Ok(Tag(argument, box.new(take content)))
+        },
+        7 => {
+            if info < 24 {
+                Ok(Simple(int.narrow(argument)))
+            } else if info == 24 {
+                Ok(Simple(int.narrow(argument)))
+            } else if info == 25 {
+                Ok(Float16(int.narrow(argument)))
+            } else if info == 26 {
+                Ok(Float32(int.narrow(argument)))
+            } else if info == 27 {
+                Ok(Float64(argument))
+            } else {
+                Error(InvalidBreak(at: start))
+            }
+        },
+        _ => fail("cbor: impossible major type"),
+    }
+}
+
+fn put_head(mut out: Bytes, major: u8, argument: u64) {
+    let head = major << 5
+    if argument < 24 {
+        list.push(mut out, head | int.narrow(argument))
+    } else if argument <= 0xff {
+        list.push(mut out, head | 24)
+        list.push(mut out, int.narrow(argument))
+    } else if argument <= 0xffff {
+        list.push(mut out, head | 25)
+        let x: u16 = int.narrow(argument)
+        list.put_word_be(mut out, x)
+    } else if argument <= 0xffffffff {
+        list.push(mut out, head | 26)
+        let x: u32 = int.narrow(argument)
+        list.put_word_be(mut out, x)
+    } else {
+        list.push(mut out, head | 27)
+        list.put_word_be(mut out, argument)
+    }
+}
+
+fn round_shift(significand: u64, shift: u64) -> u64 {
+    if shift == 0 {
+        return significand
+    }
+    if shift >= 64 {
+        return 0
+    }
+    let quotient = significand >> shift
+    let remainder = significand & ((1u64 << shift) - 1)
+    let halfway = 1u64 << (shift - 1)
+    if remainder > halfway || remainder == halfway && quotient & 1 == 1 {
+        quotient + 1
+    } else {
+        quotient
+    }
+}
+
+pub fn half_to_float64_bits(half: u16) -> u64 {
+    let wide: u64 = int.widen(half)
+    let sign = (wide & 0x8000) << 48
+    let exponent = (wide >> 10) & 31
+    let fraction = wide & 0x3ff
+    if exponent == 0 {
+        if fraction == 0 {
+            return sign
+        }
+        let mut mantissa = fraction
+        let mut e: i64 = -14
+        while mantissa & 0x400 == 0 {
+            mantissa <<= 1
+            e -= 1
+        }
+        mantissa &= 0x3ff
+        let biased: u64 = int.narrow(e + 1023)
+        sign | (biased << 52) | (mantissa << 42)
+    } else if exponent == 31 {
+        sign | 0x7ff0000000000000 | (fraction << 42)
+    } else {
+        sign | ((exponent + 1008) << 52) | (fraction << 42)
+    }
+}
+
+fn float64_to_half_round(bits: u64) -> u16 {
+    let sign = (bits >> 63) << 15
+    let exponent = (bits >> 52) & 0x7ff
+    let fraction = bits & 0xfffffffffffff
+    if exponent == 0x7ff {
+        if fraction == 0 {
+            return int.narrow(sign | 0x7c00)
+        }
+        return int.narrow(sign | 0x7c00 | (fraction >> 42))
+    }
+    if exponent == 0 && fraction == 0 {
+        return int.narrow(sign)
+    }
+    let mut e: i64 = int.narrow(exponent)
+    e -= 1023
+    if exponent == 0 {
+        e = -1022
+    }
+    let significand = if exponent == 0 {
+        fraction
+    } else {
+        fraction | 0x10000000000000
+    }
+    if significand == 0 {
+        return int.narrow(sign)
+    }
+    if e > 15 {
+        return int.narrow(sign | 0x7c00)
+    }
+    if e >= -14 {
+        let rounded = round_shift(significand, 42)
+        let mut half_exponent: u64 = int.narrow(e + 15)
+        let mut mantissa = rounded
+        if mantissa == 0x800 {
+            mantissa = 0x400
+            half_exponent += 1
+        }
+        if half_exponent >= 31 {
+            return int.narrow(sign | 0x7c00)
+        }
+        return int.narrow(sign | (half_exponent << 10) | (mantissa & 0x3ff))
+    }
+    let shift_i = 28 - e
+    if shift_i >= 64 {
+        return int.narrow(sign)
+    }
+    let shift: u64 = int.narrow(shift_i)
+    let mantissa = round_shift(significand, shift)
+    int.narrow(sign | mantissa)
+}
+
+fn nan64_to32(bits: u64) -> Option[u32] {
+    let payload = bits & 0xfffffffffffff
+    if payload == 0 || payload & 0x1fffffff != 0 {
+        return None
+    }
+    let sign: u32 = int.narrow(bits >> 63)
+    Some((sign << 31) | 0x7f800000 | int.narrow(payload >> 29))
+}
+
+fn nan64_to16(bits: u64) -> Option[u16] {
+    let payload = bits & 0xfffffffffffff
+    if payload == 0 || payload & 0x3ffffffffff != 0 {
+        return None
+    }
+    let sign: u16 = int.narrow(bits >> 63)
+    Some((sign << 15) | 0x7c00 | int.narrow(payload >> 42))
+}
+
+fn nan32_to16(bits: u32) -> Option[u16] {
+    let payload = bits & 0x7fffff
+    if payload == 0 || payload & 0x1fff != 0 {
+        return None
+    }
+    let sign: u16 = int.narrow(bits >> 31)
+    Some((sign << 15) | 0x7c00 | int.narrow(payload >> 13))
+}
+
+fn float32_to_float64_bits(bits: u32) -> u64 {
+    let exponent = (bits >> 23) & 0xff
+    let fraction: u64 = int.widen(bits & 0x7fffff)
+    let sign: u64 = int.widen(bits >> 31)
+    if exponent == 0xff {
+        return (sign << 63) | 0x7ff0000000000000 | (fraction << 29)
+    }
+    float.to_bits64(float.widen(float.from_bits32(bits)))
+}
+
+fn float64_to_float32_round(bits: u64) -> u32 {
+    if (bits >> 52) & 0x7ff == 0x7ff && bits & 0xfffffffffffff != 0 {
+        let sign: u32 = int.narrow(bits >> 63)
+        return (sign << 31) | 0x7f800000 | int.narrow((bits & 0xfffffffffffff) >> 29)
+    }
+    float.to_bits32(float.narrow(float.from_bits64(bits)))
+}
+
+fn exact_half_from_float64(bits: u64) -> Option[u16] {
+    let half = float64_to_half_round(bits)
+    if half_to_float64_bits(half) == bits {
+        Some(half)
+    } else {
+        None
+    }
+}
+
+fn exact_float32_from_float64(bits: u64) -> Option[u32] {
+    let single = float64_to_float32_round(bits)
+    if float32_to_float64_bits(single) == bits {
+        Some(single)
+    } else {
+        None
+    }
+}
+
+fn exact_half_from_float32(bits: u32) -> Option[u16] {
+    let wide = float32_to_float64_bits(bits)
+    let half = float64_to_half_round(wide)
+    if half_to_float64_bits(half) == wide {
+        Some(half)
+    } else {
+        None
+    }
+}
+
+fn is_nan64(bits: u64) -> bool {
+    (bits >> 52) & 0x7ff == 0x7ff && bits & 0xfffffffffffff != 0
+}
+
+fn is_nan32(bits: u32) -> bool {
+    (bits >> 23) & 0xff == 0xff && bits & 0x7fffff != 0
+}
+
+fn put_float16(mut out: Bytes, bits: u16) {
+    list.push(mut out, 0xf9)
+    list.put_word_be(mut out, bits)
+}
+
+fn put_float32(mut out: Bytes, bits: u32) {
+    list.push(mut out, 0xfa)
+    list.put_word_be(mut out, bits)
+}
+
+fn put_float64(mut out: Bytes, bits: u64) {
+    list.push(mut out, 0xfb)
+    list.put_word_be(mut out, bits)
+}
+
+fn put_preferred_float32(mut out: Bytes, bits: u32) {
+    if is_nan32(bits) {
+        if let Some(half) = nan32_to16(bits) {
+            return put_float16(mut out, half)
+        }
+    } else if let Some(half) = exact_half_from_float32(bits) {
+        return put_float16(mut out, half)
+    }
+    put_float32(mut out, bits)
+}
+
+fn put_preferred_float64(mut out: Bytes, bits: u64) {
+    if is_nan64(bits) {
+        if let Some(half) = nan64_to16(bits) {
+            return put_float16(mut out, half)
+        }
+        if let Some(single) = nan64_to32(bits) {
+            return put_float32(mut out, single)
+        }
+    } else {
+        if let Some(half) = exact_half_from_float64(bits) {
+            return put_float16(mut out, half)
+        }
+        if let Some(single) = exact_float32_from_float64(bits) {
+            return put_float32(mut out, single)
+        }
+    }
+    put_float64(mut out, bits)
+}
+
+type KeyBytes {
+    encoded: Bytes,
+    index: u64
+}
+
+fn key_order(a: KeyBytes, b: KeyBytes) -> Order {
+    list.compare_bytes(a.encoded, b.encoded)
+}
+
+/// Encodes one value with RFC 8949 core deterministic encoding: shortest
+/// integers and lengths, definite lengths, preferred floats and map keys in
+/// bytewise lexicographic order. Duplicate encoded keys are refused.
+pub fn encode(value: Value) -> Result[Bytes, EncodeError] {
+    let mut out: Bytes = list.new()
+    encode_value(value, mut out)?
+    Ok(take out)
+}
+
+fn encode_value(value: Value, mut out: Bytes) -> Result[(), EncodeError] {
+    match value {
+        Unsigned(n) => put_head(mut out, 0, n),
+        Negative(n) => put_head(mut out, 1, n),
+        ByteString(raw) => {
+            put_head(mut out, 2, list.len(raw))
+            list.append(mut out, raw)
+        },
+        Text(text) => {
+            let raw = string.as_bytes(text)
+            put_head(mut out, 3, list.len(raw))
+            list.append(mut out, raw)
+        },
+        Array(items) => {
+            put_head(mut out, 4, list.len(items))
+            for item in items {
+                encode_value(item, mut out)?
+            }
+        },
+        Map(entries) => {
+            put_head(mut out, 5, list.len(entries))
+            let mut keys: List[KeyBytes] = list.new()
+            let mut index: u64 = 0
+            for entry in entries {
+                let encoded_key = encode(entry.key)?
+                list.push(mut keys, KeyBytes(encoded: take encoded_key, index: index))
+                index += 1
+            }
+            list.sort(mut keys, key_order)
+            let mut at: u64 = 0
+            while at < list.len(keys) {
+                if at > 0 && list.compare_bytes(keys[at - 1].encoded, keys[at].encoded) == Equal {
+                    return Error(DuplicateMapKey())
+                }
+                let key_index = keys[at].index
+                list.append(mut out, keys[at].encoded)
+                encode_value(entries[key_index].value, mut out)?
+                at += 1
+            }
+        },
+        Tag(number, content) => {
+            put_head(mut out, 6, number)
+            encode_value(content, mut out)?
+        },
+        Simple(number) => {
+            if number < 24 {
+                put_head(mut out, 7, int.widen(number))
+            } else {
+                list.push(mut out, 0xf8)
+                list.push(mut out, number)
+            }
+        },
+        Float16(bits) => put_float16(mut out, bits),
+        Float32(bits) => put_preferred_float32(mut out, bits),
+        Float64(bits) => put_preferred_float64(mut out, bits),
+    }
+    Ok(())
+}
+
+/// Strict well-formedness and validity check: exactly one item, within the
+/// caller's bounds, with no duplicate encoded map keys.
+pub fn well_formed(input: Bytes, budget: Limits) -> bool {
+    if let Ok(_) = decode(input, budget) {
+        true
+    } else {
+        false
+    }
+}
+
+pub fn tag0_text(value: Value) -> Option[View[String]] in value {
+    if let Tag(0, content) = value {
+        match content {
+            Text(text) => return Some(text),
+            _ => (),
+        }
+    }
+    None
+}
+
+pub fn tag1_epoch(value: Value) -> Option[View[Value]] in value {
+    if let Tag(1, content) = value {
+        match content {
+            Unsigned(_) => return Some(content),
+            Negative(_) => return Some(content),
+            Float16(_) => return Some(content),
+            Float32(_) => return Some(content),
+            Float64(_) => return Some(content),
+            _ => (),
+        }
+    }
+    None
+}
+
+pub fn tag2_positive_bignum(value: Value) -> Option[View[Bytes]] in value {
+    if let Tag(2, content) = value {
+        match content {
+            ByteString(raw) => return Some(raw),
+            _ => (),
+        }
+    }
+    None
+}
+
+pub fn tag3_negative_bignum(value: Value) -> Option[View[Bytes]] in value {
+    if let Tag(3, content) = value {
+        match content {
+            ByteString(raw) => return Some(raw),
+            _ => (),
+        }
+    }
+    None
+}
+
+pub fn tag24_encoded(value: Value) -> Option[View[Bytes]] in value {
+    if let Tag(24, content) = value {
+        match content {
+            ByteString(raw) => return Some(raw),
+            _ => (),
+        }
+    }
+    None
+}

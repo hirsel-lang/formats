@@ -1,0 +1,310 @@
+@test
+fn appendix_scalars_decode_and_encode_canonically() -> Result[(), String] {
+    roundtrip("00")?
+    roundtrip("1bffffffffffffffff")?
+    roundtrip("3bffffffffffffffff")?
+    roundtrip("f93e00")?
+    roundtrip("f5")?
+    roundtrip("f818")?
+    Ok(())
+}
+
+@test
+fn duplicate_map_keys_are_refused() -> Result[(), String] {
+    let input = unhex("a201020102")
+    if let Error(DuplicateKey(..)) = cbor.decode(input, cbor.limits()) {
+        Ok(())
+    } else {
+        Error(string.from("duplicate encoded key accepted"))
+    }
+}
+
+@test
+fn rfc8949_appendix_a_rows_decode_and_canonical_rows_roundtrip() -> Result[(), String] {
+    for row in appendix_rows() {
+        let input = unhex(row.hex)
+        let Ok(value) = cbor.decode(input, cbor.limits()) else {
+            return Error(string.from("RFC 8949 appendix row refused"))
+        }
+        if row.canonical {
+            let Ok(encoded) = cbor.encode(value) else {
+                return Error(string.from("RFC 8949 canonical value refused by encoder"))
+            }
+            if list.compare_bytes(encoded, input) != Equal {
+                return Error(string.from("RFC 8949 canonical encoding differed"))
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
+fn cbor2_generated_rows_decode_to_oracle_shape_and_deterministic_bytes() -> Result[(), String] {
+    for row in cbor2_rows() {
+        let input = unhex(row.hex)
+        let Ok(value) = cbor.decode(input, cbor.limits()) else {
+            return Error(string.from("cbor2 corpus row refused"))
+        }
+        let mut actual = string.new()
+        push_fingerprint(mut actual, value)
+        if actual != row.fingerprint {
+            let mut message = string.from("decoded shape differed from the cbor2 oracle: ")
+            string.push(mut message, row.hex)
+            return Error(take message)
+        }
+        let Ok(encoded) = cbor.encode(value) else {
+            return Error(string.from("cbor2 corpus value refused by encoder"))
+        }
+        if list.compare_bytes(encoded, input) != Equal {
+            let mut message = string.from("deterministic encoding differed from the cbor2 oracle: ")
+            string.push(mut message, row.hex)
+            string.push(mut message, " actual ")
+            string.push(mut message, std.hex.encode(encoded))
+            return Error(take message)
+        }
+    }
+    Ok(())
+}
+
+fn fingerprint(value: cbor.Value) -> String {
+    let mut out = string.new()
+    push_fingerprint(mut out, value)
+    take out
+}
+
+fn push_fingerprint(mut out: String, value: cbor.Value) {
+    match value {
+        Unsigned(n) => {
+            string.push_char(mut out, 'u')
+            string.push_u64(mut out, n)
+        },
+        Negative(n) => {
+            string.push_char(mut out, 'n')
+            string.push_u64(mut out, n)
+        },
+        ByteString(raw) => {
+            string.push_char(mut out, 'b')
+            string.push(mut out, std.hex.encode(raw))
+        },
+        Text(text) => {
+            string.push_char(mut out, 't')
+            string.push(mut out, std.hex.encode(string.as_bytes(text)))
+        },
+        Array(items) => {
+            string.push(mut out, "a[")
+            let mut first = true
+            for item in items {
+                if first {
+                    first = false
+                } else {
+                    string.push_char(mut out, ',')
+                }
+                push_fingerprint(mut out, item)
+            }
+            string.push_char(mut out, ']')
+        },
+        Map(entries) => {
+            string.push(mut out, "m{")
+            let mut first = true
+            for entry in entries {
+                if first {
+                    first = false
+                } else {
+                    string.push_char(mut out, ',')
+                }
+                push_fingerprint(mut out, entry.key)
+                string.push_char(mut out, '=')
+                push_fingerprint(mut out, entry.value)
+            }
+            string.push_char(mut out, '}')
+        },
+        Tag(number, content) => {
+            string.push_char(mut out, 'g')
+            string.push_u64(mut out, number)
+            string.push_char(mut out, '(')
+            push_fingerprint(mut out, content)
+            string.push_char(mut out, ')')
+        },
+        Simple(number) => {
+            string.push_char(mut out, 's')
+            string.push_u64(mut out, int.widen(number))
+        },
+        Float16(bits) => {
+            string.push_char(mut out, 'h')
+            string.push_uint(mut out, int.widen(bits), 16, 4, '0')
+        },
+        Float32(bits) => {
+            string.push_char(mut out, 'f')
+            string.push_uint(mut out, int.widen(bits), 16, 8, '0')
+        },
+        Float64(bits) => {
+            string.push_char(mut out, 'd')
+            string.push_uint(mut out, bits, 16, 16, '0')
+        },
+    }
+}
+
+@test
+fn malformed_inputs_have_typed_errors() -> Result[(), String] {
+    if let Error(Truncated(..)) = cbor.decode(unhex("18"), cbor.limits()) {} else {
+        return Error(string.from("truncation did not return Truncated"))
+    }
+    if let Error(ReservedAdditionalInfo(..)) = cbor.decode(unhex("1c"), cbor.limits()) {} else {
+        return Error(string.from("reserved additional information accepted"))
+    }
+    if let Error(InvalidBreak(..)) = cbor.decode(unhex("ff"), cbor.limits()) {} else {
+        return Error(string.from("lone break accepted"))
+    }
+    if let Error(InvalidIndefinite(..)) = cbor.decode(unhex("1f"), cbor.limits()) {} else {
+        return Error(string.from("indefinite integer accepted"))
+    }
+    if let Error(BadUtf8(..)) = cbor.decode(unhex("61ff"), cbor.limits()) {} else {
+        return Error(string.from("bad UTF-8 accepted"))
+    }
+    if let Error(Trailing(..)) = cbor.decode(unhex("0000"), cbor.limits()) {} else {
+        return Error(string.from("trailing bytes accepted"))
+    }
+    if let Error(Malformed(..)) = cbor.decode(unhex("5f6100ff"), cbor.limits()) {} else {
+        return Error(string.from("mixed indefinite string chunks accepted"))
+    }
+    if let Error(InvalidIndefinite(..)) = cbor.decode(unhex("5f5fff"), cbor.limits()) {} else {
+        return Error(string.from("nested indefinite string accepted"))
+    }
+    Ok(())
+}
+
+@test
+fn caller_bounds_are_enforced() -> Result[(), String] {
+    let base = cbor.limits()
+    if let Error(InputLimit) = cbor.decode(unhex("00"), cbor.Limits(input_bytes: 0,
+        depth: base.depth, items: base.items, string_bytes: base.string_bytes)) {} else {
+        return Error(string.from("input byte bound ignored"))
+    }
+    if let Error(DepthLimit(..)) = cbor.decode(unhex("818101"), cbor.Limits(input_bytes: base.input_bytes,
+        depth: 1, items: base.items, string_bytes: base.string_bytes)) {} else {
+        return Error(string.from("depth bound ignored"))
+    }
+    if let Error(ItemLimit(..)) = cbor.decode(unhex("820102"), cbor.Limits(input_bytes: base.input_bytes,
+        depth: base.depth, items: 2, string_bytes: base.string_bytes)) {} else {
+        return Error(string.from("item bound ignored"))
+    }
+    if let Error(StringLimit(..)) = cbor.decode(unhex("420102"), cbor.Limits(input_bytes: base.input_bytes,
+        depth: base.depth, items: base.items, string_bytes: 1)) {} else {
+        return Error(string.from("string byte bound ignored"))
+    }
+    if cbor.well_formed(unhex("5f41004101ff"), cbor.Limits(input_bytes: base.input_bytes,
+        depth: base.depth, items: base.items, string_bytes: 2)) != true {
+        return Error(string.from("concatenated indefinite string within bound refused"))
+    }
+    if let Error(StringLimit(..)) = cbor.decode(unhex("5f41004101ff"),
+        cbor.Limits(input_bytes: base.input_bytes, depth: base.depth, items: base.items,
+        string_bytes: 1)) {} else {
+        return Error(string.from("indefinite string byte bound ignored"))
+    }
+    Ok(())
+}
+
+@test
+fn map_keys_sort_by_encoded_bytes_and_duplicate_construction_is_refused() -> Result[(), String] {
+    let mut entries: List[cbor.Entry] = list.new()
+    list.push(mut entries, cbor.Entry(key: Unsigned(24), value: Unsigned(11)))
+    list.push(mut entries, cbor.Entry(key: ByteString(list.new()), value: Unsigned(12)))
+    list.push(mut entries, cbor.Entry(key: Unsigned(1), value: Unsigned(10)))
+    let Ok(encoded) = cbor.encode(Map(take entries)) else {
+        return Error(string.from("encoder refused unique keys"))
+    }
+    assert(list.compare_bytes(encoded, unhex("a3010a18180b400c")) == Equal,
+        "map keys were not in RFC 8949 lexicographic encoded-byte order")?
+
+    let mut duplicates: List[cbor.Entry] = list.new()
+    list.push(mut duplicates, cbor.Entry(key: Unsigned(1), value: Unsigned(2)))
+    list.push(mut duplicates, cbor.Entry(key: Unsigned(1), value: Unsigned(3)))
+    if let Error(DuplicateMapKey(..)) = cbor.encode(Map(take duplicates)) {
+        Ok(())
+    } else {
+        Error(string.from("encoder accepted duplicate constructed keys"))
+    }
+}
+
+@test
+fn preferred_float_encoding_narrows_only_exact_values() -> Result[(), String] {
+    let Ok(max_half) = cbor.encode(Float32(0x477fe000)) else {
+        return Error(string.from("float32 max-half refused"))
+    }
+    assert(list.compare_bytes(max_half, unhex("f97bff")) == Equal,
+        "exact float32 65504 did not narrow to half")?
+    let Ok(one_and_half) = cbor.encode(Float64(0x3ff8000000000000)) else {
+        return Error(string.from("float64 1.5 refused"))
+    }
+    assert(list.compare_bytes(one_and_half, unhex("f93e00")) == Equal,
+        "exact float64 1.5 did not narrow to half")?
+    let Ok(one_point_one) = cbor.encode(Float64(0x3ff199999999999a)) else {
+        return Error(string.from("float64 1.1 refused"))
+    }
+    assert(list.compare_bytes(one_point_one, unhex("fb3ff199999999999a")) == Equal,
+        "inexact float64 was narrowed")
+}
+
+@test
+fn known_tag_accessors_never_interpret_unknown_tags() -> Result[(), String] {
+    let Ok(tag0) = cbor.decode(unhex("c074323031332d30332d32315432303a30343a30305a"),
+        cbor.limits()) else {
+        return Error(string.from("tag0 row refused"))
+    }
+    let Some(text) = cbor.tag0_text(tag0) else {
+        return Error(string.from("tag0 accessor missed text"))
+    }
+    assert(text == "2013-03-21T20:04:00Z", "tag0 text changed")?
+
+    let Ok(tag1) = cbor.decode(unhex("c11a514b67b0"), cbor.limits()) else {
+        return Error(string.from("tag1 row refused"))
+    }
+    let Some(epoch) = cbor.tag1_epoch(tag1) else {
+        return Error(string.from("tag1 accessor missed integer epoch"))
+    }
+    assert(fingerprint(epoch) == "u1363896240", "tag1 epoch changed")?
+
+    let Ok(tag2) = cbor.decode(unhex("c249010000000000000000"), cbor.limits()) else {
+        return Error(string.from("tag2 row refused"))
+    }
+    let Some(positive) = cbor.tag2_positive_bignum(tag2) else {
+        return Error(string.from("tag2 accessor missed bytes"))
+    }
+    assert(list.compare_bytes(positive, unhex("010000000000000000")) == Equal,
+        "tag2 bytes changed")?
+
+    let Ok(tag24) = cbor.decode(unhex("d818456449455446"), cbor.limits()) else {
+        return Error(string.from("tag24 row refused"))
+    }
+    let Some(encoded) = cbor.tag24_encoded(tag24) else {
+        return Error(string.from("tag24 accessor missed bytes"))
+    }
+    assert(list.compare_bytes(encoded, unhex("6449455446")) == Equal, "tag24 bytes changed")?
+    if cbor.tag0_text(tag24) != None {
+        return Error(string.from("unknown tag interpreted as tag0"))
+    }
+    Ok(())
+}
+
+fn roundtrip(take hex: String) -> Result[(), String] {
+    let want = unhex(take hex)
+    let Ok(value) = cbor.decode(want, cbor.limits()) else {
+        return Error(string.from("decode refused an RFC 8949 appendix row"))
+    }
+    let Ok(encoded) = cbor.encode(value) else {
+        return Error(string.from("encode refused a decoded RFC 8949 value"))
+    }
+    assert(list.compare_bytes(encoded, want) == Equal, "canonical encoding differs from the RFC row")
+}
+
+fn unhex(hex: String) -> Bytes {
+    option.unwrap(std.hex.decode(string.into_bytes(clone(hex))))
+}
+
+fn assert(ok: bool, message: String) -> Result[(), String] {
+    if ok {
+        Ok(())
+    } else {
+        Error(string.from(message))
+    }
+}
