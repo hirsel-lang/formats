@@ -6,7 +6,7 @@ pkg_v1.Package(
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
     tests: Some(Tests(
         sources: [("laws/cbor_laws.hirsel", "cbor_laws"), ("fixtures/appendix_rows.hirsel", "cbor_laws"), ("fixtures/cbor2_rows.hirsel", "cbor_laws")],
-        limit: 268435456,
+        root_limit: Some(268435456),
         grants: [],
         runs: [],
     )),

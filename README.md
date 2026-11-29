@@ -7,7 +7,7 @@ its first package is [`hirsel.ai/cbor@1.0.0`](packages/cbor/).
 | --- | --- |
 | [hirsel.ai/cbor](packages/cbor/) | CBOR (RFC 8949) values, bounded decoding and deterministic encoding |
 
-Use the [Hirsel v0.4.1-pre release](https://github.com/hirsel-lang/hirsel/releases/tag/v0.4.1-pre).
+Use the [Hirsel v0.4.2-pre release](https://github.com/hirsel-lang/hirsel/releases/tag/v0.4.2-pre).
 Members depend only on toolchain `std@1` and request no authority.
 
 ## CBOR API
