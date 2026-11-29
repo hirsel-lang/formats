@@ -260,7 +260,12 @@ fn read_value(input: Bytes, mut r: Read, depth: u64) -> Result[Value, Error] {
             } else {
                 read_span(input, mut r, argument, start)?
             }
-            let text = text_of(take raw, start)?
+            let text_base = if indefinite {
+                start
+            } else {
+                r.at - list.len(raw)
+            }
+            let text = text_of(take raw, text_base)?
             Ok(Text(text))
         },
         4 => {

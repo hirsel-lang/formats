@@ -158,8 +158,8 @@ fn malformed_inputs_have_typed_errors() -> Result[(), String] {
     if let Error(InvalidIndefinite(..)) = cbor.decode(unhex("1f"), cbor.limits()) {} else {
         return Error(string.from("indefinite integer accepted"))
     }
-    if let Error(BadUtf8(..)) = cbor.decode(unhex("61ff"), cbor.limits()) {} else {
-        return Error(string.from("bad UTF-8 accepted"))
+    if let Error(BadUtf8(at: 1)) = cbor.decode(unhex("61ff"), cbor.limits()) {} else {
+        return Error(string.from("bad UTF-8 did not carry the offending byte offset"))
     }
     if let Error(Trailing(..)) = cbor.decode(unhex("0000"), cbor.limits()) {} else {
         return Error(string.from("trailing bytes accepted"))
