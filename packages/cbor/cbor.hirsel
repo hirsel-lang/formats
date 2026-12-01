@@ -32,8 +32,8 @@ pub fn limits() -> Limits {
 /// the offset of the first byte after one complete item.
 pub type Error = Truncated(at: u64, needed: u64) | ReservedAdditionalInfo(at: u64, info: u8)
     | InvalidBreak(at: u64) | InvalidIndefinite(at: u64, major: u8) | BadUtf8(at: u64)
-    | DuplicateKey(at: u64) | InputLimit | DepthLimit(at: u64) | ItemLimit(at: u64)
-    | StringLimit(at: u64) | Malformed(at: u64) | Trailing(at: u64)
+    | DuplicateKey(at: u64) | InputLimit | DepthLimit(at: u64) | ItemLimit(at: u64) | StringLimit(
+    at: u64) | Malformed(at: u64) | Trailing(at: u64)
 
 pub type EncodeError = DuplicateMapKey()
 
@@ -43,8 +43,11 @@ pub type Decoded {
 }
 
 pub const SIMPLE_FALSE: u8 = 20
+
 pub const SIMPLE_TRUE: u8 = 21
+
 pub const SIMPLE_NULL: u8 = 22
+
 pub const SIMPLE_UNDEFINED: u8 = 23
 
 type Read {
@@ -206,8 +209,8 @@ fn read_span_without_string_cap(input: Bytes, mut r: Read, count: u64, start: u6
 }
 
 fn same_span(input: Bytes, a: (u64, u64), b: (u64, u64)) -> bool {
-    a.1 - a.0 == b.1 - b.0 && list.compare_bytes(list.slice(input, a.0, a.1), list.slice(input,
-        b.0, b.1)) == Equal
+    a.1 - a.0 == b.1 - b.0 && list.compare_bytes(list.slice(input, a.0, a.1), list.slice(input, b.0,
+        b.1)) == Equal
 }
 
 fn duplicate_span(input: Bytes, spans: List[(u64, u64)], lo: u64, hi: u64) -> bool {

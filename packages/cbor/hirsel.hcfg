@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/cbor",
-    version: "1.0.0",
+    version: "1.0.1",
     description: Some("Bounded CBOR decoding and deterministic encoding."),
     charge: ChargeV1,
     sources: [("cbor.hirsel", "cbor")],

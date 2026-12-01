@@ -1,10 +1,10 @@
 hirsel.laws 1
-hirsel.ai/cbor@1/cbor_laws/appendix_scalars_decode_and_encode_canonically src=3fe96f065f5bc43b sig=062937a62b7d94a4 run=1ddd99282e86b5b8 bug=- oracle=- rows=-
-hirsel.ai/cbor@1/cbor_laws/caller_bounds_are_enforced src=309006e13c875bbb sig=71b7e6d332f44b75 run=1ddd99282e86b5b8 bug=- oracle=- rows=-
-hirsel.ai/cbor@1/cbor_laws/cbor2_generated_rows_decode_to_oracle_shape_and_deterministic_bytes src=5fee1af55b5b1e25 sig=f1a4f7db63bec588 run=1ddd99282e86b5b8 bug=- oracle=- rows=-
+hirsel.ai/cbor@1/cbor_laws/appendix_scalars_decode_and_encode_canonically src=59d8a8fb40a3d4e0 sig=062937a62b7d94a4 run=1ddd99282e86b5b8 bug=- oracle=- rows=-
+hirsel.ai/cbor@1/cbor_laws/caller_bounds_are_enforced src=0ac1a768b8b13e69 sig=71b7e6d332f44b75 run=1ddd99282e86b5b8 bug=- oracle=- rows=-
+hirsel.ai/cbor@1/cbor_laws/cbor2_generated_rows_decode_to_oracle_shape_and_deterministic_bytes src=98eb1588706168d3 sig=f1a4f7db63bec588 run=1ddd99282e86b5b8 bug=- oracle=- rows=-
 hirsel.ai/cbor@1/cbor_laws/duplicate_map_keys_are_refused src=951bab678df36678 sig=b9c7bdf914b18709 run=1ddd99282e86b5b8 bug=- oracle=- rows=-
-hirsel.ai/cbor@1/cbor_laws/known_tag_accessors_never_interpret_unknown_tags src=1bd14ba33d6b8da3 sig=bcee19678c9c7592 run=1ddd99282e86b5b8 bug=- oracle=- rows=-
+hirsel.ai/cbor@1/cbor_laws/known_tag_accessors_never_interpret_unknown_tags src=eb8ac838ce7a33cf sig=bcee19678c9c7592 run=1ddd99282e86b5b8 bug=- oracle=- rows=-
 hirsel.ai/cbor@1/cbor_laws/malformed_inputs_have_typed_errors src=b0c4c410f168b1ec sig=b9c7bdf914b18709 run=1ddd99282e86b5b8 bug=- oracle=- rows=-
-hirsel.ai/cbor@1/cbor_laws/map_keys_sort_by_encoded_bytes_and_duplicate_construction_is_refused src=25ec985d0f2ca924 sig=e27d4104c1cb7e3c run=1ddd99282e86b5b8 bug=- oracle=- rows=-
+hirsel.ai/cbor@1/cbor_laws/map_keys_sort_by_encoded_bytes_and_duplicate_construction_is_refused src=03bed2ed0d029bdc sig=e27d4104c1cb7e3c run=1ddd99282e86b5b8 bug=- oracle=- rows=-
 hirsel.ai/cbor@1/cbor_laws/preferred_float_encoding_narrows_only_exact_values src=75085280b9ee5de8 sig=8aa65d3b9c3a51d7 run=1ddd99282e86b5b8 bug=- oracle=- rows=-
-hirsel.ai/cbor@1/cbor_laws/rfc8949_appendix_a_rows_decode_and_canonical_rows_roundtrip src=8bf5d01f5195a19e sig=39fe0342bdfe09c0 run=1ddd99282e86b5b8 bug=- oracle=- rows=-
+hirsel.ai/cbor@1/cbor_laws/rfc8949_appendix_a_rows_decode_and_canonical_rows_roundtrip src=61c54d12c879166c sig=39fe0342bdfe09c0 run=1ddd99282e86b5b8 bug=- oracle=- rows=-

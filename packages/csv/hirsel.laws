@@ -1,0 +1,19 @@
+hirsel.laws 1
+hirsel.ai/csv@1/csv_laws/bad_read_cr src=7f7aeb981a8273a6 sig=6bdc6078e2e67d3b run=c2c0c6612d4cbb79 bug=- oracle=- rows=-
+hirsel.ai/csv@1/csv_laws/bad_read_lf src=3b02fa8dbb3408a6 sig=6bdc6078e2e67d3b run=c2c0c6612d4cbb79 bug=- oracle=- rows=-
+hirsel.ai/csv@1/csv_laws/bad_read_non_ascii src=b528485354add754 sig=6bdc6078e2e67d3b run=c2c0c6612d4cbb79 bug=- oracle=- rows=-
+hirsel.ai/csv@1/csv_laws/bad_read_quote src=26c865f133f7aa4e sig=6bdc6078e2e67d3b run=c2c0c6612d4cbb79 bug=- oracle=- rows=-
+hirsel.ai/csv@1/csv_laws/bad_write_delimiter src=721e9b1819680e23 sig=30000e73ff906723 run=c2c0c6612d4cbb79 bug=- oracle=- rows=-
+hirsel.ai/csv@1/csv_laws/binary_field src=88bdd883e42fe8d1 sig=fc72921c595aec4e run=c2c0c6612d4cbb79 bug=- oracle=- rows=-
+hirsel.ai/csv@1/csv_laws/csv_spectrum src=f3bc1b011d7b9546 sig=4123dcd02025e75e run=c2c0c6612d4cbb79 bug=- oracle=- rows=-
+hirsel.ai/csv@1/csv_laws/every_split src=859a6999cc2dc1ce sig=0d4e9685aa982870 run=c2c0c6612d4cbb79 bug=- oracle=- rows=-
+hirsel.ai/csv@1/csv_laws/field_markers_cross_blocks src=160e4b398183392b sig=d792dd77f2faa0c4 run=c2c0c6612d4cbb79 bug=- oracle=- rows=-
+hirsel.ai/csv@1/csv_laws/go_reader src=76fdaed53be19692 sig=b0c7fed9c9dea7f9 run=c2c0c6612d4cbb79 bug=- oracle=- rows=-
+hirsel.ai/csv@1/csv_laws/go_writer src=95deb08115d85e36 sig=7d891e6f495620ec run=c2c0c6612d4cbb79 bug=- oracle=- rows=-
+hirsel.ai/csv@1/csv_laws/grammar_offsets src=083ba2065f4e2687 sig=c78eca4d3d9a6cd9 run=c2c0c6612d4cbb79 bug=- oracle=- rows=-
+hirsel.ai/csv@1/csv_laws/invalid_utf8_is_atomic src=9bbcdaf01658c95c sig=946252581c94e54f run=c2c0c6612d4cbb79 bug=- oracle=- rows=-
+hirsel.ai/csv@1/csv_laws/python_reader src=2e4a2d450eef1c70 sig=b0c7fed9c9dea7f9 run=c2c0c6612d4cbb79 bug=- oracle=- rows=-
+hirsel.ai/csv@1/csv_laws/python_writer src=bc4fed2e9e730d25 sig=7d891e6f495620ec run=c2c0c6612d4cbb79 bug=- oracle=- rows=-
+hirsel.ai/csv@1/csv_laws/raw_quoted_span src=47699440df557443 sig=1f6b38ae1bc95c91 run=c2c0c6612d4cbb79 bug=- oracle=- rows=-
+hirsel.ai/csv@1/csv_laws/rust_csv_reader src=2f87db610006c52d sig=4123dcd02025e75e run=c2c0c6612d4cbb79 bug=- oracle=- rows=-
+hirsel.ai/csv@1/csv_laws/writer_round_trip src=b811691734be2095 sig=1f0a4ff4d4e93a59 run=c2c0c6612d4cbb79 bug=- oracle=- rows=-

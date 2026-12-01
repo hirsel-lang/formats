@@ -42,6 +42,7 @@ pin can deduplicate it onto `hirsel.ai/cbor`.
 hirsel test packages/cbor --locked --rerun --test-timeout 300
 hirsel laws check packages/cbor --locked
 hirsel test packages/csv --locked --rerun --test-timeout 300
+hirsel laws check packages/csv --locked
 tools/check-packed
 ```
 
@@ -56,3 +57,10 @@ recorded `hirsel audit --json` authority card: the package verdict must remain
 See [CBOR fixture provenance and tallies](packages/cbor/fixtures/README.md),
 [CSV fixture provenance](packages/csv/fixtures/README.md),
 [third-party notices](NOTICES.md), and the [manual/timer/tag-only workflow](.github/workflows/laws.yml).
+
+## Releases
+
+Each member releases on its own version. The manual
+[publish workflow](.github/workflows/publish.yml) publishes one named member;
+bump that member's `version` whenever its packed content changes, because a
+published version is never replaced.

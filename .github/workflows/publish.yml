@@ -1,6 +1,12 @@
 name: Publish to Hirsel registry
 on:
   workflow_dispatch:
+    inputs:
+      package:
+        description: Member to publish (each member releases on its own version)
+        required: true
+        type: choice
+        options: [cbor, csv]
 
 permissions:
   id-token: write
@@ -60,14 +66,18 @@ jobs:
           HCFG
           printf 'XDG_CONFIG_HOME=%s\n' "$XDG_CONFIG_HOME" >> "$GITHUB_ENV"
       - name: Check the law lock
-        run: hirsel laws check packages/cbor --locked
+        run: hirsel laws check "packages/$PACKAGE" --locked
+        env:
+          PACKAGE: ${{ inputs.package }}
       - name: Run the package tests
-        run: |
-          hirsel test packages/cbor --locked --rerun --test-timeout 300 -j 2
-          hirsel test packages/csv --locked --rerun --test-timeout 300 -j 2
+        run: hirsel test "packages/$PACKAGE" --locked --rerun --test-timeout 300 -j 2
+        env:
+          PACKAGE: ${{ inputs.package }}
       - name: Publish the release
+        env:
+          PACKAGE: ${{ inputs.package }}
         run: |
-          hirsel registry publish --workspace \
+          hirsel registry publish "packages/$PACKAGE" \
             --oidc-subject subject.json \
             --oidc-token-command ./oidc-token.sh \
             --source-commit "$GITHUB_SHA"

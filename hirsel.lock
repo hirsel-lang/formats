@@ -3,7 +3,7 @@ version = 2
 
 [[package]]
 id = "hirsel.ai/cbor@1"
-version = "1.0.0"
+version = "1.0.1"
 source = "member:packages/cbor"
 edges = ["std@1"]
 

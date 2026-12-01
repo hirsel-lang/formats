@@ -40,5 +40,6 @@ jobs:
           hirsel test packages/cbor --locked --rerun --test-timeout 300
           hirsel test packages/csv --locked --rerun --test-timeout 300
           hirsel laws check packages/cbor --locked
+          hirsel laws check packages/csv --locked
       - name: Check the packed consumer and authority card
         run: tools/check-packed

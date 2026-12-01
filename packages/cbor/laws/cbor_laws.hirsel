@@ -180,24 +180,27 @@ fn caller_bounds_are_enforced() -> Result[(), String] {
         depth: base.depth, items: base.items, string_bytes: base.string_bytes)) {} else {
         return Error(string.from("input byte bound ignored"))
     }
-    if let Error(DepthLimit(..)) = cbor.decode(unhex("818101"), cbor.Limits(input_bytes: base.input_bytes,
-        depth: 1, items: base.items, string_bytes: base.string_bytes)) {} else {
+    if let Error(DepthLimit(..)) = cbor.decode(unhex("818101"), cbor.Limits(
+        input_bytes: base.input_bytes, depth: 1, items: base.items,
+        string_bytes: base.string_bytes)) {} else {
         return Error(string.from("depth bound ignored"))
     }
-    if let Error(ItemLimit(..)) = cbor.decode(unhex("820102"), cbor.Limits(input_bytes: base.input_bytes,
-        depth: base.depth, items: 2, string_bytes: base.string_bytes)) {} else {
+    if let Error(ItemLimit(..)) = cbor.decode(unhex("820102"), cbor.Limits(
+        input_bytes: base.input_bytes, depth: base.depth, items: 2,
+        string_bytes: base.string_bytes)) {} else {
         return Error(string.from("item bound ignored"))
     }
-    if let Error(StringLimit(..)) = cbor.decode(unhex("420102"), cbor.Limits(input_bytes: base.input_bytes,
-        depth: base.depth, items: base.items, string_bytes: 1)) {} else {
+    if let Error(StringLimit(..)) = cbor.decode(unhex("420102"), cbor.Limits(
+        input_bytes: base.input_bytes, depth: base.depth, items: base.items,
+        string_bytes: 1)) {} else {
         return Error(string.from("string byte bound ignored"))
     }
     if cbor.well_formed(unhex("5f41004101ff"), cbor.Limits(input_bytes: base.input_bytes,
         depth: base.depth, items: base.items, string_bytes: 2)) != true {
         return Error(string.from("concatenated indefinite string within bound refused"))
     }
-    if let Error(StringLimit(..)) = cbor.decode(unhex("5f41004101ff"),
-        cbor.Limits(input_bytes: base.input_bytes, depth: base.depth, items: base.items,
+    if let Error(StringLimit(..)) = cbor.decode(unhex("5f41004101ff"), cbor.Limits(
+        input_bytes: base.input_bytes, depth: base.depth, items: base.items,
         string_bytes: 1)) {} else {
         return Error(string.from("indefinite string byte bound ignored"))
     }
@@ -215,7 +218,6 @@ fn map_keys_sort_by_encoded_bytes_and_duplicate_construction_is_refused() -> Res
     }
     assert(list.compare_bytes(encoded, unhex("a3010a18180b400c")) == Equal,
         "map keys were not in RFC 8949 lexicographic encoded-byte order")?
-
     let mut duplicates: List[cbor.Entry] = list.new()
     list.push(mut duplicates, cbor.Entry(key: Unsigned(1), value: Unsigned(2)))
     list.push(mut duplicates, cbor.Entry(key: Unsigned(1), value: Unsigned(3)))
@@ -255,7 +257,6 @@ fn known_tag_accessors_never_interpret_unknown_tags() -> Result[(), String] {
         return Error(string.from("tag0 accessor missed text"))
     }
     assert(text == "2013-03-21T20:04:00Z", "tag0 text changed")?
-
     let Ok(tag1) = cbor.decode(unhex("c11a514b67b0"), cbor.limits()) else {
         return Error(string.from("tag1 row refused"))
     }
@@ -263,7 +264,6 @@ fn known_tag_accessors_never_interpret_unknown_tags() -> Result[(), String] {
         return Error(string.from("tag1 accessor missed integer epoch"))
     }
     assert(fingerprint(epoch) == "u1363896240", "tag1 epoch changed")?
-
     let Ok(tag2) = cbor.decode(unhex("c249010000000000000000"), cbor.limits()) else {
         return Error(string.from("tag2 row refused"))
     }
@@ -272,7 +272,6 @@ fn known_tag_accessors_never_interpret_unknown_tags() -> Result[(), String] {
     }
     assert(list.compare_bytes(positive, unhex("010000000000000000")) == Equal,
         "tag2 bytes changed")?
-
     let Ok(tag24) = cbor.decode(unhex("d818456449455446"), cbor.limits()) else {
         return Error(string.from("tag24 row refused"))
     }
@@ -294,7 +293,8 @@ fn roundtrip(take hex: String) -> Result[(), String] {
     let Ok(encoded) = cbor.encode(value) else {
         return Error(string.from("encode refused a decoded RFC 8949 value"))
     }
-    assert(list.compare_bytes(encoded, want) == Equal, "canonical encoding differs from the RFC row")
+    assert(list.compare_bytes(encoded, want) == Equal,
+        "canonical encoding differs from the RFC row")
 }
 
 fn unhex(hex: String) -> Bytes {
