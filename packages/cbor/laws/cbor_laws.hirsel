@@ -59,7 +59,7 @@ fn cbor2_generated_rows_decode_to_oracle_shape_and_deterministic_bytes() -> Resu
             let mut message = string.from("deterministic encoding differed from the cbor2 oracle: ")
             string.push(mut message, row.hex)
             string.push(mut message, " actual ")
-            string.push(mut message, std.hex.encode(encoded))
+            std.hex.encode(mut message, encoded)
             return Error(take message)
         }
     }
@@ -84,11 +84,11 @@ fn push_fingerprint(mut out: String, value: cbor.Value) {
         },
         ByteString(raw) => {
             string.push_char(mut out, 'b')
-            string.push(mut out, std.hex.encode(raw))
+            std.hex.encode(mut out, raw)
         },
         Text(text) => {
             string.push_char(mut out, 't')
-            string.push(mut out, std.hex.encode(string.as_bytes(text)))
+            std.hex.encode(mut out, string.as_bytes(text))
         },
         Array(items) => {
             string.push(mut out, "a[")
@@ -298,7 +298,11 @@ fn roundtrip(take hex: String) -> Result[(), String] {
 }
 
 fn unhex(hex: String) -> Bytes {
-    option.unwrap(std.hex.decode(string.into_bytes(clone(hex))))
+    let mut raw: Bytes = list.new()
+    if !std.hex.decode(mut raw, string.into_bytes(clone(hex))) {
+        fail("a fixture row is not base16")
+    }
+    raw
 }
 
 fn assert(ok: bool, message: String) -> Result[(), String] {

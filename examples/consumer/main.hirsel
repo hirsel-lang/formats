@@ -1,5 +1,8 @@
 pub fn main() -> Result[(), Exit] {
-    let input = option.unwrap(std.hex.decode(b"a26161016162820203"))
+    let mut input: Bytes = list.new()
+    if !std.hex.decode(mut input, b"a26161016162820203") {
+        return Error(Exit(status: 1))
+    }
     let budget = cbor.limits()
     let Ok(value) = cbor.decode(input, budget) else {
         return Error(Exit(status: 1))
@@ -37,11 +40,11 @@ fn push_fingerprint(mut out: String, value: cbor.Value) {
         },
         ByteString(raw) => {
             string.push_char(mut out, 'b')
-            string.push(mut out, std.hex.encode(raw))
+            std.hex.encode(mut out, raw)
         },
         Text(text) => {
             string.push_char(mut out, 't')
-            string.push(mut out, std.hex.encode(string.as_bytes(text)))
+            std.hex.encode(mut out, string.as_bytes(text))
         },
         Array(items) => {
             string.push(mut out, "a[")

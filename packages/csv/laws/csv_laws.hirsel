@@ -188,11 +188,10 @@ fn field_markers_cross_blocks_holds() -> bool {
     let d = dialect(b';', true)
     let mut fields: List[csv.Field] = list.new()
     for n in 0u64 .. 80 {
-        let prefix = string.repeat("x", n)
         let mut input = string.from("\"")
-        string.push(mut input, prefix)
+        string.push_repeat(mut input, "x", n)
         string.push(mut input, "\"\"a\";")
-        string.push(mut input, prefix)
+        string.push_repeat(mut input, "x", n)
         string.push(mut input, "\r\n")
         string.push(mut input, padding)
         let next = result.unwrap(csv.record(string.as_bytes(input), 0, d, true, mut fields))
@@ -205,7 +204,8 @@ fn field_markers_cross_blocks_holds() -> bool {
             second.span.start != n + 6 || second.span.end != 2 * n + 6 {
             return false
         }
-        let mut bad = string.from(prefix)
+        let mut bad = string.new()
+        string.push_repeat(mut bad, "x", n)
         string.push(mut bad, "\"")
         string.push(mut bad, padding)
         if !invalid_at(string.as_bytes(bad), n) {
