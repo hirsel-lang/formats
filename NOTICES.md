@@ -9,3 +9,13 @@ The Hirsel source in this repository is covered by the [MIT license](LICENSE).
 The generated cbor2 differential rows in `packages/cbor/fixtures/cbor2_rows.hirsel`
 are generated data, not copied cbor2 source. The oracle harness used cbor2 5.6.5
 under `/tmp` as required by the build brief; cbor2 itself is not vendored.
+
+| Fixture | Upstream | Pin | Notice |
+| --- | --- | --- | --- |
+| `packages/csv/fixtures/csvs/`, `packages/csv/fixtures/json/` and the generated `packages/csv/fixtures/spectrum_rows.hirsel` | [`maxogden/csv-spectrum`](https://github.com/maxogden/csv-spectrum) 2.0.0 | `d30e80f8b99d2eecb3778f1d7b9ed1cb425502ec` | BSD-2-Clause, see `packages/csv/fixtures/LICENSE-csv-spectrum`. |
+| `rust_csv_reader` rows in `packages/csv/laws/csv_laws.hirsel` | [`BurntSushi/rust-csv`](https://github.com/BurntSushi/rust-csv) reader and csv-core reader tests | `05612e87e6e92910d40d7214b70952b8434fef9b` | MIT, see `packages/csv/fixtures/LICENSE-rust-csv`. |
+
+The `go_reader` and `go_writer` laws restate rows of Go's `encoding/csv` reader and
+writer tests with this package's answers. The `python_reader` and `python_writer`
+rows are CPython 3.12 `csv` output printed by `packages/csv/tools/csv_reference.py`;
+CPython is not vendored.

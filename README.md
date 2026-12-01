@@ -1,11 +1,11 @@
 # Hirsel formats
 
-Public Hirsel format packages. The workspace is laid out for several members;
-its first package is [`hirsel.ai/cbor@1.0.0`](packages/cbor/).
+Public Hirsel format packages. Each member is its own registry package.
 
 | Package | Purpose |
 | --- | --- |
 | [hirsel.ai/cbor](packages/cbor/) | CBOR (RFC 8949) values, bounded decoding and deterministic encoding |
+| [hirsel.ai/csv](packages/csv/) | Strict RFC 4180 CSV: a resumable zero-copy record reader and a quoting writer |
 
 Use the [Hirsel v0.4.2-pre release](https://github.com/hirsel-lang/hirsel/releases/tag/v0.4.2-pre).
 Members depend only on toolchain `std@1` and request no authority.
@@ -41,6 +41,7 @@ pin can deduplicate it onto `hirsel.ai/cbor`.
 ```sh
 hirsel test packages/cbor --locked --rerun --test-timeout 300
 hirsel laws check packages/cbor --locked
+hirsel test packages/csv --locked --rerun --test-timeout 300
 tools/check-packed
 ```
 
@@ -52,5 +53,6 @@ the member, runs a downstream example with zero host grants and checks the
 recorded `hirsel audit --json` authority card: the package verdict must remain
 `pure` and every reached export must have empty authority.
 
-See [fixture provenance and tallies](packages/cbor/fixtures/README.md),
+See [CBOR fixture provenance and tallies](packages/cbor/fixtures/README.md),
+[CSV fixture provenance](packages/csv/fixtures/README.md),
 [third-party notices](NOTICES.md), and the [manual/timer/tag-only workflow](.github/workflows/laws.yml).
