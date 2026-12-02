@@ -7,7 +7,7 @@ Public Hirsel format packages. Each member is its own registry package.
 | [hirsel.ai/cbor](packages/cbor/) | CBOR (RFC 8949) values, bounded decoding and deterministic encoding |
 | [hirsel.ai/csv](packages/csv/) | Strict RFC 4180 CSV: a resumable zero-copy record reader and a quoting writer |
 
-Use the [Hirsel v0.4.2-pre release](https://github.com/hirsel-lang/hirsel/releases/tag/v0.4.2-pre).
+Use the [Hirsel v0.4.5-pre release](https://github.com/hirsel-lang/hirsel/releases/tag/v0.4.5-pre).
 Members depend only on toolchain `std@1` and request no authority.
 
 ## CBOR API
@@ -40,9 +40,7 @@ pin can deduplicate it onto `hirsel.ai/cbor`.
 
 ```sh
 hirsel test packages/cbor --locked --rerun --test-timeout 300
-hirsel laws check packages/cbor --locked
 hirsel test packages/csv --locked --rerun --test-timeout 300
-hirsel laws check packages/csv --locked
 tools/check-packed
 ```
 
@@ -56,7 +54,7 @@ recorded `hirsel audit --json` authority card: the package verdict must remain
 
 See [CBOR fixture provenance and tallies](packages/cbor/fixtures/README.md),
 [CSV fixture provenance](packages/csv/fixtures/README.md),
-[third-party notices](NOTICES.md), and the [manual/timer/tag-only workflow](.github/workflows/laws.yml).
+[third-party notices](NOTICES.md), and the [package law workflow](.github/workflows/laws.yml).
 
 ## Releases
 

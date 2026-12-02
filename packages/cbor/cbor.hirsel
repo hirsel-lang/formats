@@ -99,48 +99,29 @@ pub fn decode(input: Bytes, budget: Limits) -> Result[Value, Error] {
     }
 }
 
-fn read_byte(input: Bytes, mut r: Read) -> Result[u8, Error] {
-    if r.at >= list.len(input) {
-        return Error(Truncated(at: r.at, needed: 1))
-    }
-    let b = input[r.at]
-    r.at += 1
-    Ok(b)
-}
-
-fn read_uint(input: Bytes, mut r: Read, count: u64, start: u64) -> Result[u64, Error] {
-    if count > list.len(input) - r.at {
-        return Error(Truncated(at: r.at, needed: count))
-    }
-    let mut n: u64 = 0
-    for _ in 0 .. count {
-        n = (n << 8) | int.widen(input[r.at])
-        r.at += 1
-    }
-    let _ = start
-    Ok(n)
-}
-
 fn read_argument(input: Bytes, mut r: Read, info: u8, start: u64) -> Result[(u64, bool), Error] {
     if info < 24 {
         return Ok((int.widen(info), false))
     }
-    if info == 24 {
-        return Ok((read_uint(input, mut r, 1, start)?, false))
+    let width: u64 = match info {
+        24 => 1,
+        25 => 2,
+        26 => 4,
+        27 => 8,
+        31 => return Ok((0, true)),
+        _ => return Error(ReservedAdditionalInfo(at: start, info)),
     }
-    if info == 25 {
-        return Ok((read_uint(input, mut r, 2, start)?, false))
+    if width > list.len(input) - r.at {
+        return Error(Truncated(at: r.at, needed: width))
     }
-    if info == 26 {
-        return Ok((read_uint(input, mut r, 4, start)?, false))
+    let value: u64 = match width {
+        1 => int.widen(input[r.at]),
+        2 => int.widen((list.word_be(input, r.at) : u16)),
+        4 => int.widen((list.word_be(input, r.at) : u32)),
+        _ => list.word_be(input, r.at),
     }
-    if info == 27 {
-        return Ok((read_uint(input, mut r, 8, start)?, false))
-    }
-    if info == 31 {
-        return Ok((0, true))
-    }
-    Error(ReservedAdditionalInfo(at: start, info))
+    r.at += width
+    Ok((value, false))
 }
 
 fn one_item(mut r: Read) -> Result[(), Error] {
@@ -174,12 +155,14 @@ fn read_span(input: Bytes, mut r: Read, count: u64, string_start: u64) -> Result
 }
 
 fn text_of(take raw: Bytes, base: u64) -> Result[String, Error] {
-    if let Error(problem) = string.validate_utf8(raw) {
-        return Error(BadUtf8(at: base + problem.valid_up_to))
-    }
     match string.from_utf8(take raw) {
         Ok(text) => Ok(text),
-        Error(_) => fail("cbor: UTF-8 validation and conversion disagreed"),
+        Error(invalid) => {
+            let Error(problem) = string.validate_utf8(invalid) else {
+                fail("cbor: UTF-8 conversion and validation disagreed")
+            }
+            Error(BadUtf8(at: base + problem.valid_up_to))
+        },
     }
 }
 
@@ -208,27 +191,17 @@ fn read_indefinite_string(input: Bytes, mut r: Read, major: u8, first: u64) -> R
         if count > r.string_limit - list.len(out) {
             return Error(StringLimit(at: first))
         }
-        let piece = read_span_without_string_cap(input, mut r, count, start)?
-        list.append(mut out, piece)
+        if count > list.len(input) - r.at {
+            return Error(Truncated(at: r.at, needed: count))
+        }
+        let lo = r.at
+        r.at += count
+        list.append(mut out, list.slice(input, lo, r.at))
     }
-}
-
-fn read_span_without_string_cap(input: Bytes, mut r: Read, count: u64, start: u64) -> Result[Bytes,
-    Error] {
-    if count > list.len(input) - r.at {
-        return Error(Truncated(at: r.at, needed: count))
-    }
-    let lo = r.at
-    r.at += count
-    let mut out: Bytes = list.with_capacity(count)
-    list.append(mut out, list.slice(input, lo, r.at))
-    let _ = start
-    Ok(take out)
 }
 
 fn same_span(input: Bytes, a: (u64, u64), b: (u64, u64)) -> bool {
-    a.1 - a.0 == b.1 - b.0 && list.compare_bytes(list.slice(input, a.0, a.1), list.slice(input, b.0,
-        b.1)) == Equal
+    list.slice(input, a.0, a.1) == list.slice(input, b.0, b.1)
 }
 
 fn duplicate_span(input: Bytes, spans: List[(u64, u64)], lo: u64, hi: u64) -> bool {
