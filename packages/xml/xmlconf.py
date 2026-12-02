@@ -11,7 +11,6 @@ import xml.etree.ElementTree as ET
 
 
 PACKAGE = Path(__file__).resolve().parent
-LIBRARIES = PACKAGE.parents[1]
 BASE = "{http://www.w3.org/XML/1998/namespace}base"
 DECL = re.compile(rb"<\?xml\s+.*?\?>", re.DOTALL)
 ENTITY = re.compile(rb'<!ENTITY\s+([\w.-]+)\s+SYSTEM\s+"([^"]+)">')
@@ -228,7 +227,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="xmlconf-") as directory:
         destination = Path(directory)
         prepare(args.suite, destination, args.inventory)
-        return subprocess.call([args.hirsel, "test", directory, "--libraries", str(LIBRARIES),
+        return subprocess.call([args.hirsel, "test", directory,
                                 "--exact", "hirsel.ai/xml@1/tests/xmlconf", "--test-timeout", "300", "--replay"])
 
 

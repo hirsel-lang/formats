@@ -14,6 +14,30 @@ source = "member:packages/csv"
 edges = ["std@1"]
 
 [[package]]
+id = "hirsel.ai/toml@1"
+version = "1.0.0"
+source = "member:packages/toml"
+edges = ["std@1"]
+
+[[package]]
+id = "hirsel.ai/tz@1"
+version = "1.0.0"
+source = "member:packages/tz"
+edges = ["std@1"]
+
+[[package]]
+id = "hirsel.ai/xml@1"
+version = "1.0.0"
+source = "member:packages/xml"
+edges = []
+
+[[package]]
+id = "hirsel.ai/yaml@1"
+version = "1.0.0"
+source = "member:packages/yaml"
+edges = ["std@1"]
+
+[[package]]
 id = "local/csv@0"
 version = "0.0.0"
 source = "member:examples"

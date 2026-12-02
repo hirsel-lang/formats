@@ -14,8 +14,16 @@ const MAX_DEPTH: u64 = 64
 
 /// Syntax, InvalidEscape, InvalidUtf8, Redefined, NumberRange and Depth carry
 /// zero-based byte offsets. The serializer reports Depth at its output position.
-pub type Error = Syntax(u64) | InvalidEscape(u64) | InvalidUtf8(u64) | Redefined(u64) | NumberRange(
-    u64) | Depth(u64) | ByteLimit | StepLimit | Memory(Capacity)
+pub type Error =
+    Syntax(u64)
+    | InvalidEscape(u64)
+    | InvalidUtf8(u64)
+    | Redefined(u64)
+    | NumberRange(u64)
+    | Depth(u64)
+    | ByteLimit
+    | StepLimit
+    | Memory(Capacity)
 
 /// A TOML document, from parse or built with new, insert and append. Node indices belong
 /// to their document. The root is index zero.
@@ -45,8 +53,16 @@ pub type Offset: key {
 /// Tables and strings have the same values regardless of the syntax used to write them.
 /// Floats carry binary64 bits so signed zero and NaN have well-defined tree equality.
 /// All NaN spellings yield the same quiet NaN. Arrays contain child indices in order.
-pub type Value = Table(List[Entry]) | Array(List[u64]) | Text(String) | Boolean(bool) | Integer(i64)
-    | Float(u64) | Date(std.time.Date) | LocalTime(Time) | LocalDateTime(std.time.Date, Time)
+pub type Value =
+    Table(List[Entry])
+    | Array(List[u64])
+    | Text(String)
+    | Boolean(bool)
+    | Integer(i64)
+    | Float(u64)
+    | Date(std.time.Date)
+    | LocalTime(Time)
+    | LocalDateTime(std.time.Date, Time)
     | OffsetDateTime(std.time.Date, Time, Offset)
 
 type Origin: key = Implicit | Declared | Dotted | InlineTable | ArrayTables | Atom
@@ -89,8 +105,7 @@ pub fn new() -> Document {
 /// A Table or Array item starts empty and is filled through that index. None when table is
 /// not a table, name is already present, item is a Table or Array with children, or the
 /// node would be deeper than 64. A NaN item becomes the canonical quiet NaN, as in parse.
-pub fn insert(mut doc: Document, table: u64, take name: String, take item: Value) -> Option[
-    u64] {
+pub fn insert(mut doc: Document, table: u64, take name: String, take item: Value) -> Option[u64] {
     if !free_key(doc, table, name) {
         return None
     }
@@ -916,8 +931,7 @@ fn implied(doc: Document, table: u64) -> bool {
     true
 }
 
-fn write_body(mut w: Sink, doc: Document, table: u64, mut path: List[Step]) -> Result[(),
-    Error] {
+fn write_body(mut w: Sink, doc: Document, table: u64, mut path: List[Step]) -> Result[(), Error] {
     depth(w, doc, table)?
     let Table(entries) = view doc.nodes[table].data else {
         fail("TOML: expected table")
@@ -958,8 +972,7 @@ fn write_body(mut w: Sink, doc: Document, table: u64, mut path: List[Step]) -> R
     Ok(())
 }
 
-fn write_header(mut w: Sink, doc: Document, path: List[Step], array: bool) -> Result[(),
-    Error] {
+fn write_header(mut w: Sink, doc: Document, path: List[Step], array: bool) -> Result[(), Error] {
     if list.len(w.buf) > 0 {
         put_byte(mut w, 10)
     }
@@ -1088,8 +1101,8 @@ fn write_value(mut w: Sink, doc: Document, index: u64, indent: u64, flat: bool) 
 
 /// Writes `[a, b]` when that line ends by column WIDTH and holds no line break, else one
 /// item per line, indented four more spaces, each followed by a comma.
-fn write_array(mut w: Sink, doc: Document, items: List[u64], indent: u64, flat: bool) ->
-    Result[(), Error] {
+fn write_array(mut w: Sink, doc: Document, items: List[u64], indent: u64, flat: bool) -> Result[(),
+    Error] {
     if list.len(items) == 0 {
         put(mut w, "[]")
         return Ok(())
@@ -1129,8 +1142,8 @@ fn fits(buf: Bytes, start: u64, from: u64) -> bool {
     true
 }
 
-fn write_broken(mut w: Sink, doc: Document, items: List[u64], indent: u64, mark: u64) ->
-    Result[(), Error] {
+fn write_broken(mut w: Sink, doc: Document, items: List[u64], indent: u64, mark: u64) -> Result[(),
+    Error] {
     list.truncate(mut w.buf, mark)
     put(mut w, "[\n")
     for item in items {
@@ -1341,7 +1354,6 @@ fn write_time(mut w: Sink, clock: Time) {
         put_padded(mut w, int.widen(frac), width)
     }
 }
-
 
 /// Compares two documents by value. Table order and spelling have no effect.
 pub fn equal(a: Document, b: Document, steps: u64) -> Result[bool, Error] {

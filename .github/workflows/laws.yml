@@ -1,6 +1,8 @@
 name: Format laws
 on:
   pull_request:
+  schedule:
+    - cron: '41 5 * * *'
   push:
     branches: [main]
     tags: ['v*']
@@ -19,6 +21,10 @@ jobs:
       package-paths: |-
         packages/cbor
         packages/csv
+        packages/toml
+        packages/tz
+        packages/xml
+        packages/yaml
 
   laws:
     runs-on: ubuntu-24.04
@@ -39,7 +45,8 @@ jobs:
         run: hirsel check examples --frozen
       - name: Run member laws
         run: |
-          hirsel test packages/cbor --locked --rerun --test-timeout 300 -j 2
-          hirsel test packages/csv --locked --rerun --test-timeout 300 -j 2
+          for package in cbor csv toml tz xml yaml; do
+            hirsel test "packages/$package" --locked --rerun --test-timeout 300 -j 2
+          done
       - name: Check the packed consumer and authority card
         run: tools/check-packed

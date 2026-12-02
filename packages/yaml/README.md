@@ -95,7 +95,7 @@ apply to parsing only. An `Error` leaves the buffer as it was.
 
 ## Conformance
 
-`hirsel test core/programs/yaml --libraries core` runs the
+`hirsel test packages/yaml --locked --rerun` runs the
 [YAML Test Suite](VECTORS.md) and the writer laws: every accepted suite tree
 and 400 seeded trees of hostile strings are written and read back, and a table
 of trees checks the exact bytes against the specification.

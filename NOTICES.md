@@ -21,3 +21,8 @@ CPython is not vendored.
 
 The code in `examples/csv.hirsel` includes portions copyright (c) 2026
 Konstantin Makarchev, distributed under the [MIT license](LICENSE).
+
+The TOML and YAML conformance fixtures carry their upstream licenses.
+See the [TOML vectors](packages/toml/VECTORS.md) and [YAML vectors](packages/yaml/VECTORS.md).
+The [embedded time zone data](packages/tz/README.md#updating-the-database)
+comes from the public-domain IANA release.

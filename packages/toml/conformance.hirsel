@@ -111,7 +111,6 @@ fn matches(doc: toml.Document, at: u64, expected: std.json.Json) -> bool {
     }
 }
 
-
 fn clock_at(parts: IndexedSpan[std.json.Json], at: u64) -> toml.Time {
     toml.Time(hour: int.narrow(component(parts, at)), minute: int.narrow(component(parts, at + 1)),
         second: int.narrow(component(parts, at + 2)), nanos: int.narrow(component(parts, at + 3)))
@@ -150,8 +149,9 @@ fn shell(node: std.json.Json) -> toml.Value {
                 } else if kind == "datetime-local" {
                     LocalDateTime(calendar(parts), clock_at(parts, 3))
                 } else {
-                    OffsetDateTime(calendar(parts), clock_at(parts, 3), toml.Offset(negative:
-                        component(parts, 7) == 1, minutes: int.narrow(component(parts, 8))))
+                    OffsetDateTime(calendar(parts), clock_at(parts, 3), toml.Offset(
+                        negative: component(parts, 7) == 1, minutes: int.narrow(component(parts,
+                        8))))
                 },
                 _ => fail("TOML oracle: unexpected tagged payload"),
             }
@@ -433,8 +433,8 @@ fn random_scalar(mut rng: Rng) -> toml.Value {
         4 => Date(day),
         5 => LocalTime(at),
         6 => LocalDateTime(day, at),
-        7 => OffsetDateTime(day, at, toml.Offset(negative: pick(mut rng, 2) == 0, minutes: int.narrow(
-            pick(mut rng, 24 * 60)))),
+        7 => OffsetDateTime(day, at, toml.Offset(negative: pick(mut rng, 2) == 0,
+            minutes: int.narrow(pick(mut rng, 24 * 60)))),
         _ => Text(pieces(mut rng, false, 6)),
     }
 }

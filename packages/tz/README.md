@@ -41,11 +41,11 @@ standard release source set. Byte-identical TZif records share one entry.
 A sorted index points into the zlib-compressed archive, and lookup parses
 only the selected record.
 
-Update `VERSION` and `SHA256` in `update_data.py` to the new release and run
-`python3 core/programs/tz/update_data.py`. The script checks the archive and
-uses `zic -b slim`. The checked-in data was generated with glibc zic 2.39
+Update `VERSION` and `SHA256` in `update_data.py` to the new release. From the
+workspace root, run `python3 packages/tz/update_data.py`. The script checks the
+archive and uses `zic -b slim`. The checked-in data was generated with glibc zic 2.39
 and Python 3.12. Pass `--archive` to use a local copy of the pinned download.
 Then review the conformance rows against the new release with
-`hirsel test core/programs/tz --libraries core`.
+`hirsel test packages/tz --locked --rerun`.
 
 [IANA tzdata 2026f](https://data.iana.org/time-zones/releases/tzdata2026f.tar.gz) · [RFC 9636](https://www.rfc-editor.org/rfc/rfc9636.html)

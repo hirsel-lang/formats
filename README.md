@@ -6,9 +6,14 @@ Public Hirsel format packages. Each member is its own registry package.
 | --- | --- |
 | [hirsel.ai/cbor](packages/cbor/) | CBOR (RFC 8949) values, bounded decoding and deterministic encoding |
 | [hirsel.ai/csv](packages/csv/) | Strict RFC 4180 CSV: a resumable zero-copy record reader and a quoting writer |
+| [hirsel.ai/toml](packages/toml/) | TOML 1.0 parser and writer |
+| [hirsel.ai/tz](packages/tz/) | IANA time zone data, TZif parsing and instant/local-time conversion |
+| [hirsel.ai/xml](packages/xml/) | Streaming and tree XML 1.0 parser and UTF-8 serializer |
+| [hirsel.ai/yaml](packages/yaml/) | YAML 1.2 Core Schema reader and block-style writer |
 
-Use the [Hirsel v0.4.5-pre release](https://github.com/hirsel-lang/hirsel/releases/tag/v0.4.5-pre).
-Members depend only on toolchain `std@1` and request no authority.
+Each package declares its minimum Hirsel version in `hirsel.hcfg`.
+Members have no external dependencies. The optional time zone file loader takes
+an explicit directory capability. See the [time zone package](packages/tz/).
 
 ## CBOR API
 
@@ -32,19 +37,16 @@ and length forms, definite lengths, bytewise lexicographic map-key order and
 preferred float serialization. `well_formed` is the strict validity predicate
 exposed for framing and validation callers.
 
-The private WebAuthn decoder in hirsel's auth package overlaps this package.
-That decoder is intentionally unchanged in this first formats lane; a later
-pin can deduplicate it onto `hirsel.ai/cbor`.
-
 ## Verification
 
 ```sh
-hirsel test packages/cbor --locked --rerun --test-timeout 300
-hirsel test packages/csv --locked --rerun --test-timeout 300
+for package in cbor csv toml tz xml yaml; do
+  hirsel test "packages/$package" --locked --rerun --test-timeout 300 || exit
+done
 tools/check-packed
 ```
 
-The laws run every RFC 8949 Appendix A row from the pinned
+The CBOR laws run every RFC 8949 Appendix A row from the pinned
 `cbor/test-vectors` corpus, a 217-row cbor2 differential corpus with
 structural fingerprints, and targeted bounds, malformed-input, tag,
 duplicate-key, map-order and preferred-float cases. `tools/check-packed` packs

@@ -30,7 +30,7 @@ applies the byte limit to emitted bytes. Both APIs return typed limits.
 
 ## Conformance
 
-Run `python3 core/programs/xml/xmlconf.py /tmp/ref-xmlconf/xmlconf --inventory skipped.tsv`
+Run `python3 packages/xml/xmlconf.py /tmp/ref-xmlconf/xmlconf --inventory skipped.tsv`
 with `hirsel` on PATH, or pass its path with `--hirsel`. The script generates a
 temporary Hirsel law and checks that law under recording and replay.
 
