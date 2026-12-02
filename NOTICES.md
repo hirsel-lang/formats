@@ -18,3 +18,6 @@ The `go_reader` and `go_writer` laws restate rows of Go's `encoding/csv` reader 
 writer tests with this package's answers. The `python_reader` and `python_writer`
 rows are CPython 3.12 `csv` output printed by `packages/csv/tools/csv_reference.py`;
 CPython is not vendored.
+
+The code in `examples/csv.hirsel` includes portions copyright (c) 2026
+Konstantin Makarchev, distributed under the [MIT license](LICENSE).

@@ -168,6 +168,12 @@ Each law below is a `@test` in `laws/csv_laws.hirsel`.
   `0xff` byte after it, leaves `out` unchanged and gives `NotUtf8` at the `0xff`. Oracle: the
   contract. Bug caught: undoubling into `out` before validating.
 
+## Example
+
+[Run the coordinate example](../../examples/csv.hirsel) from the repository root with
+`hirsel run examples --locked --grant Stdout`. It reads numeric columns from CSV records
+and prints the mean point.
+
 ## License
 
 MIT. The laws embed csv-spectrum (BSD-2-Clause) rows. See

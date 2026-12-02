@@ -14,6 +14,12 @@ source = "member:packages/csv"
 edges = ["std@1"]
 
 [[package]]
+id = "local/csv@0"
+version = "0.0.0"
+source = "member:examples"
+edges = ["hirsel.ai/csv@1", "std@1"]
+
+[[package]]
 id = "std@1"
 source = "toolchain"
 edges = []

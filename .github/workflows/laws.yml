@@ -42,6 +42,8 @@ jobs:
           tar -xzf "$archive" -C "$prefix"
           test -x "$prefix/hirsel"
           echo "$prefix" >> "$GITHUB_PATH"
+      - name: Check the example
+        run: hirsel check examples --frozen
       - name: Run member laws
         run: |
           hirsel test packages/cbor --locked --rerun --test-timeout 300

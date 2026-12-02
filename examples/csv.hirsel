@@ -1,0 +1,61 @@
+type Point {
+    x: f64,
+    y: f64,
+    z: f64
+}
+
+fn coordinate(source: String, field: csv.Field) -> Result[f64, Exit] {
+    if field.quoted {
+        return Error(Exit(status: 1u8))
+    }
+    let number = float.parse64(string.slice(source, field.span.start, field.span.end)) ?=> |_| Exit(
+        status: 1u8)
+    Ok(number)
+}
+
+fn read_points(source: String) -> Result[List[Point], Exit] {
+    let buffer = string.as_bytes(source)
+    let dialect = csv.Dialect(delimiter: b',', crlf: false)
+    let mut fields: List[csv.Field] = list.new()
+    let mut points: List[Point] = list.new()
+    let mut at: u64 = 0
+    while at < list.len(buffer) {
+        let next = csv.record(buffer, at, dialect, true, mut fields) ?=> |_| Exit(status: 1u8)
+        match next {
+            Record(end) => {
+                at = end
+            },
+            _ => return Error(Exit(status: 1u8)),
+        }
+        if list.len(fields) != 6 {
+            return Error(Exit(status: 1u8))
+        }
+        // Each coordinate follows a label or metadata field.
+        let x = coordinate(source, fields[1])?
+        let z = coordinate(source, fields[3])?
+        let y = coordinate(source, fields[5])?
+        list.push(mut points, Point(x: x, y: y, z: z))
+    }
+    Ok(take points)
+}
+
+pub fn main(out: Stdout) -> Result[(), Exit] waits {
+    let source = "\"north, upper\",2,,6,\"field note\",4\n\"south \"\"lower\"\"\",4,,10,,8\n"
+    let points = read_points(source)?
+    let mut total = Point(x: 0.0, y: 0.0, z: 0.0)
+    for p in points {
+        total.x += p.x
+        total.y += p.y
+        total.z += p.z
+    }
+    let count: f64 = float.from_int(list.len(points))
+    let mut line = string.from("Mean point: (")
+    float.push_fixed64(mut line, total.x / count, 1)
+    string.push(mut line, ", ")
+    float.push_fixed64(mut line, total.y / count, 1)
+    string.push(mut line, ", ")
+    float.push_fixed64(mut line, total.z / count, 1)
+    string.push(mut line, ")\n")
+    stdout.write(out, line) ?=> |_| Exit(status: 2u8)
+    Ok(())
+}
