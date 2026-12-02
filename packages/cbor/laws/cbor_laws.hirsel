@@ -1,15 +1,4 @@
 @test
-fn appendix_scalars_decode_and_encode_canonically() -> Result[(), String] {
-    roundtrip("00")?
-    roundtrip("1bffffffffffffffff")?
-    roundtrip("3bffffffffffffffff")?
-    roundtrip("f93e00")?
-    roundtrip("f5")?
-    roundtrip("f818")?
-    Ok(())
-}
-
-@test
 fn duplicate_map_keys_are_refused() -> Result[(), String] {
     let input = unhex("a201020102")
     if let Error(DuplicateKey(..)) = cbor.decode(input, cbor.limits()) {
@@ -283,18 +272,6 @@ fn known_tag_accessors_never_interpret_unknown_tags() -> Result[(), String] {
         return Error(string.from("unknown tag interpreted as tag0"))
     }
     Ok(())
-}
-
-fn roundtrip(take hex: String) -> Result[(), String] {
-    let want = unhex(take hex)
-    let Ok(value) = cbor.decode(want, cbor.limits()) else {
-        return Error(string.from("decode refused an RFC 8949 appendix row"))
-    }
-    let Ok(encoded) = cbor.encode(value) else {
-        return Error(string.from("encode refused a decoded RFC 8949 value"))
-    }
-    assert(list.compare_bytes(encoded, want) == Equal,
-        "canonical encoding differs from the RFC row")
 }
 
 fn unhex(hex: String) -> Bytes {

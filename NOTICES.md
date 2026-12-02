@@ -13,7 +13,6 @@ under `/tmp` as required by the build brief; cbor2 itself is not vendored.
 | Fixture | Upstream | Pin | Notice |
 | --- | --- | --- | --- |
 | `packages/csv/fixtures/csvs/`, `packages/csv/fixtures/json/` and the generated `packages/csv/fixtures/spectrum_rows.hirsel` | [`maxogden/csv-spectrum`](https://github.com/maxogden/csv-spectrum) 2.0.0 | `d30e80f8b99d2eecb3778f1d7b9ed1cb425502ec` | BSD-2-Clause, see `packages/csv/fixtures/LICENSE-csv-spectrum`. |
-| `rust_csv_reader` rows in `packages/csv/laws/csv_laws.hirsel` | [`BurntSushi/rust-csv`](https://github.com/BurntSushi/rust-csv) reader and csv-core reader tests | `05612e87e6e92910d40d7214b70952b8434fef9b` | MIT, see `packages/csv/fixtures/LICENSE-rust-csv`. |
 
 The `go_reader` and `go_writer` laws restate rows of Go's `encoding/csv` reader and
 writer tests with this package's answers. The `python_reader` and `python_writer`

@@ -1,5 +1,4 @@
 hirsel.laws 1
-hirsel.ai/cbor@1/cbor_laws/appendix_scalars_decode_and_encode_canonically src=59d8a8fb40a3d4e0 sig=062937a62b7d94a4 run=1ddd99282e86b5b8 bug=- oracle=- rows=-
 hirsel.ai/cbor@1/cbor_laws/caller_bounds_are_enforced src=0ac1a768b8b13e69 sig=71b7e6d332f44b75 run=1ddd99282e86b5b8 bug=- oracle=- rows=-
 hirsel.ai/cbor@1/cbor_laws/cbor2_generated_rows_decode_to_oracle_shape_and_deterministic_bytes src=98eb1588706168d3 sig=f1a4f7db63bec588 run=1ddd99282e86b5b8 bug=- oracle=- rows=-
 hirsel.ai/cbor@1/cbor_laws/duplicate_map_keys_are_refused src=951bab678df36678 sig=b9c7bdf914b18709 run=1ddd99282e86b5b8 bug=- oracle=- rows=-

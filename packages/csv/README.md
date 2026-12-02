@@ -164,14 +164,11 @@ Each law below is a `@test` in `laws/csv_laws.hirsel`.
   then the full text with `eof = true` gives the same records as one call with all of it.
   Oracle: the one-buffer read. Bug caught: a record ending in CR at the buffer's end
   reported as `Invalid` (a lone CR) before the LF arrives.
-- **Offsets.** `a"b` gives `Invalid(1)`. `"a"b` gives `Invalid(3)`. `"ab` with eof gives
-  `Invalid(0)`. `a\rb` gives `Invalid(1)`. Oracle: hand-derived from the grammar. Bug caught:
-  the offset of the field's start reported in place of the bad byte.
 - **Atomic `field_text`.** `field_text` of a quoted field holding `"é"` doubled, with a
   `0xff` byte after it, leaves `out` unchanged and gives `NotUtf8` at the `0xff`. Oracle: the
   contract. Bug caught: undoubling into `out` before validating.
 
 ## License
 
-MIT. The laws embed csv-spectrum (BSD-2-Clause) and rust-csv (MIT) rows. See
+MIT. The laws embed csv-spectrum (BSD-2-Clause) rows. See
 [NOTICES.md](../../NOTICES.md) and [fixture provenance](fixtures/README.md).

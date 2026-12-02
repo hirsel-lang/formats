@@ -2,8 +2,17 @@
 /// the mathematical value is -1 - n, so n = 2^64 - 1 means -2^64.
 /// Float payloads are the IEEE bits at their width. Tags are never interpreted
 /// implicitly.
-pub type Value = Unsigned(u64) | Negative(u64) | ByteString(Bytes) | Text(String) | Array(List[
-    Value]) | Map(List[Entry]) | Tag(u64, Box[Value]) | Simple(u8) | Float16(u16) | Float32(u32)
+pub type Value =
+    Unsigned(u64)
+    | Negative(u64)
+    | ByteString(Bytes)
+    | Text(String)
+    | Array(List[Value])
+    | Map(List[Entry])
+    | Tag(u64, Box[Value])
+    | Simple(u8)
+    | Float16(u16)
+    | Float32(u32)
     | Float64(u64)
 
 pub type Entry {
@@ -30,10 +39,19 @@ pub fn limits() -> Limits {
 /// additional information 28, 29 or 30. `InvalidIndefinite` is additional
 /// information 31 on a major type without an indefinite form. `Trailing` is
 /// the offset of the first byte after one complete item.
-pub type Error = Truncated(at: u64, needed: u64) | ReservedAdditionalInfo(at: u64, info: u8)
-    | InvalidBreak(at: u64) | InvalidIndefinite(at: u64, major: u8) | BadUtf8(at: u64)
-    | DuplicateKey(at: u64) | InputLimit | DepthLimit(at: u64) | ItemLimit(at: u64) | StringLimit(
-    at: u64) | Malformed(at: u64) | Trailing(at: u64)
+pub type Error =
+    Truncated(at: u64, needed: u64)
+    | ReservedAdditionalInfo(at: u64, info: u8)
+    | InvalidBreak(at: u64)
+    | InvalidIndefinite(at: u64, major: u8)
+    | BadUtf8(at: u64)
+    | DuplicateKey(at: u64)
+    | InputLimit
+    | DepthLimit(at: u64)
+    | ItemLimit(at: u64)
+    | StringLimit(at: u64)
+    | Malformed(at: u64)
+    | Trailing(at: u64)
 
 pub type EncodeError = DuplicateMapKey()
 
