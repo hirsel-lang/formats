@@ -21,6 +21,7 @@ jobs:
       package-paths: |-
         packages/cbor
         packages/csv
+        packages/json_value
         packages/toml
         packages/tz
         packages/xml
@@ -45,7 +46,7 @@ jobs:
         run: hirsel check examples --frozen
       - name: Run member laws
         run: |
-          for package in cbor csv toml tz xml yaml; do
+          for package in cbor csv json_value toml tz xml yaml; do
             hirsel test "packages/$package" --locked --rerun --test-timeout 300 -j 2
           done
       - name: Check the packed consumer and authority card

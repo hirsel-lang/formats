@@ -6,6 +6,7 @@ Public Hirsel format packages. Each member is its own registry package.
 | --- | --- |
 | [hirsel.ai/cbor](packages/cbor/) | CBOR (RFC 8949) values, bounded decoding and deterministic encoding |
 | [hirsel.ai/csv](packages/csv/) | Strict RFC 4180 CSV: a resumable zero-copy record reader and a quoting writer |
+| [hirsel.ai/json_value](packages/json_value/) | Owned JSON values with preserved number spellings and deterministic rendering |
 | [hirsel.ai/toml](packages/toml/) | TOML 1.0 parser and writer |
 | [hirsel.ai/tz](packages/tz/) | IANA time zone data, TZif parsing and instant/local-time conversion |
 | [hirsel.ai/xml](packages/xml/) | Streaming and tree XML 1.0 parser and UTF-8 serializer |
@@ -40,7 +41,7 @@ exposed for framing and validation callers.
 ## Verification
 
 ```sh
-for package in cbor csv toml tz xml yaml; do
+for package in cbor csv json_value toml tz xml yaml; do
   hirsel test "packages/$package" --locked --rerun --test-timeout 300 || exit
 done
 tools/check-packed

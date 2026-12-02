@@ -21,6 +21,12 @@ source = "member:packages/csv"
 edges = ["std@1"]
 
 [[package]]
+id = "hirsel.ai/json_value@1"
+version = "1.0.0"
+source = "member:packages/json_value"
+edges = ["std@1"]
+
+[[package]]
 id = "hirsel.ai/toml@1"
 version = "1.0.0"
 source = "member:packages/toml"

@@ -1,0 +1,182 @@
+fn parsed(raw: String) -> json_value.JsonValue {
+    let Ok(take value) = json_value.parse(raw) else {
+        fail("valid JSON was refused")
+    }
+    take value
+}
+
+@test
+fn renders_sorted_decoded_keys_at_every_level() -> Result[(), ()] {
+    let a = parsed("{\"é\":3,\"z\":1,\"a\":{\"y\":2,\"b\":true}}")
+    let b = parsed("{\"a\":{\"b\":true,\"y\":2},\"z\":1,\"\\u00e9\":3}")
+    let expected = "{\"a\":{\"b\":true,\"y\":2},\"z\":1,\"é\":3}"
+    assert(json_value.stringify(a) == expected)
+    assert(json_value.stringify(b) == expected)
+    let pretty = "{\n  \"a\": {\n    \"b\": true,\n    \"y\": 2\n  },\n  \"z\": 1,\n  \"é\": 3\n}"
+    assert(json_value.stringify_pretty(a) == pretty)
+    assert(json_value.stringify_pretty(b) == pretty)
+    assert(json_value.equal(a, b))
+    Ok(())
+}
+
+@test
+fn equality_compares_number_spellings_without_rounding() -> Result[(), ()] {
+    assert(!json_value.equal(parsed("9007199254740992"), parsed("9007199254740993")))
+    assert(!json_value.equal(parsed("1.50"), parsed("1.5")))
+    assert(!json_value.equal(parsed("-0"), parsed("0")))
+    Ok(())
+}
+
+@test
+fn parsed_numbers_keep_the_original_token() -> Result[(), ()] {
+    for spelling in ["-0", "1e20", "1.50", "1E+020", "9007199254740993", "1e-999"] {
+        let value = parsed(spelling)
+        let raw = option.unwrap(json_value.as_number_str(value))
+        assert(raw == spelling)
+        assert(json_value.stringify(value) == spelling)
+    }
+    assert(json_value.as_i64(parsed("-9223372036854775808")) == Some(-9223372036854775808i64))
+    assert(json_value.as_u64(parsed("18446744073709551615")) == Some(18446744073709551615u64))
+    assert(json_value.as_u64(parsed("18446744073709551616")) == None)
+    assert(json_value.as_i64(parsed("1.50")) == None)
+    assert(float.eq(option.unwrap(json_value.as_f64(parsed("1.50"))), 1.5))
+    Ok(())
+}
+
+@test
+fn number_builders_validate_and_preserve_spelling() -> Result[(), ()] {
+    let v = result.unwrap(json_value.from_number_str("1.50E+02"))
+    assert(json_value.stringify(v) == "1.50E+02")
+    assert(json_value.stringify(json_value.from_i64(-42)) == "-42")
+    assert(json_value.stringify(json_value.from_u64(18446744073709551615)) ==
+        "18446744073709551615")
+    let negative_zero = float.from_bits64(0x8000000000000000)
+    let f = json_value.from_f64(negative_zero)
+    assert(json_value.stringify(f) == "-0.0")
+    assert(float.to_bits64(option.unwrap(json_value.as_f64(f))) == 0x8000000000000000)
+    for invalid in ["", "+1", "01", ".1", "1.", "1e+", "1 2", " 1", "1 ", "NaN", "null"] {
+        let Error(Syntax(_)) = json_value.from_number_str(invalid) else {
+            fail("accepted an invalid raw number")
+        }
+    }
+    let Error(NotFinite(0)) = json_value.from_number_str("1e999") else {
+        fail("accepted a number which rounds to infinity")
+    }
+    assert(json_value.is_null(json_value.from_f64(float.from_bits64(0x7ff0000000000000))))
+    assert(json_value.is_null(json_value.from_f64(float.from_bits64(0x7ff8000000000000))))
+    Ok(())
+}
+
+@test
+fn duplicate_decoded_keys_keep_the_last_value() -> Result[(), ()] {
+    let value = parsed("{\"x\":0,\"nested\":{\"x\":1,\"x\":2},\"\\u0078\":3,\"x\":4}")
+    let obj = option.unwrap(json_value.as_object(value))
+    assert(map.len(obj) == 2)
+    assert(json_value.obj_get_i64(obj, "x") == Some(4))
+    assert(json_value.stringify(value) == "{\"nested\":{\"x\":2},\"x\":4}")
+    Ok(())
+}
+
+fn nested(opening: String, closing: String, n: u64) -> String {
+    let mut raw = string.new()
+    for _ in 0u64 .. n {
+        string.push(mut raw, opening)
+    }
+    string.push(mut raw, "null")
+    for _ in 0u64 .. n {
+        string.push(mut raw, closing)
+    }
+    take raw
+}
+
+@test
+fn depth_counts_containers_and_refuses_the_next() -> Result[(), ()] {
+    assert(json_value.MAX_DEPTH == 128)
+    for (opening, closing) in [("[", "]"), ("{\"a\":", "}")] {
+        let accepted = nested(opening, closing, json_value.MAX_DEPTH)
+        assert(json_value.stringify(parsed(accepted)) == accepted)
+        let refused = nested(opening, closing, json_value.MAX_DEPTH + 1)
+        let Error(Depth) = json_value.parse(refused) else {
+            fail("accepted an over-depth JSON tree")
+        }
+    }
+    let deep = nested("[", "]", 8192)
+    let Error(Depth) = json_value.parse(deep) else {
+        fail("accepted excessive nesting")
+    }
+    Ok(())
+}
+
+@test
+fn malformed_inputs_are_refused_with_offsets() -> Result[(), ()] {
+    for (raw, offset) in [("", 0u64), ("true false", 5u64), ("[0,]", 3u64), ("{\"a\" 0}", 5u64), (
+        "{\"a\":1,}", 7u64), ("01", 1u64), ("[0 1]", 3u64)] {
+        let Error(Syntax(at)) = json_value.parse(raw) else {
+            fail("accepted malformed JSON")
+        }
+        assert(at == offset)
+    }
+    for raw in ["\"\\uD800\"", "\"\\uDC00\"", "\"\\u12x4\"", "\"\\q\"", "\"a\nb\"", "{", "["] {
+        let Error(Syntax(_)) = json_value.parse(raw) else {
+            fail("accepted malformed string or unfinished container")
+        }
+    }
+    let Error(NotFinite(3)) = json_value.parse("[0,1e999]") else {
+        fail("accepted a number which rounds to infinity")
+    }
+    Ok(())
+}
+
+@test
+fn allocation_refusals_return_capacity_and_no_partial_tree() -> Result[(), ()] {
+    let input = "{\"key\":[\"allocation\",1,2,3]}"
+    let Error(Resources(c)) = json_value.parse_bounded(input, 0) else {
+        fail("allocated an object with a zero byte limit")
+    }
+    assert(c.requested > c.available)
+    let Error(Resources(entry)) = json_value.parse_bounded("null", 18446744073709551615) else {
+        fail("entered a byte scope larger than the enclosing budget")
+    }
+    assert(entry.requested > entry.available)
+    assert(json_value.is_null(result.unwrap(json_value.parse_bounded("null", 0))))
+    assert(json_value.stringify(result.unwrap(json_value.parse_bounded(input, 65536))) == input)
+    Ok(())
+}
+
+@test
+fn escapes_controls_and_decodes_surrogate_pairs() -> Result[(), ()] {
+    let escaped = "\"é\\uD83D\\uDE00\\b\\f\\n\\r\\t\\u0000\\u001F\\/\\\\\\\"\""
+    let value = parsed(escaped)
+    let canonical = "\"é😀\\b\\f\\n\\r\\t\\u0000\\u001f/\\\\\\\"\""
+    assert(json_value.stringify(value) == canonical)
+    let decoded = option.unwrap(json_value.as_str(value))
+    let mut hex = string.new()
+    std.hex.encode(mut hex, string.as_bytes(decoded))
+    assert(hex == "c3a9f09f9880080c0a0d09001f2f5c22")
+    assert(json_value.equal(parsed(canonical), value))
+    Ok(())
+}
+
+@test
+fn clone_keeps_nested_values_independent() -> Result[(), ()] {
+    let input = "{\"a\":{\"y\":[1.50,{\"x\":false}]},\"z\":null}"
+    let original = parsed(input)
+    let copied: json_value.JsonValue = clone(original)
+    assert(json_value.equal(original, copied))
+    let Object(take cloned_obj) = take copied else {
+        fail("clone lost the object")
+    }
+    let mut obj = take cloned_obj
+    let changed = map.update(mut obj, "a", fn(mut member) -> bool {
+        member = parsed("{\"y\":[1.5,{\"x\":false}]}")
+        true
+    })
+    assert(changed == Some(true))
+    let changed_value: json_value.JsonValue = Object(take obj)
+    assert(!json_value.equal(original, changed_value))
+    assert(json_value.stringify(original) == input)
+    assert(json_value.stringify(changed_value) == "{\"a\":{\"y\":[1.5,{\"x\":false}]},\"z\":null}")
+    assert(json_value.count_elements_bounded(original, 3) == 4)
+    assert(json_value.count_elements_bounded(original, 20) == 6)
+    Ok(())
+}
