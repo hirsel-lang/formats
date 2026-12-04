@@ -33,8 +33,8 @@ fn tzif_zoneinfo_conformance() -> Result[(), ()] {
     forward(ny, 1730613599, civil(2024, 11, 3, 1, 59, 59, 0), -14400)
     forward(ny, 1730613600, civil(2024, 11, 3, 1, 0, 0, 0), -18000)
     inverse(ny, civil(2024, 3, 10, 2, 30, 0, 0), Gap)
-    inverse(ny, civil(2024, 11, 3, 1, 30, 0, 42), Ambiguous(early: instant(1730611800, 42),
-        late: instant(1730615400, 42)))
+    inverse(ny, civil(2024, 11, 3, 1, 30, 0, 42),
+        Ambiguous(early: instant(1730611800, 42), late: instant(1730615400, 42)))
     forward(ny, 4119163200, civil(2100, 7, 13, 8, 0, 0, 0), -14400)
     inverse(ny, civil(2100, 7, 13, 10, 0, 0, 0), Unique(instant(4119170400, 0)))
     let alias = result.unwrap(zone.lookup(db, "US/Eastern"))
@@ -46,8 +46,8 @@ fn tzif_zoneinfo_conformance() -> Result[(), ()] {
     let howe = result.unwrap(zone.lookup(db, "Australia/Lord_Howe"))
     forward(howe, 1712415599, civil(2024, 4, 7, 1, 59, 59, 0), 39600)
     forward(howe, 1712415600, civil(2024, 4, 7, 1, 30, 0, 0), 37800)
-    inverse(howe, civil(2024, 4, 7, 1, 45, 0, 0), Ambiguous(early: instant(1712414700, 0),
-        late: instant(1712416500, 0)))
+    inverse(howe, civil(2024, 4, 7, 1, 45, 0, 0),
+        Ambiguous(early: instant(1712414700, 0), late: instant(1712416500, 0)))
     inverse(howe, civil(2024, 10, 6, 2, 15, 0, 0), Gap)
     let apia = result.unwrap(zone.lookup(db, "Pacific/Apia"))
     forward(apia, 1325239199, civil(2011, 12, 29, 23, 59, 59, 0), -36000)

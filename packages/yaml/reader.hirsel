@@ -464,8 +464,8 @@ fn block_pair(s: String, start: u64) -> bool {
         } else if b == b'#' && (at == start || white(byte(s, at - 1))) {
             return false
         } else if !white(b) {
-            token_start = nesting > 0 && (b == b',' || b == b':' || (b == b'?' && separated(byte(s,
-                at + 1))))
+            token_start = nesting > 0 && (b == b',' || b == b':' || (b == b'?' && separated(
+                byte(s, at + 1))))
         }
         at += 1
     }

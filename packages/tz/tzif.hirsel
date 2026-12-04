@@ -80,8 +80,8 @@ fn validate_leaps(raw: Bytes, start: u64, count: u64, width: u64) -> Result[(), 
             return Error(Invalid(at))
         }
         let representative = calendar_second(midnight)
-        if representative % DAY_SECONDS != 0 || std.time.day(option.unwrap(std.time.from_days(
-            representative / DAY_SECONDS))) != 1 {
+        if representative % DAY_SECONDS != 0 || std.time.day(
+            option.unwrap(std.time.from_days(representative / DAY_SECONDS))) != 1 {
             return Error(Invalid(at))
         }
         previous = when

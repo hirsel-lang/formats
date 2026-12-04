@@ -59,8 +59,8 @@ fn cbor2_rows() -> List[Cbor2Row] {
     list.push(mut rows, Cbor2Row(
         hex: "7901004142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50",
         fingerprint: "t4142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50515253544142434445464748494a4b4c4d4e4f50"))
-    list.push(mut rows, Cbor2Row(hex: "6bc3bce6b0b4f0908591225c",
-        fingerprint: "tc3bce6b0b4f0908591225c"))
+    list.push(mut rows,
+        Cbor2Row(hex: "6bc3bce6b0b4f0908591225c", fingerprint: "tc3bce6b0b4f0908591225c"))
     list.push(mut rows, Cbor2Row(hex: "80", fingerprint: "a[]"))
     list.push(mut rows, Cbor2Row(hex: "8101", fingerprint: "a[u1]"))
     list.push(mut rows, Cbor2Row(hex: "8301820203820405", fingerprint: "a[u1,a[u2,u3],a[u4,u5]]"))
@@ -70,19 +70,19 @@ fn cbor2_rows() -> List[Cbor2Row] {
     list.push(mut rows, Cbor2Row(hex: "a0", fingerprint: "m{}"))
     list.push(mut rows, Cbor2Row(hex: "a201020304", fingerprint: "m{u1=u2,u3=u4}"))
     list.push(mut rows, Cbor2Row(hex: "a26161016162820203", fingerprint: "m{t61=u1,t62=a[u2,u3]}"))
-    list.push(mut rows, Cbor2Row(hex: "a4170418180140026003",
-        fingerprint: "m{u23=u4,u24=u1,b=u2,t=u3}"))
+    list.push(mut rows,
+        Cbor2Row(hex: "a4170418180140026003", fingerprint: "m{u23=u4,u24=u1,b=u2,t=u3}"))
     list.push(mut rows, Cbor2Row(hex: "a3000140026003", fingerprint: "m{u0=u1,b=u2,t=u3}"))
-    list.push(mut rows, Cbor2Row(hex: "a401032004416101616102",
-        fingerprint: "m{u1=u3,n0=u4,b61=u1,t61=u2}"))
+    list.push(mut rows,
+        Cbor2Row(hex: "a401032004416101616102", fingerprint: "m{u1=u3,n0=u4,b61=u1,t61=u2}"))
     list.push(mut rows, Cbor2Row(hex: "c074323031332d30332d32315432303a30343a30305a",
         fingerprint: "g0(t323031332d30332d32315432303a30343a30305a)"))
     list.push(mut rows, Cbor2Row(hex: "c11a514b67b0", fingerprint: "g1(u1363896240)"))
     list.push(mut rows, Cbor2Row(hex: "c1fb41d452d9ec200000", fingerprint: "g1(d41d452d9ec200000)"))
-    list.push(mut rows, Cbor2Row(hex: "c249010000000000000000",
-        fingerprint: "g2(b010000000000000000)"))
-    list.push(mut rows, Cbor2Row(hex: "c349010000000000000000",
-        fingerprint: "g3(b010000000000000000)"))
+    list.push(mut rows,
+        Cbor2Row(hex: "c249010000000000000000", fingerprint: "g2(b010000000000000000)"))
+    list.push(mut rows,
+        Cbor2Row(hex: "c349010000000000000000", fingerprint: "g3(b010000000000000000)"))
     list.push(mut rows, Cbor2Row(hex: "d818456449455446", fingerprint: "g24(b6449455446)"))
     list.push(mut rows, Cbor2Row(hex: "8201a161784179", fingerprint: "a[u1,m{t78=b79}]"))
     list.push(mut rows, Cbor2Row(hex: "e0", fingerprint: "s0"))
@@ -309,8 +309,8 @@ fn cbor2_rows() -> List[Cbor2Row] {
     list.push(mut rows, Cbor2Row(
         hex: "85a0a07822626159595a63c3bc5a595a205ac3bc62c3bc303161c3bc305ae6b0b4315a5862585a73583062c3bc5ac3bc583159635831e6b0b42031f97c00",
         fingerprint: "a[m{},m{},t626159595a63c3bc5a595a205ac3bc62c3bc303161c3bc305ae6b0b4315a5862585a,t583062c3bc5ac3bc583159635831e6b0b42031,h7c00]"))
-    list.push(mut rows, Cbor2Row(hex: "d8201b14ddc385dfbf4886",
-        fingerprint: "g32(u1503572830363535494)"))
+    list.push(mut rows,
+        Cbor2Row(hex: "d8201b14ddc385dfbf4886", fingerprint: "g32(u1503572830363535494)"))
     list.push(mut rows, Cbor2Row(hex: "1843", fingerprint: "u67"))
     list.push(mut rows, Cbor2Row(
         hex: "a26e59586358303062c3bc613161625a1a8ae10687f93e001b0dfc3423c9e69eb5",
@@ -350,8 +350,8 @@ fn cbor2_rows() -> List[Cbor2Row] {
     list.push(mut rows, Cbor2Row(
         hex: "a409a13b3d98af4693761863a41b47ddac4f47f96222802778192063595930206220305861595a62585820306120615a63585a2818603bf7246ef76f02dc9a8056c94c85428ff5327b34aacd3e647d3d56a4931b7fe3c1811819f53840f61838",
         fingerprint: "m{u9=m{n4438490150430185571=m{u5178484603055858210=a[],n7=t2063595930206220305861595a62585820306120615a63585a,n8=u96,n17808480835528219802=a[]}},bc94c85428ff5327b34aacd3e647d3d56a4931b7fe3c1=a[u25],s21=n64,s22=u56}"))
-    list.push(mut rows, Cbor2Row(hex: "82fb6974e718d7d7625a80",
-        fingerprint: "a[d6974e718d7d7625a,a[]]"))
+    list.push(mut rows,
+        Cbor2Row(hex: "82fb6974e718d7d7625a80", fingerprint: "a[d6974e718d7d7625a,a[]]"))
     list.push(mut rows, Cbor2Row(
         hex: "83a41a6929051c581968cf861d4b2463698e0282b2df42cb3d7423df1279da4ae1ca3a2d6eb58ca318b76b623020e6b0b462c3bc316178255ac3bce6b0b46130e6b0b45831e6b0b46163e6b0b43063632059c3bcc3bc5858303120586385f93e0038461b1fa7e3b47251dee5182405f580f8fffb3f4961bf5660b47ef93e00181f55d4522f478ada44a73f5c7b33d2777ad621425dadb18183a3385b4b0a29773f66d36d0e466c5c3bc75a8df5959a70e63aba69158ff7f8633860381b",
         fingerprint: "a[m{u1764295964=b68cf861d4b2463698e0282b2df42cb3d7423df1279da4ae1ca,n762230156=m{u183=t623020e6b0b462c3bc3161,t5ac3bce6b0b46130e6b0b45831e6b0b46163e6b0b43063632059c3bcc3bc58583031205863=a[h3e00,n70,u2281042100438032101,u36,u5],s21=a[]},s255=d3f4961bf5660b47e,h3e00=u31},bd4522f478ada44a73f5c7b33d2777ad621425dadb1,a[a[m{n91=b0a29773f66d36d0e466c5c,n14364950047368048870=n3127448975,s23=s99},n96,n27]]]"))

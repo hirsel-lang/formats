@@ -863,8 +863,8 @@ type Kind: key = Inline | Section | Sections
 /// at its entry length. Alloc: a working buffer of the output's length, then growth of out.
 pub fn serialize(mut out: Bytes, doc: Document, budget: Limits) -> Result[(), Error] {
     let encoded = bounded(budget.steps, scoped fn() -> Result[Bytes, Error] {
-        let mut w = Sink(buf: list.new(), max_bytes: budget.byte_limit, max_depth: order.min(
-            budget.depth, MAX_DEPTH))
+        let mut w = Sink(buf: list.new(), max_bytes: budget.byte_limit,
+            max_depth: order.min(budget.depth, MAX_DEPTH))
         let mut path: List[Step] = list.new()
         write_body(mut w, doc, 0, mut path)?
         let Sink(buf: take written, max_bytes: _, max_depth: _) = take w

@@ -271,9 +271,9 @@ fn writer_round_trip() -> Result[(), ()] {
 
 fn writer_round_trip_holds() -> bool {
     round_trip(comma_rows(), dialect(44, false)) && round_trip(comma_rows(), dialect(44, true)) &&
-        round_trip(semicolon_rows(), dialect(59, false)) && round_trip(semicolon_rows(), dialect(59,
-        true)) && round_trip(tab_rows(), dialect(9, false)) && round_trip(tab_rows(), dialect(9,
-        true))
+        round_trip(semicolon_rows(), dialect(59, false)) && round_trip(semicolon_rows(),
+        dialect(59, true)) && round_trip(tab_rows(), dialect(9, false)) && round_trip(tab_rows(),
+        dialect(9, true))
 }
 
 // C2. CPython v3.12.3 Modules/_csv.c:672-865, parse_process_char and parse_reset.
@@ -349,8 +349,8 @@ fn python_reader_holds() -> bool {
     if !read_is(b"\xef\xbb\xbfa,b\n", d, fixture_rows("\u{feff}a␟b␟␞")) {
         return false
     }
-    if !read_is(b"\xc3\xa9,\"\xce\xbb\xe9\x9b\xaa\",\"\xf0\x9f\x98\x80\"\r\n", d, fixture_rows(
-        "é␟λ雪␟😀␟␞")) {
+    if !read_is(b"\xc3\xa9,\"\xce\xbb\xe9\x9b\xaa\",\"\xf0\x9f\x98\x80\"\r\n", d,
+        fixture_rows("é␟λ雪␟😀␟␞")) {
         return false
     }
     if !read_is(b"\" trailing space \", leading\n", d, fixture_rows(
@@ -497,8 +497,8 @@ fn go_reader_holds() -> bool {
     // CommaFieldTest.
     if !read_is(
         b"x,y,z,w\nx,y,z,\nx,y,,\nx,,,\n,,,\n\"x\",\"y\",\"z\",\"w\"\n\"x\",\"y\",\"z\",\"\"\n\"x\",\"y\",\"\",\"\"\n\"x\",\"\",\"\",\"\"\n\"\",\"\",\"\",\"\"\n",
-        dialect(44, false), fixture_rows(
-        "x␟y␟z␟w␟␞x␟y␟z␟␟␞x␟y␟␟␟␞x␟␟␟␟␞␟␟␟␟␞x␟y␟z␟w␟␞x␟y␟z␟␟␞x␟y␟␟␟␞x␟␟␟␟␞␟␟␟␟␞")) {
+        dialect(44, false),
+        fixture_rows("x␟y␟z␟w␟␞x␟y␟z␟␟␞x␟y␟␟␟␞x␟␟␟␟␞␟␟␟␟␞x␟y␟z␟w␟␞x␟y␟z␟␟␞x␟y␟␟␟␞x␟␟␟␟␞␟␟␟␟␞")) {
         return false
     }
     // StartLine1. Deviation: the offset is the byte after the closing quote.
@@ -611,8 +611,8 @@ fn raw_quoted_span_holds() -> bool {
     let text = b"x,\"\"\"\"\"\"\"\""
     let mut fields: List[csv.Field] = list.new()
     let next = result.unwrap(csv.record(text, 0, dialect(44, false), true, mut fields))
-    next == Record(10) && list.len(fields) == 2 && fields[1] == csv.Field(span: std.http1.Span(
-        start: 3, end: 9), quoted: true)
+    next == Record(10) && list.len(fields) == 2 && fields[1] == csv.Field(
+        span: std.http1.Span(start: 3, end: 9), quoted: true)
 }
 
 fn bad_read_delimiter(delimiter: u8) -> bool {

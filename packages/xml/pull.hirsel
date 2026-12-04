@@ -439,8 +439,8 @@ fn colon_at(qualified: String) -> Option[u64] {
 
 fn split_name(qualified: String) -> Result[(String, String), Error] {
     match colon_at(qualified) {
-        Some(i) => Ok((copy_text(string.slice(qualified, 0, i))?, copy_text(string.slice(qualified,
-            i + 1, string.byte_len(qualified)))?)),
+        Some(i) => Ok((copy_text(string.slice(qualified, 0, i))?, copy_text(
+            string.slice(qualified, i + 1, string.byte_len(qualified)))?)),
         None => Ok(("", copy_text(qualified)?)),
     }
 }

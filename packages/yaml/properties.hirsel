@@ -92,8 +92,8 @@ fn apply_properties(mut p: Reader, props: Properties, take value: Value, at: u64
         // A nested property of the same name shadows this anchor.
         if anchor_pending(p.anchors, props.anchor, props.serial) {
             let anchored = copy_value(value, 64)?
-            map.insert(mut p.anchors, string.from(props.anchor), Anchor(serial: props.serial,
-                value: Some(take anchored)))
+            map.insert(mut p.anchors, string.from(props.anchor),
+                Anchor(serial: props.serial, value: Some(take anchored)))
         }
     }
     Ok(take value)

@@ -150,8 +150,8 @@ fn shell(node: std.json.Json) -> toml.Value {
                     LocalDateTime(calendar(parts), clock_at(parts, 3))
                 } else {
                     OffsetDateTime(calendar(parts), clock_at(parts, 3), toml.Offset(
-                        negative: component(parts, 7) == 1, minutes: int.narrow(component(parts,
-                        8))))
+                        negative: component(parts, 7) == 1,
+                        minutes: int.narrow(component(parts, 8))))
                 },
                 _ => fail("TOML oracle: unexpected tagged payload"),
             }
@@ -171,8 +171,8 @@ fn fill(mut doc: toml.Document, index: u64, node: std.json.Json) {
                 return
             }
             for member in fields {
-                let child = option.unwrap(toml.insert(mut doc, index, string.from(text.as_string(
-                    member.key)), shell(member.value)))
+                let child = option.unwrap(toml.insert(mut doc, index,
+                    string.from(text.as_string(member.key)), shell(member.value)))
                 fill(mut doc, child, member.value)
             }
         },
@@ -415,11 +415,11 @@ fn pieces(mut rng: Rng, keys: bool, most: u64) -> String {
 }
 
 fn random_scalar(mut rng: Rng) -> toml.Value {
-    let day = option.unwrap(std.time.date(int.narrow(1 + pick(mut rng, 9999)), int.narrow(1 + pick(
-        mut rng, 12)), int.narrow(1 + pick(mut rng, 28))))
+    let day = option.unwrap(std.time.date(int.narrow(1 + pick(mut rng, 9999)),
+        int.narrow(1 + pick(mut rng, 12)), int.narrow(1 + pick(mut rng, 28))))
     let at = toml.Time(hour: int.narrow(pick(mut rng, 24)), minute: int.narrow(pick(mut rng, 60)),
-        second: int.narrow(pick(mut rng, 61)), nanos: int.narrow(pick(mut rng, 2) * pick(mut rng,
-        1000000000)))
+        second: int.narrow(pick(mut rng, 61)),
+        nanos: int.narrow(pick(mut rng, 2) * pick(mut rng, 1000000000)))
     match pick(mut rng, 9) {
         0 => Boolean(pick(mut rng, 2) == 0),
         1 => Integer(int.truncate(next(mut rng) >> pick(mut rng, 64))),
