@@ -15,6 +15,7 @@ jobs:
   released-toolchain:
     uses: hirsel-lang/.github/.github/workflows/released-toolchain.yml@main
     with:
+      package-allow: '{"packages/tz":"Dir"}'
       package-paths: |-
         packages/cbor
         packages/csv
