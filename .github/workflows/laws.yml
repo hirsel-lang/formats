@@ -1,22 +1,27 @@
 name: Format laws
+
 on:
   pull_request:
-  schedule:
-    - cron: '41 5 * * *'
   push:
     branches: [main]
     tags: ['v*']
+  schedule:
+    - cron: '55 0 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: laws-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  released-toolchain:
-    uses: hirsel-lang/.github/.github/workflows/released-toolchain.yml@main
+  laws:
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@main
     with:
-      package-allow: '{"packages/tz":"Dir"}'
-      package-paths: |-
+      allow: '{"packages/tz":"Dir"}'
+      add-paths: |-
         packages/cbor
         packages/csv
         packages/json_value
@@ -24,27 +29,21 @@ jobs:
         packages/tz
         packages/xml
         packages/yaml
-
-  laws:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@b5f85c8158b2f074d7134ddf5fa97c3ff7e49af6 # v0.4.4-pre
-      - name: Check formatting, package and authority
-        run: |
-          hirsel fetch . --locked
-          hirsel fmt --check .
-          hirsel check --workspace . --frozen
-          hirsel audit . --frozen
-      - name: Check the example
-        run: hirsel check examples --frozen
-      - name: Run member laws
-        run: |
-          for package in cbor csv json_value toml tz xml yaml; do
-            hirsel test "packages/$package" --locked --rerun --test-timeout 300 -j 2
-          done
-      - name: Check the packed consumer and authority card
-        run: tools/check-packed
+      paths: |-
+        packages/cbor
+        packages/csv
+        packages/json_value
+        packages/toml
+        packages/tz
+        packages/xml
+        packages/yaml
+        examples
+      tests: |-
+        packages/cbor
+        packages/csv
+        packages/json_value
+        packages/toml
+        packages/tz
+        packages/xml
+        packages/yaml
+      checks: tools/check-packed
