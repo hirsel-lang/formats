@@ -8,8 +8,8 @@ fn coordinate(source: String, field: csv.Field) -> Result[f64, Exit] {
     if field.quoted {
         return Error(Exit(status: 1u8))
     }
-    let number = float.parse64(string.slice(source, field.span.start, field.span.end)) ?=> |_| Exit(
-        status: 1u8)
+    let number = float.parse64(string.slice(source, field.span.start, field.span.end))
+        ?=> |_| Exit(status: 1u8)
     Ok(number)
 }
 

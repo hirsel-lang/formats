@@ -15,9 +15,11 @@ pub fn canonical(doc: Document, limits: Limits) -> Result[Bytes, Error] {
 }
 
 fn render(doc: Document, limits: Limits, canonical_form: bool) -> Result[Bytes, Error] {
-    match (bound steps limits.max_steps {
-        render_document(doc, limits, canonical_form)
-    }) {
+    match (
+        bound steps limits.max_steps {
+            render_document(doc, limits, canonical_form)
+        }
+    ) {
         Ok(take value) => take value,
         Error(_) => Error(StepLimit),
     }

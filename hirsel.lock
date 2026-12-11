@@ -11,49 +11,49 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/cbor@1", LockRow(
             kind: Member(
-                version: "1.0.3",
+                version: "1.0.4",
                 dir: "packages/cbor",
             ),
             edges: ["hirsel.ai/bitpack@1", "std@1"],
         )),
         ("hirsel.ai/csv@1", LockRow(
             kind: Member(
-                version: "1.0.2",
+                version: "1.0.3",
                 dir: "packages/csv",
             ),
             edges: ["std@1"],
         )),
         ("hirsel.ai/json_value@1", LockRow(
             kind: Member(
-                version: "1.0.3",
+                version: "1.0.4",
                 dir: "packages/json_value",
             ),
             edges: ["std@1"],
         )),
         ("hirsel.ai/toml@1", LockRow(
             kind: Member(
-                version: "1.0.1",
+                version: "1.0.2",
                 dir: "packages/toml",
             ),
             edges: ["std@1"],
         )),
         ("hirsel.ai/tz@1", LockRow(
             kind: Member(
-                version: "1.0.1",
+                version: "1.0.2",
                 dir: "packages/tz",
             ),
             edges: ["std@1"],
         )),
         ("hirsel.ai/xml@1", LockRow(
             kind: Member(
-                version: "1.0.1",
+                version: "1.0.2",
                 dir: "packages/xml",
             ),
             edges: [],
         )),
         ("hirsel.ai/yaml@1", LockRow(
             kind: Member(
-                version: "1.0.1",
+                version: "1.0.2",
                 dir: "packages/yaml",
             ),
             edges: ["std@1"],

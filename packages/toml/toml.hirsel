@@ -1,3 +1,9 @@
+//! Bounded TOML 1.0.0 parser, document tree, and idiomatic serializer.
+//!
+//! Parses UTF-8 TOML documents under explicit resource `Limits` (`parse`),
+//! inspects and mutates indexed `Document` nodes (`value`, `child`, `new`,
+//! `insert`, `append`, `equal`), and serializes idiomatic TOML (`serialize`).
+
 /// Resource limits per call. Depth counts edges from the root table and is capped at 64.
 /// byte_limit bounds the input of parse and the output of serialize. Steps are MEM-30 steps.
 pub type Limits {
@@ -181,14 +187,18 @@ fn lookup(entries: List[Entry], name: String) -> Option[u64] {
 }
 
 fn bounded[T](steps: u64, run: scoped[view] fn() -> Result[T, Error]) -> Result[T, Error] {
-    match isolate(scoped fn() -> Result[T, Error] {
-        match (bound steps steps {
-            run()
-        }) {
-            Ok(take answer) => take answer,
-            Error(_) => Error(StepLimit),
-        }
-    }) {
+    match isolate(
+        scoped fn() -> Result[T, Error] {
+            match (
+                bound steps steps {
+                    run()
+                }
+            ) {
+                Ok(take answer) => take answer,
+                Error(_) => Error(StepLimit),
+            }
+        },
+    ) {
         Ok(Ok(take answer)) => take answer,
         Error(problem) => Error(Memory(problem)),
         Ok(Error(causes)) => {
@@ -209,9 +219,12 @@ pub fn parse(input: Bytes, budget: Limits) -> Result[Document, Error] {
     if list.len(input) > budget.byte_limit {
         return Error(ByteLimit)
     }
-    bounded(budget.steps, scoped fn() -> Result[Document, Error] {
-        parse_document(input, order.min(budget.depth, MAX_DEPTH))
-    })
+    bounded(
+        budget.steps,
+        scoped fn() -> Result[Document, Error] {
+            parse_document(input, order.min(budget.depth, MAX_DEPTH))
+        },
+    )
 }
 
 fn parse_document(input: Bytes, max_depth: u64) -> Result[Document, Error] {
@@ -274,8 +287,14 @@ fn below(doc: Document, parent: u64, max_depth: u64, pos: u64) -> Result[u64, Er
     Ok(level)
 }
 
-fn table_path(mut doc: Document, parent: u64, take name: String, max_depth: u64, pos: u64,
-    header: bool) -> Result[u64, Error] {
+fn table_path(
+    mut doc: Document,
+    parent: u64,
+    take name: String,
+    max_depth: u64,
+    pos: u64,
+    header: bool,
+) -> Result[u64, Error] {
     let level = below(doc, parent, max_depth, pos)?
     if let Some(index) = child(doc, parent, name) {
         return match doc.nodes[index].origin {
@@ -313,8 +332,13 @@ fn table_path(mut doc: Document, parent: u64, take name: String, max_depth: u64,
     Ok(index)
 }
 
-fn parse_header(input: Bytes, mut c: Cursor, mut doc: Document, max_depth: u64,
-    array_header: bool) -> Result[u64, Error] {
+fn parse_header(
+    input: Bytes,
+    mut c: Cursor,
+    mut doc: Document,
+    max_depth: u64,
+    array_header: bool,
+) -> Result[u64, Error] {
     let mut parent: u64 = 0
     loop {
         spaces(input, mut c)
@@ -351,16 +375,25 @@ fn parse_header(input: Bytes, mut c: Cursor, mut doc: Document, max_depth: u64,
     }
 }
 
-fn new_array_table(mut doc: Document, array_index: u64, max_depth: u64, pos: u64) -> Result[u64,
-    Error] {
+fn new_array_table(
+    mut doc: Document,
+    array_index: u64,
+    max_depth: u64,
+    pos: u64,
+) -> Result[u64, Error] {
     let level = below(doc, array_index, max_depth, pos)?
     let index = add_node(mut doc, Declared, level, Table(list.new()))
     append_child(mut doc, array_index, index)
     Ok(index)
 }
 
-fn assignment(input: Bytes, mut c: Cursor, mut doc: Document, table: u64, max_depth: u64) -> Result[
-    (), Error] {
+fn assignment(
+    input: Bytes,
+    mut c: Cursor,
+    mut doc: Document,
+    table: u64,
+    max_depth: u64,
+) -> Result[(), Error] {
     let mut parent = table
     loop {
         spaces(input, mut c)
@@ -383,8 +416,13 @@ fn assignment(input: Bytes, mut c: Cursor, mut doc: Document, table: u64, max_de
     }
 }
 
-fn parse_value(input: Bytes, mut c: Cursor, mut doc: Document, level: u64, max_depth: u64) ->
-    Result[u64, Error] {
+fn parse_value(
+    input: Bytes,
+    mut c: Cursor,
+    mut doc: Document,
+    level: u64,
+    max_depth: u64,
+) -> Result[u64, Error] {
     let head = byte(input, c.at)
     if head == b'[' {
         c.at += 1
@@ -509,8 +547,11 @@ fn digit(head: u8) -> bool {
 }
 
 fn bare(head: u8) -> bool {
-    digit(head) || (head >= b'A' && head <= b'Z') || (head >= b'a' && head <= b'z') || head ==
-        b'_' || head == b'-'
+    digit(head)
+        || (head >= b'A' && head <= b'Z')
+        || (head >= b'a' && head <= b'z')
+        || head == b'_'
+        || head == b'-'
 }
 
 fn owned_text(input: Bytes, from: u64, until: u64) -> String {
@@ -662,11 +703,16 @@ fn scalar(input: Bytes, mut c: Cursor) -> Result[Value, Error] {
     let first = byte(input, c.at)
     if first == b'i' {
         keyword(input, mut c, b"inf")?
-        return Ok(Float(INFINITY_BITS | (if negative {
-            SIGN_BIT
-        } else {
-            0
-        })))
+        return Ok(Float(
+            INFINITY_BITS
+                | (
+                    if negative {
+                        SIGN_BIT
+                    } else {
+                        0
+                    }
+                ),
+        ))
     }
     if first == b'n' {
         keyword(input, mut c, b"nan")?
@@ -729,8 +775,12 @@ fn keyword(input: Bytes, mut c: Cursor, expected: Bytes) -> Result[(), Error] {
     Ok(())
 }
 
-fn number_digits(input: Bytes, mut c: Cursor, radix: u32, mut spelling: Bytes) -> Result[(),
-    Error] {
+fn number_digits(
+    input: Bytes,
+    mut c: Cursor,
+    radix: u32,
+    mut spelling: Bytes,
+) -> Result[(), Error] {
     loop {
         let head = byte(input, c.at)
         if let None = int.ascii_digit(head, radix) {
@@ -862,14 +912,20 @@ type Kind: key = Inline | Section | Sections
 /// deeper than budget.depth, at its output offset; StepLimit; Memory. A failure leaves out
 /// at its entry length. Alloc: a working buffer of the output's length, then growth of out.
 pub fn serialize(mut out: Bytes, doc: Document, budget: Limits) -> Result[(), Error] {
-    let encoded = bounded(budget.steps, scoped fn() -> Result[Bytes, Error] {
-        let mut w = Sink(buf: list.new(), max_bytes: budget.byte_limit,
-            max_depth: order.min(budget.depth, MAX_DEPTH))
-        let mut path: List[Step] = list.new()
-        write_body(mut w, doc, 0, mut path)?
-        let Sink(buf: take written, max_bytes: _, max_depth: _) = take w
-        Ok(take written)
-    })?
+    let encoded = bounded(
+        budget.steps,
+        scoped fn() -> Result[Bytes, Error] {
+            let mut w = Sink(
+                buf: list.new(),
+                max_bytes: budget.byte_limit,
+                max_depth: order.min(budget.depth, MAX_DEPTH),
+            )
+            let mut path: List[Step] = list.new()
+            write_body(mut w, doc, 0, mut path)?
+            let Sink(buf: take written, max_bytes: _, max_depth: _) = take w
+            Ok(take written)
+        },
+    )?
     list.append(mut out, encoded)
     Ok(())
 }
@@ -976,11 +1032,14 @@ fn write_header(mut w: Sink, doc: Document, path: List[Step], array: bool) -> Re
     if list.len(w.buf) > 0 {
         put_byte(mut w, 10)
     }
-    put(mut w, if array {
-        "[["
-    } else {
-        "["
-    })
+    put(
+        mut w,
+        if array {
+            "[["
+        } else {
+            "["
+        },
+    )
     for i in 0u64 .. list.len(path) {
         if i > 0 {
             put_byte(mut w, b'.')
@@ -990,11 +1049,14 @@ fn write_header(mut w: Sink, doc: Document, path: List[Step], array: bool) -> Re
         }
         write_key(mut w, entries[path[i].at].key)
     }
-    put(mut w, if array {
-        "]]\n"
-    } else {
-        "]\n"
-    })
+    put(
+        mut w,
+        if array {
+            "]]\n"
+        } else {
+            "]\n"
+        },
+    )
     limit(w)
 }
 
@@ -1016,8 +1078,13 @@ fn write_key(mut w: Sink, name: String) {
 
 /// `flat` holds every nested array on one line, as inside an inline table or a one-line
 /// array. `indent` is the column of the line holding the value.
-fn write_value(mut w: Sink, doc: Document, index: u64, indent: u64, flat: bool) -> Result[(),
-    Error] {
+fn write_value(
+    mut w: Sink,
+    doc: Document,
+    index: u64,
+    indent: u64,
+    flat: bool,
+) -> Result[(), Error] {
     depth(w, doc, index)?
     match view doc.nodes[index].data {
         Table(entries) => {
@@ -1043,11 +1110,14 @@ fn write_value(mut w: Sink, doc: Document, index: u64, indent: u64, flat: bool) 
             Ok(())
         },
         Boolean(x) => {
-            put(mut w, if x {
-                "true"
-            } else {
-                "false"
-            })
+            put(
+                mut w,
+                if x {
+                    "true"
+                } else {
+                    "false"
+                },
+            )
             Ok(())
         },
         Integer(x) => {
@@ -1085,11 +1155,14 @@ fn write_value(mut w: Sink, doc: Document, index: u64, indent: u64, flat: bool) 
             if offset.minutes == 0 && !offset.negative {
                 put_byte(mut w, b'Z')
             } else {
-                put_byte(mut w, if offset.negative {
-                    b'-'
-                } else {
-                    b'+'
-                })
+                put_byte(
+                    mut w,
+                    if offset.negative {
+                        b'-'
+                    } else {
+                        b'+'
+                    },
+                )
                 put_padded(mut w, int.widen(offset.minutes / 60), 2)
                 put_byte(mut w, b':')
                 put_padded(mut w, int.widen(offset.minutes % 60), 2)
@@ -1101,8 +1174,13 @@ fn write_value(mut w: Sink, doc: Document, index: u64, indent: u64, flat: bool) 
 
 /// Writes `[a, b]` when that line ends by column WIDTH and holds no line break, else one
 /// item per line, indented four more spaces, each followed by a comma.
-fn write_array(mut w: Sink, doc: Document, items: List[u64], indent: u64, flat: bool) -> Result[(),
-    Error] {
+fn write_array(
+    mut w: Sink,
+    doc: Document,
+    items: List[u64],
+    indent: u64,
+    flat: bool,
+) -> Result[(), Error] {
     if list.len(items) == 0 {
         put(mut w, "[]")
         return Ok(())
@@ -1142,8 +1220,13 @@ fn fits(buf: Bytes, start: u64, from: u64) -> bool {
     true
 }
 
-fn write_broken(mut w: Sink, doc: Document, items: List[u64], indent: u64, mark: u64) -> Result[(),
-    Error] {
+fn write_broken(
+    mut w: Sink,
+    doc: Document,
+    items: List[u64],
+    indent: u64,
+    mark: u64,
+) -> Result[(), Error] {
     list.truncate(mut w.buf, mark)
     put(mut w, "[\n")
     for item in items {
@@ -1239,11 +1322,14 @@ fn control_byte(head: u8) -> bool {
 /// the short escapes or \u00XX. A double quote is escaped in a single-line string, and in a
 /// multiline one only where it would be the third of a run.
 fn write_escaped(mut w: Sink, raw: Bytes, multi: bool) {
-    put(mut w, if multi {
-        "\"\"\"\n"
-    } else {
-        "\""
-    })
+    put(
+        mut w,
+        if multi {
+            "\"\"\"\n"
+        } else {
+            "\""
+        },
+    )
     let mut run: u64 = 0
     for head in raw {
         if head == 34 {
@@ -1276,11 +1362,14 @@ fn write_escaped(mut w: Sink, raw: Bytes, multi: bool) {
             },
         }
     }
-    put(mut w, if multi {
-        "\"\"\""
-    } else {
-        "\""
-    })
+    put(
+        mut w,
+        if multi {
+            "\"\"\""
+        } else {
+            "\""
+        },
+    )
 }
 
 fn hex_digit(nibble: u8) -> u8 {
@@ -1357,9 +1446,12 @@ fn write_time(mut w: Sink, clock: Time) {
 
 /// Compares two documents by value. Table order and spelling have no effect.
 pub fn equal(a: Document, b: Document, steps: u64) -> Result[bool, Error] {
-    bounded(steps, scoped fn() -> Result[bool, Error] {
-        Ok(equal_node(a, 0, b, 0))
-    })
+    bounded(
+        steps,
+        scoped fn() -> Result[bool, Error] {
+            Ok(equal_node(a, 0, b, 0))
+        },
+    )
 }
 
 fn equal_node(a: Document, ai: u64, b: Document, bi: u64) -> bool {
@@ -1396,8 +1488,10 @@ fn equal_node(a: Document, ai: u64, b: Document, bi: u64) -> bool {
         (Date(x), Date(y)) => x == y,
         (LocalTime(x), LocalTime(y)) => x == y,
         (LocalDateTime(xd, xt), LocalDateTime(yd, yt)) => xd == yd && xt == yt,
-        (OffsetDateTime(xd, xt, xo), OffsetDateTime(yd, yt, yo)) => xd == yd && xt == yt && xo ==
-            yo,
+        (
+            OffsetDateTime(xd, xt, xo),
+            OffsetDateTime(yd, yt, yo),
+        ) => xd == yd && xt == yt && xo == yo,
         _ => false,
     }
 }

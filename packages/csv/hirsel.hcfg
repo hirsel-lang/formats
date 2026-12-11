@@ -1,10 +1,11 @@
 pkg_v1.Package(
     name: "hirsel.ai/csv",
-    version: "1.0.2",
+    version: "1.0.3",
     min_hirsel: "0.5.0",
     description: Some(
         "Strict RFC 4180 CSV: a resumable zero-copy record reader and a quoting writer.",
     ),
+    topics: Some(["csv", "rfc4180", "parser", "tabular", "serialization"]),
     charge: ChargeV1,
     sources: [("csv.hirsel", "csv")],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],

@@ -1,7 +1,9 @@
 pkg_v1.Package(
     name: "hirsel.ai/tz",
-    version: "1.0.1",
+    version: "1.0.2",
     min_hirsel: "0.5.0",
+    description: Some("IANA timezone database, TZif parser, and civil-to-UTC conversions."),
+    topics: Some(["timezone", "iana", "tzif", "datetime", "time"]),
     charge: ChargeV1,
     sources: [
         ("zone.hirsel", "zone"),

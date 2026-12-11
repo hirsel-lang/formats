@@ -124,8 +124,10 @@ fn every_split_holds() -> bool {
             if !refill {
                 match csv.record(prefix, at, d, false, mut resumed) {
                     Ok(Record(next)) => {
-                        if next > k || want != Record(next) || full != resumed || text[next - 1] !=
-                            10 {
+                        if next > k
+                            || want != Record(next)
+                            || full != resumed
+                            || text[next - 1] != 10 {
                             return false
                         }
                         at = next
@@ -145,8 +147,8 @@ fn every_split_holds() -> bool {
                     },
                 }
             }
-            if result.unwrap(csv.record(text, at, d, true, mut resumed)) != want || full !=
-                resumed {
+            if result.unwrap(csv.record(text, at, d, true, mut resumed)) != want
+                || full != resumed {
                 return false
             }
             match want {
@@ -189,8 +191,12 @@ fn field_markers_cross_blocks_holds() -> bool {
         }
         let first = fields[0]
         let second = fields[1]
-        if !first.quoted || first.span.start != 1 || first.span.end != n + 4 || second.quoted ||
-            second.span.start != n + 6 || second.span.end != 2 * n + 6 {
+        if !first.quoted
+            || first.span.start != 1
+            || first.span.end != n + 4
+            || second.quoted
+            || second.span.start != n + 6
+            || second.span.end != 2 * n + 6 {
             return false
         }
         let mut bad = string.new()
@@ -216,8 +222,8 @@ fn invalid_utf8_is_atomic_holds() -> bool {
     let text = b"a,\"\"\"\xc3\xa9\"\"\xff\""
     let mut fields: List[csv.Field] = list.new()
     let d = dialect(44, false)
-    if result.unwrap(csv.record(text, 0, d, true, mut fields)) != Record(11) || list.len(fields) !=
-        2 {
+    if result.unwrap(csv.record(text, 0, d, true, mut fields)) != Record(11)
+        || list.len(fields) != 2 {
         return false
     }
     let mut out = string.from("prefix")
@@ -252,7 +258,8 @@ fn fixture_rows(text: String) -> List[List[String]] {
 // C1 and C3 inputs from `python3 -I tools/csv_reference.py`.
 fn comma_rows() -> List[List[String]] {
     fixture_rows(
-        "␞␟␞␟␟␞\"␟␞\r\n␟␞a b␟ a␟\\.␟␞a,b␟␞bare\rreturn␟␞bare\nline␟␞\r␟␞\n␟␞␟a␟␟␞a␟␟␟␞␟␟a␟␞x␟y␟z␟␞a␟b,c␟d␟␞a\"b␟␞\"a\"b\"␟␞\t␟;␟|␟␞  ␟\tleading␟trailing ␟␞#comment␟\u{feff}BOM␟␞é␟λ雪␟😀␟␞é,λ␟雪\r😀␟␞\0␟a\0b␟␞xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx␟␞quote before end\"␟␞")
+        "␞␟␞␟␟␞\"␟␞\r\n␟␞a b␟ a␟\\.␟␞a,b␟␞bare\rreturn␟␞bare\nline␟␞\r␟␞\n␟␞␟a␟␟␞a␟␟␟␞␟␟a␟␞x␟y␟z␟␞a␟b,c␟d␟␞a\"b␟␞\"a\"b\"␟␞\t␟;␟|␟␞  ␟\tleading␟trailing ␟␞#comment␟\u{feff}BOM␟␞é␟λ雪␟😀␟␞é,λ␟雪\r😀␟␞\0␟a\0b␟␞xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx␟␞quote before end\"␟␞",
+    )
 }
 
 fn semicolon_rows() -> List[List[String]] {
@@ -270,10 +277,12 @@ fn writer_round_trip() -> Result[(), ()] {
 }
 
 fn writer_round_trip_holds() -> bool {
-    round_trip(comma_rows(), dialect(44, false)) && round_trip(comma_rows(), dialect(44, true)) &&
-        round_trip(semicolon_rows(), dialect(59, false)) && round_trip(semicolon_rows(),
-        dialect(59, true)) && round_trip(tab_rows(), dialect(9, false)) && round_trip(tab_rows(),
-        dialect(9, true))
+    round_trip(comma_rows(), dialect(44, false))
+        && round_trip(comma_rows(), dialect(44, true))
+        && round_trip(semicolon_rows(), dialect(59, false))
+        && round_trip(semicolon_rows(), dialect(59, true))
+        && round_trip(tab_rows(), dialect(9, false))
+        && round_trip(tab_rows(), dialect(9, true))
 }
 
 // C2. CPython v3.12.3 Modules/_csv.c:672-865, parse_process_char and parse_reset.
@@ -349,12 +358,18 @@ fn python_reader_holds() -> bool {
     if !read_is(b"\xef\xbb\xbfa,b\n", d, fixture_rows("\u{feff}a␟b␟␞")) {
         return false
     }
-    if !read_is(b"\xc3\xa9,\"\xce\xbb\xe9\x9b\xaa\",\"\xf0\x9f\x98\x80\"\r\n", d,
-        fixture_rows("é␟λ雪␟😀␟␞")) {
+    if !read_is(
+        b"\xc3\xa9,\"\xce\xbb\xe9\x9b\xaa\",\"\xf0\x9f\x98\x80\"\r\n",
+        d,
+        fixture_rows("é␟λ雪␟😀␟␞"),
+    ) {
         return false
     }
-    if !read_is(b"\" trailing space \", leading\n", d, fixture_rows(
-        " trailing space ␟ leading␟␞")) {
+    if !read_is(
+        b"\" trailing space \", leading\n",
+        d,
+        fixture_rows(" trailing space ␟ leading␟␞"),
+    ) {
         return false
     }
     if !read_is(b"\x00,\"a\x00b\"\n", d, fixture_rows("\0␟a\0b␟␞")) {
@@ -390,28 +405,46 @@ fn python_writer() -> Result[(), ()] {
 }
 
 fn python_writer_holds() -> bool {
-    if !write_is(comma_rows(), dialect(44, false),
-        "\n\"\"\n,\n\"\"\"\"\n\"\r\n\"\na b, a,\\.\n\"a,b\"\n\"bare\rreturn\"\n\"bare\nline\"\n\"\r\"\n\"\n\"\n,a,\na,,\n,,a\nx,y,z\na,\"b,c\",d\n\"a\"\"b\"\n\"\"\"a\"\"b\"\"\"\n\t,;,|\n  ,\tleading,trailing \n#comment,\u{feff}BOM\né,λ雪,😀\n\"é,λ\",\"雪\r😀\"\n\0,a\0b\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\"quote before end\"\"\"\n") {
+    if !write_is(
+        comma_rows(),
+        dialect(44, false),
+        "\n\"\"\n,\n\"\"\"\"\n\"\r\n\"\na b, a,\\.\n\"a,b\"\n\"bare\rreturn\"\n\"bare\nline\"\n\"\r\"\n\"\n\"\n,a,\na,,\n,,a\nx,y,z\na,\"b,c\",d\n\"a\"\"b\"\n\"\"\"a\"\"b\"\"\"\n\t,;,|\n  ,\tleading,trailing \n#comment,\u{feff}BOM\né,λ雪,😀\n\"é,λ\",\"雪\r😀\"\n\0,a\0b\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\"quote before end\"\"\"\n",
+    ) {
         return false
     }
-    if !write_is(comma_rows(), dialect(44, true),
-        "\r\n\"\"\r\n,\r\n\"\"\"\"\r\n\"\r\n\"\r\na b, a,\\.\r\n\"a,b\"\r\n\"bare\rreturn\"\r\n\"bare\nline\"\r\n\"\r\"\r\n\"\n\"\r\n,a,\r\na,,\r\n,,a\r\nx,y,z\r\na,\"b,c\",d\r\n\"a\"\"b\"\r\n\"\"\"a\"\"b\"\"\"\r\n\t,;,|\r\n  ,\tleading,trailing \r\n#comment,\u{feff}BOM\r\né,λ雪,😀\r\n\"é,λ\",\"雪\r😀\"\r\n\0,a\0b\r\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r\n\"quote before end\"\"\"\r\n") {
+    if !write_is(
+        comma_rows(),
+        dialect(44, true),
+        "\r\n\"\"\r\n,\r\n\"\"\"\"\r\n\"\r\n\"\r\na b, a,\\.\r\n\"a,b\"\r\n\"bare\rreturn\"\r\n\"bare\nline\"\r\n\"\r\"\r\n\"\n\"\r\n,a,\r\na,,\r\n,,a\r\nx,y,z\r\na,\"b,c\",d\r\n\"a\"\"b\"\r\n\"\"\"a\"\"b\"\"\"\r\n\t,;,|\r\n  ,\tleading,trailing \r\n#comment,\u{feff}BOM\r\né,λ雪,😀\r\n\"é,λ\",\"雪\r😀\"\r\n\0,a\0b\r\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r\n\"quote before end\"\"\"\r\n",
+    ) {
         return false
     }
-    if !write_is(semicolon_rows(), dialect(59, false),
-        "\n\"\"\n\";\";\"a;b\";a,b\na;;b\n\"\r\n\";\"a\"\"b\"\n é;\"雪;\"\"\"\n\t;\n") {
+    if !write_is(
+        semicolon_rows(),
+        dialect(59, false),
+        "\n\"\"\n\";\";\"a;b\";a,b\na;;b\n\"\r\n\";\"a\"\"b\"\n é;\"雪;\"\"\"\n\t;\n",
+    ) {
         return false
     }
-    if !write_is(semicolon_rows(), dialect(59, true),
-        "\r\n\"\"\r\n\";\";\"a;b\";a,b\r\na;;b\r\n\"\r\n\";\"a\"\"b\"\r\n é;\"雪;\"\"\"\r\n\t;\r\n") {
+    if !write_is(
+        semicolon_rows(),
+        dialect(59, true),
+        "\r\n\"\"\r\n\";\";\"a;b\";a,b\r\na;;b\r\n\"\r\n\";\"a\"\"b\"\r\n é;\"雪;\"\"\"\r\n\t;\r\n",
+    ) {
         return false
     }
-    if !write_is(tab_rows(), dialect(9, false),
-        "\n\"\"\n\"\t\"\t\"a\tb\"\na,b\ta;b\ta|b\n\t\n\"\r\"\t\"\n\"\t\"\r\n\"\n 😀\t\\.\t\"\"\"\"\n") {
+    if !write_is(
+        tab_rows(),
+        dialect(9, false),
+        "\n\"\"\n\"\t\"\t\"a\tb\"\na,b\ta;b\ta|b\n\t\n\"\r\"\t\"\n\"\t\"\r\n\"\n 😀\t\\.\t\"\"\"\"\n",
+    ) {
         return false
     }
-    if !write_is(tab_rows(), dialect(9, true),
-        "\r\n\"\"\r\n\"\t\"\t\"a\tb\"\r\na,b\ta;b\ta|b\r\n\t\r\n\"\r\"\t\"\n\"\t\"\r\n\"\r\n 😀\t\\.\t\"\"\"\"\r\n") {
+    if !write_is(
+        tab_rows(),
+        dialect(9, true),
+        "\r\n\"\"\r\n\"\t\"\t\"a\tb\"\r\na,b\ta;b\ta|b\r\n\t\r\n\"\r\"\t\"\n\"\t\"\r\n\"\r\n 😀\t\\.\t\"\"\"\"\r\n",
+    ) {
         return false
     }
     true
@@ -446,8 +479,11 @@ fn go_reader_holds() -> bool {
         return false
     }
     // MultiLine.
-    if !read_is(b"\"two\nline\",\"one line\",\"three\nline\nfield\"", dialect(44, false),
-        fixture_rows("two\nline␟one line␟three\nline\nfield␟␞")) {
+    if !read_is(
+        b"\"two\nline\",\"one line\",\"three\nline\nfield\"",
+        dialect(44, false),
+        fixture_rows("two\nline␟one line␟three\nline\nfield␟␞"),
+    ) {
         return false
     }
     // BlankLine. Deviation: blank lines are zero-field records.
@@ -498,7 +534,8 @@ fn go_reader_holds() -> bool {
     if !read_is(
         b"x,y,z,w\nx,y,z,\nx,y,,\nx,,,\n,,,\n\"x\",\"y\",\"z\",\"w\"\n\"x\",\"y\",\"z\",\"\"\n\"x\",\"y\",\"\",\"\"\n\"x\",\"\",\"\",\"\"\n\"\",\"\",\"\",\"\"\n",
         dialect(44, false),
-        fixture_rows("x␟y␟z␟w␟␞x␟y␟z␟␟␞x␟y␟␟␟␞x␟␟␟␟␞␟␟␟␟␞x␟y␟z␟w␟␞x␟y␟z␟␟␞x␟y␟␟␟␞x␟␟␟␟␞␟␟␟␟␞")) {
+        fixture_rows("x␟y␟z␟w␟␞x␟y␟z␟␟␞x␟y␟␟␟␞x␟␟␟␟␞␟␟␟␟␞x␟y␟z␟w␟␞x␟y␟z␟␟␞x␟y␟␟␟␞x␟␟␟␟␞␟␟␟␟␞"),
+    ) {
         return false
     }
     // StartLine1. Deviation: the offset is the byte after the closing quote.
@@ -587,8 +624,8 @@ fn binary_field() -> Result[(), ()] {
 fn binary_field_holds() -> bool {
     let text = b"x09A\xb4\x1c,aktau"
     let mut fields: List[csv.Field] = list.new()
-    if result.unwrap(csv.record(text, 0, dialect(44, false), true, mut fields)) != Record(12) ||
-        list.len(fields) != 2 {
+    if result.unwrap(csv.record(text, 0, dialect(44, false), true, mut fields)) != Record(12)
+        || list.len(fields) != 2 {
         return false
     }
     let first = fields[0]
@@ -611,8 +648,9 @@ fn raw_quoted_span_holds() -> bool {
     let text = b"x,\"\"\"\"\"\"\"\""
     let mut fields: List[csv.Field] = list.new()
     let next = result.unwrap(csv.record(text, 0, dialect(44, false), true, mut fields))
-    next == Record(10) && list.len(fields) == 2 && fields[1] == csv.Field(
-        span: std.http1.Span(start: 3, end: 9), quoted: true)
+    next == Record(10)
+        && list.len(fields) == 2
+        && fields[1] == csv.Field(span: std.http1.Span(start: 3, end: 9), quoted: true)
 }
 
 fn bad_read_delimiter(delimiter: u8) -> bool {
@@ -624,9 +662,11 @@ fn bad_read_delimiter(delimiter: u8) -> bool {
 // Deviation: an invalid dialect causes Fail. Mutant: accept LF as delimiter.
 @test
 fn bad_read_lf() -> Result[(), ()] {
-    match isolate(fn() -> bool {
-        bad_read_lf_holds()
-    }) {
+    match isolate(
+        fn() -> bool {
+            bad_read_lf_holds()
+        },
+    ) {
         Ok(Error(_)) => Ok(()),
         _ => fail("bad_read_lf: an invalid delimiter did not fail"),
     }
@@ -640,9 +680,11 @@ fn bad_read_lf_holds() -> bool {
 // Deviation: an invalid dialect causes Fail. Mutant: accept CR as delimiter.
 @test
 fn bad_read_cr() -> Result[(), ()] {
-    match isolate(fn() -> bool {
-        bad_read_cr_holds()
-    }) {
+    match isolate(
+        fn() -> bool {
+            bad_read_cr_holds()
+        },
+    ) {
         Ok(Error(_)) => Ok(()),
         _ => fail("bad_read_cr: an invalid delimiter did not fail"),
     }
@@ -656,9 +698,11 @@ fn bad_read_cr_holds() -> bool {
 // Deviation: an invalid dialect causes Fail. Mutant: accept quote as delimiter.
 @test
 fn bad_read_quote() -> Result[(), ()] {
-    match isolate(fn() -> bool {
-        bad_read_quote_holds()
-    }) {
+    match isolate(
+        fn() -> bool {
+            bad_read_quote_holds()
+        },
+    ) {
         Ok(Error(_)) => Ok(()),
         _ => fail("bad_read_quote: an invalid delimiter did not fail"),
     }
@@ -673,9 +717,11 @@ fn bad_read_quote_holds() -> bool {
 // Mutant: accept non-ASCII delimiters.
 @test
 fn bad_read_non_ascii() -> Result[(), ()] {
-    match isolate(fn() -> bool {
-        bad_read_non_ascii_holds()
-    }) {
+    match isolate(
+        fn() -> bool {
+            bad_read_non_ascii_holds()
+        },
+    ) {
         Ok(Error(_)) => Ok(()),
         _ => fail("bad_read_non_ascii: an invalid delimiter did not fail"),
     }
@@ -810,9 +856,11 @@ fn go_writer_holds() -> bool {
 // Mutant: accept a quote as the field delimiter.
 @test
 fn bad_write_delimiter() -> Result[(), ()] {
-    match isolate(fn() -> bool {
-        bad_write_delimiter_holds()
-    }) {
+    match isolate(
+        fn() -> bool {
+            bad_write_delimiter_holds()
+        },
+    ) {
         Ok(Error(_)) => Ok(()),
         _ => fail("bad_write_delimiter: an invalid delimiter did not fail"),
     }

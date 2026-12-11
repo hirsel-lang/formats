@@ -34,8 +34,10 @@ fn conformance() -> Result[(), String] {
     let mut limits = yaml.defaults()
     limits.steps = 10000
     if let Error(StepLimit) = yaml.parse_with(bomb, limits) {} else {
-        string.push(mut failures,
-            "alias expansion: expected StepLimit under a smaller step budget\n")
+        string.push(
+            mut failures,
+            "alias expansion: expected StepLimit under a smaller step budget\n",
+        )
     }
     limits.steps = 4
     if let Error(StepLimit) = yaml.parse_with("[a, b]", limits) {} else {
@@ -72,12 +74,20 @@ fn conformance() -> Result[(), String] {
         string.push(mut failures, "embedded byte-order mark: expected InvalidCharacter\n")
     }
     vector(mut failures, "UTF-8 document start", b"\xf0\x9f\x90\x91", b"s4:\xf0\x9f\x90\x91", true)
-    vector(mut failures, "quote and colon in single-quoted root", b"'a''b: c'\n", b"s6:a'b: c",
-        true)
-    vector(mut failures, "Core numbers and YAML 1.1 words",
+    vector(
+        mut failures,
+        "quote and colon in single-quoted root",
+        b"'a''b: c'\n",
+        b"s6:a'b: c",
+        true,
+    )
+    vector(
+        mut failures,
+        "Core numbers and YAML 1.1 words",
         b"[yes, NO, On, off, ~, FALSE, +002, 0o17, 0x10, +.5, 2.E-1, .INF, -.inf, .NaN, 0b10, 1_000]",
         b"qs3:yess2:NOs2:Ons3:offnb0i1:2i2:15i2:16f3fe0000000000000;f3fc999999999999a;f7ff0000000000000;ffff0000000000000;f7ff8000000000000;s4:0b10s5:1_000;",
-        true)
+        true,
+    )
     if failures != "" {
         return Error(take failures)
     }
@@ -187,11 +197,14 @@ fn frame(mut out: String, kind: String, payload: String) {
 fn project_value(mut out: String, value: yaml.Value) {
     match value {
         Null => string.push(mut out, "n"),
-        Boolean(b) => string.push(mut out, if b {
-            "b1"
-        } else {
-            "b0"
-        }),
+        Boolean(b) => string.push(
+            mut out,
+            if b {
+                "b1"
+            } else {
+                "b0"
+            },
+        ),
         Integer(i) => frame(mut out, "i", i),
         Text(s) => frame(mut out, "s", s),
         Float(bits) => {
@@ -256,8 +269,13 @@ fn emits_one(mut failures: String, id: String, take document: yaml.Value, expect
     emits(mut failures, id, take documents, expected)
 }
 
-fn refuses(mut failures: String, id: String, take document: yaml.Value, limits: yaml.Limits,
-    expected: String) {
+fn refuses(
+    mut failures: String,
+    id: String,
+    take document: yaml.Value,
+    limits: yaml.Limits,
+    expected: String,
+) {
     let mut documents: List[yaml.Value] = list.new()
     list.push(mut documents, text("kept"))
     list.push(mut documents, take document)
@@ -298,26 +316,42 @@ fn emitted_text() -> Result[(), String] {
     emits_one(mut failures, "leading quote", text("'x"), b"'''x'\n")
     emits_one(mut failures, "trailing space", text("x "), b"'x '\n")
     emits_one(mut failures, "empty", text(""), b"''\n")
-    emits_one(mut failures, "escapes", text("a\tb\u{85}\"\\\u{7f}\u{feff}"),
-        b"\"a\\tb\\N\\\"\\\\\\x7f\\ufeff\"\n")
+    emits_one(
+        mut failures,
+        "escapes",
+        text("a\tb\u{85}\"\\\u{7f}\u{feff}"),
+        b"\"a\\tb\\N\\\"\\\\\\x7f\\ufeff\"\n",
+    )
     emits_one(mut failures, "YAML 1.1 word", text("yes"), b"'yes'\n")
     emits_one(mut failures, "root literal", text("a\n\nb"), b"|-\n  a\n\n  b\n")
     emits_one(mut failures, "root indented literal", text(" a\nb"), b"\" a\\nb\"\n")
     emits_one(mut failures, "ragged line", text("a \nb"), b"\"a \\nb\"\n")
-    emits_one(mut failures, "big integer", integer("-12345678901234567890123"),
-        b"-12345678901234567890123\n")
+    emits_one(
+        mut failures,
+        "big integer",
+        integer("-12345678901234567890123"),
+        b"-12345678901234567890123\n",
+    )
     let mut chomping: List[yaml.Entry] = list.new()
     put(mut chomping, text("strip"), text("a\nb"))
     put(mut chomping, text("clip"), text("a\nb\n"))
     put(mut chomping, text("keep"), text("a\nb\n\n"))
     put(mut chomping, text("next"), integer("1"))
-    emits_one(mut failures, "chomping", Mapping(take chomping),
-        b"strip: |-\n  a\n  b\nclip: |\n  a\n  b\nkeep: |+\n  a\n  b\n\nnext: 1\n")
+    emits_one(
+        mut failures,
+        "chomping",
+        Mapping(take chomping),
+        b"strip: |-\n  a\n  b\nclip: |\n  a\n  b\nkeep: |+\n  a\n  b\n\nnext: 1\n",
+    )
     let mut indented: List[yaml.Value] = list.new()
     add(mut indented, text(" a\nb"))
     add(mut indented, text("\n\tc\n"))
-    emits_one(mut failures, "indentation indicator", Sequence(take indented),
-        b"- |2-\n   a\n  b\n- |\n\n  \tc\n")
+    emits_one(
+        mut failures,
+        "indentation indicator",
+        Sequence(take indented),
+        b"- |2-\n   a\n  b\n- |\n\n  \tc\n",
+    )
     let mut inner: List[yaml.Value] = list.new()
     add(mut inner, integer("2"))
     add(mut inner, integer("3"))
@@ -332,8 +366,12 @@ fn emitted_text() -> Result[(), String] {
     put(mut nested, text("k"), Sequence(take items))
     put(mut nested, text("e"), Sequence(list.new()))
     put(mut nested, text("m"), Mapping(list.new()))
-    emits_one(mut failures, "nested collections", Mapping(take nested),
-        b"k:\n  - 1\n  - - 2\n    - 3\n  - x: null\n    y: |-\n      p\n      q\ne: []\nm: {}\n")
+    emits_one(
+        mut failures,
+        "nested collections",
+        Mapping(take nested),
+        b"k:\n  - 1\n  - - 2\n    - 3\n  - x: null\n    y: |-\n      p\n      q\ne: []\nm: {}\n",
+    )
     let mut key_items: List[yaml.Value] = list.new()
     add(mut key_items, text("a"))
     add(mut key_items, text("b"))
@@ -345,8 +383,12 @@ fn emitted_text() -> Result[(), String] {
     put(mut complex, Sequence(take key_items), integer("1"))
     put(mut complex, Mapping(take key_pair), Sequence(take value_items))
     put(mut complex, Sequence(list.new()), Mapping(list.new()))
-    emits_one(mut failures, "complex keys", Mapping(take complex),
-        b"? - a\n  - b\n: 1\n? c: d\n: - e\n? []\n: {}\n")
+    emits_one(
+        mut failures,
+        "complex keys",
+        Mapping(take complex),
+        b"? - a\n  - b\n: 1\n? c: d\n: - e\n? []\n: {}\n",
+    )
     let mut keys: List[yaml.Entry] = list.new()
     put(mut keys, Null, integer("1"))
     put(mut keys, Boolean(true), integer("2"))
@@ -355,8 +397,12 @@ fn emitted_text() -> Result[(), String] {
     put(mut keys, text("a b"), integer("6"))
     put(mut keys, text("k: v"), integer("7"))
     put(mut keys, text("x\ny"), integer("8"))
-    emits_one(mut failures, "scalar keys", Mapping(take keys),
-        b"null: 1\ntrue: 2\n3: 4\n'3': 5\na b: 6\n'k: v': 7\n\"x\\ny\": 8\n")
+    emits_one(
+        mut failures,
+        "scalar keys",
+        Mapping(take keys),
+        b"null: 1\ntrue: 2\n3: 4\n'3': 5\na b: 6\n'k: v': 7\n\"x\\ny\": 8\n",
+    )
     let mut longest = string.new()
     let mut expected: Bytes = list.new()
     while string.byte_len(longest) < 1024 {
@@ -383,8 +429,12 @@ fn emitted_text() -> Result[(), String] {
     add(mut floats, Float(0x7ff0000000000000))
     add(mut floats, Float(0xfff0000000000000))
     add(mut floats, Float(0x7ff8000000000000))
-    emits_one(mut failures, "floats", Sequence(take floats),
-        b"- 1.0\n- 0.5\n- -0.0\n- 1234.5\n- 0.000001\n- 1.5e-7\n- 1000000000000000.0\n- 1.0e+16\n- .inf\n- -.inf\n- .nan\n")
+    emits_one(
+        mut failures,
+        "floats",
+        Sequence(take floats),
+        b"- 1.0\n- 0.5\n- -0.0\n- 1234.5\n- 0.000001\n- 1.5e-7\n- 1000000000000000.0\n- 1.0e+16\n- .inf\n- -.inf\n- .nan\n",
+    )
     let mut stream: List[yaml.Value] = list.new()
     add(mut stream, text("a"))
     add(mut stream, Null)

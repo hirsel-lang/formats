@@ -1,3 +1,9 @@
+//! Bounded YAML 1.2 Core Schema parser, value tree, and emitter.
+//!
+//! Parses YAML documents into owned `Value` trees under explicit `Limits`
+//! (`parse`, `parse_with`, `defaults`), compares values structurally (`equal`),
+//! and emits canonical YAML (`emit`).
+
 /// An owned YAML Core Schema tree. Integers use signed decimal text without a
 /// range limit. Floating-point values carry IEEE 754 bits, with a single NaN
 /// spelling on parse. Mappings preserve source order and require unique keys.
@@ -52,9 +58,12 @@ pub fn parse_with(source: String, limits: Limits) -> Result[List[Value], Error] 
     if string.byte_len(source) > limits.input_bytes {
         return Error(InputLimit)
     }
-    within_limits(limits, scoped fn() -> Result[List[Value], Error] {
-        read_stream(source, min_depth(limits.depth))
-    })
+    within_limits(
+        limits,
+        scoped fn() -> Result[List[Value], Error] {
+            read_stream(source, min_depth(limits.depth))
+        },
+    )
 }
 
 fn min_depth(depth: u64) -> u64 {
@@ -65,15 +74,19 @@ fn min_depth(depth: u64) -> u64 {
     }
 }
 
-fn within_limits[T](limits: Limits, body: scoped[view] fn() -> Result[T, Error]) -> Result[T,
-    Error] {
-    let isolated = isolate(scoped fn() -> Result[Result[Result[T, Error], OutOfTime], Capacity] {
-        bound bytes limits.allocation_bytes {
-            bound steps limits.steps {
-                body()
+fn within_limits[T](
+    limits: Limits,
+    body: scoped[view] fn() -> Result[T, Error],
+) -> Result[T, Error] {
+    let isolated = isolate(
+        scoped fn() -> Result[Result[Result[T, Error], OutOfTime], Capacity] {
+            bound bytes limits.allocation_bytes {
+                bound steps limits.steps {
+                    body()
+                }
             }
-        }
-    })
+        },
+    )
     match take isolated {
         Ok(Ok(Ok(Ok(take parsed)))) => take parsed,
         Ok(Ok(Ok(Error(_)))) => Error(StepLimit),

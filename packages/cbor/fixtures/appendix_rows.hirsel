@@ -53,14 +53,18 @@ fn appendix_rows() -> List[AppendixRow] {
     list.push(mut rows, AppendixRow(hex: "f0", canonical: true))
     list.push(mut rows, AppendixRow(hex: "f818", canonical: true))
     list.push(mut rows, AppendixRow(hex: "f8ff", canonical: true))
-    list.push(mut rows,
-        AppendixRow(hex: "c074323031332d30332d32315432303a30343a30305a", canonical: true))
+    list.push(
+        mut rows,
+        AppendixRow(hex: "c074323031332d30332d32315432303a30343a30305a", canonical: true),
+    )
     list.push(mut rows, AppendixRow(hex: "c11a514b67b0", canonical: true))
     list.push(mut rows, AppendixRow(hex: "c1fb41d452d9ec200000", canonical: true))
     list.push(mut rows, AppendixRow(hex: "d74401020304", canonical: true))
     list.push(mut rows, AppendixRow(hex: "d818456449455446", canonical: true))
-    list.push(mut rows,
-        AppendixRow(hex: "d82076687474703a2f2f7777772e6578616d706c652e636f6d", canonical: true))
+    list.push(
+        mut rows,
+        AppendixRow(hex: "d82076687474703a2f2f7777772e6578616d706c652e636f6d", canonical: true),
+    )
     list.push(mut rows, AppendixRow(hex: "40", canonical: true))
     list.push(mut rows, AppendixRow(hex: "4401020304", canonical: true))
     list.push(mut rows, AppendixRow(hex: "60", canonical: true))
@@ -73,14 +77,21 @@ fn appendix_rows() -> List[AppendixRow] {
     list.push(mut rows, AppendixRow(hex: "80", canonical: true))
     list.push(mut rows, AppendixRow(hex: "83010203", canonical: true))
     list.push(mut rows, AppendixRow(hex: "8301820203820405", canonical: true))
-    list.push(mut rows, AppendixRow(
-        hex: "98190102030405060708090a0b0c0d0e0f101112131415161718181819", canonical: true))
+    list.push(
+        mut rows,
+        AppendixRow(
+            hex: "98190102030405060708090a0b0c0d0e0f101112131415161718181819",
+            canonical: true,
+        ),
+    )
     list.push(mut rows, AppendixRow(hex: "a0", canonical: true))
     list.push(mut rows, AppendixRow(hex: "a201020304", canonical: true))
     list.push(mut rows, AppendixRow(hex: "a26161016162820203", canonical: true))
     list.push(mut rows, AppendixRow(hex: "826161a161626163", canonical: true))
-    list.push(mut rows,
-        AppendixRow(hex: "a56161614161626142616361436164614461656145", canonical: true))
+    list.push(
+        mut rows,
+        AppendixRow(hex: "a56161614161626142616361436164614461656145", canonical: true),
+    )
     list.push(mut rows, AppendixRow(hex: "5f42010243030405ff", canonical: false))
     list.push(mut rows, AppendixRow(hex: "7f657374726561646d696e67ff", canonical: false))
     list.push(mut rows, AppendixRow(hex: "9fff", canonical: false))
@@ -88,8 +99,13 @@ fn appendix_rows() -> List[AppendixRow] {
     list.push(mut rows, AppendixRow(hex: "9f01820203820405ff", canonical: false))
     list.push(mut rows, AppendixRow(hex: "83018202039f0405ff", canonical: false))
     list.push(mut rows, AppendixRow(hex: "83019f0203ff820405", canonical: false))
-    list.push(mut rows, AppendixRow(
-        hex: "9f0102030405060708090a0b0c0d0e0f101112131415161718181819ff", canonical: false))
+    list.push(
+        mut rows,
+        AppendixRow(
+            hex: "9f0102030405060708090a0b0c0d0e0f101112131415161718181819ff",
+            canonical: false,
+        ),
+    )
     list.push(mut rows, AppendixRow(hex: "bf61610161629f0203ffff", canonical: false))
     list.push(mut rows, AppendixRow(hex: "826161bf61626163ff", canonical: false))
     list.push(mut rows, AppendixRow(hex: "bf6346756ef563416d7421ff", canonical: false))

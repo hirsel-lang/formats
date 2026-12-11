@@ -1,3 +1,9 @@
+//! Bounded RFC 8949 CBOR decoding and deterministic encoding.
+//!
+//! Decodes CBOR items and prefixes (`decode`, `decode_prefix`, `well_formed`)
+//! under explicit `Limits`, encodes canonical `Value` trees (`encode`), and
+//! exposes standard simple values and date/epoch tag helpers (`tag0_text`, `tag1_epoch`).
+
 /// CBOR (RFC 8949) values. Negative integers carry the encoded magnitude n:
 /// the mathematical value is -1 - n, so n = 2^64 - 1 means -2^64.
 /// Float payloads are the IEEE bits at their width. Tags are never interpreted
@@ -82,8 +88,12 @@ pub fn decode_prefix(input: Bytes, budget: Limits) -> Result[Decoded, Error] {
         return Error(InputLimit)
     }
     let cursor = bitpack.cursor(input, 0, list.len(input)) ?=> |_| Truncated(at: 0, needed: 0)
-    let mut r = Read(cursor: take cursor, items_left: budget.items, depth_limit: budget.depth,
-        string_limit: budget.string_bytes)
+    let mut r = Read(
+        cursor: take cursor,
+        items_left: budget.items,
+        depth_limit: budget.depth,
+        string_limit: budget.string_bytes,
+    )
     let value = read_value(input, mut r, 0)?
     Ok(Decoded(value: take value, end: bitpack.position(r.cursor)))
 }

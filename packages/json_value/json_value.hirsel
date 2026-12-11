@@ -1,3 +1,10 @@
+//! Owned dynamic JSON values with lossless number spellings.
+//!
+//! Represents JSON trees (`JsonValue`, `NumberSpelling`), parses bounded UTF-8
+//! JSON (`parse`, `parse_bounded`), constructs values (`from_i64`, `from_f64`,
+//! `from_number_str`, `empty_array`, `empty_object`), and formats compact or
+//! pretty JSON (`stringify`, `stringify_pretty`).
+
 /// Owned JSON values and their wire representation.
 pub type JsonValue: send =
     Null

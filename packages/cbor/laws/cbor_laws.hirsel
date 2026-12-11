@@ -165,32 +165,81 @@ fn malformed_inputs_have_typed_errors() -> Result[(), String] {
 @test
 fn caller_bounds_are_enforced() -> Result[(), String] {
     let base = cbor.limits()
-    if let Error(InputLimit) = cbor.decode(unhex("00"), cbor.Limits(input_bytes: 0,
-        depth: base.depth, items: base.items, string_bytes: base.string_bytes)) {} else {
+    if let Error(
+        InputLimit,
+    ) = cbor.decode(
+        unhex("00"),
+        cbor.Limits(
+            input_bytes: 0,
+            depth: base.depth,
+            items: base.items,
+            string_bytes: base.string_bytes,
+        ),
+    ) {} else {
         return Error(string.from("input byte bound ignored"))
     }
-    if let Error(DepthLimit(..)) = cbor.decode(unhex("818101"), cbor.Limits(
-        input_bytes: base.input_bytes, depth: 1, items: base.items,
-        string_bytes: base.string_bytes)) {} else {
+    if let Error(
+        DepthLimit(..),
+    ) = cbor.decode(
+        unhex("818101"),
+        cbor.Limits(
+            input_bytes: base.input_bytes,
+            depth: 1,
+            items: base.items,
+            string_bytes: base.string_bytes,
+        ),
+    ) {} else {
         return Error(string.from("depth bound ignored"))
     }
-    if let Error(ItemLimit(..)) = cbor.decode(unhex("820102"), cbor.Limits(
-        input_bytes: base.input_bytes, depth: base.depth, items: 2,
-        string_bytes: base.string_bytes)) {} else {
+    if let Error(
+        ItemLimit(..),
+    ) = cbor.decode(
+        unhex("820102"),
+        cbor.Limits(
+            input_bytes: base.input_bytes,
+            depth: base.depth,
+            items: 2,
+            string_bytes: base.string_bytes,
+        ),
+    ) {} else {
         return Error(string.from("item bound ignored"))
     }
-    if let Error(StringLimit(..)) = cbor.decode(unhex("420102"), cbor.Limits(
-        input_bytes: base.input_bytes, depth: base.depth, items: base.items,
-        string_bytes: 1)) {} else {
+    if let Error(
+        StringLimit(..),
+    ) = cbor.decode(
+        unhex("420102"),
+        cbor.Limits(
+            input_bytes: base.input_bytes,
+            depth: base.depth,
+            items: base.items,
+            string_bytes: 1,
+        ),
+    ) {} else {
         return Error(string.from("string byte bound ignored"))
     }
-    if cbor.well_formed(unhex("5f41004101ff"), cbor.Limits(input_bytes: base.input_bytes,
-        depth: base.depth, items: base.items, string_bytes: 2)) != true {
+    if cbor.well_formed(
+        unhex("5f41004101ff"),
+        cbor.Limits(
+            input_bytes: base.input_bytes,
+            depth: base.depth,
+            items: base.items,
+            string_bytes: 2,
+        ),
+    )
+        != true {
         return Error(string.from("concatenated indefinite string within bound refused"))
     }
-    if let Error(StringLimit(..)) = cbor.decode(unhex("5f41004101ff"), cbor.Limits(
-        input_bytes: base.input_bytes, depth: base.depth, items: base.items,
-        string_bytes: 1)) {} else {
+    if let Error(
+        StringLimit(..),
+    ) = cbor.decode(
+        unhex("5f41004101ff"),
+        cbor.Limits(
+            input_bytes: base.input_bytes,
+            depth: base.depth,
+            items: base.items,
+            string_bytes: 1,
+        ),
+    ) {} else {
         return Error(string.from("indefinite string byte bound ignored"))
     }
     Ok(())
@@ -205,8 +254,10 @@ fn map_keys_sort_by_encoded_bytes_and_duplicate_construction_is_refused() -> Res
     let Ok(encoded) = cbor.encode(Map(take entries)) else {
         return Error(string.from("encoder refused unique keys"))
     }
-    assert(list.compare_bytes(encoded, unhex("a3010a18180b400c")) == Equal,
-        "map keys were not in RFC 8949 lexicographic encoded-byte order")?
+    assert(
+        list.compare_bytes(encoded, unhex("a3010a18180b400c")) == Equal,
+        "map keys were not in RFC 8949 lexicographic encoded-byte order",
+    )?
     let mut duplicates: List[cbor.Entry] = list.new()
     list.push(mut duplicates, cbor.Entry(key: Unsigned(1), value: Unsigned(2)))
     list.push(mut duplicates, cbor.Entry(key: Unsigned(1), value: Unsigned(3)))
@@ -222,24 +273,31 @@ fn preferred_float_encoding_narrows_only_exact_values() -> Result[(), String] {
     let Ok(max_half) = cbor.encode(Float32(0x477fe000)) else {
         return Error(string.from("float32 max-half refused"))
     }
-    assert(list.compare_bytes(max_half, unhex("f97bff")) == Equal,
-        "exact float32 65504 did not narrow to half")?
+    assert(
+        list.compare_bytes(max_half, unhex("f97bff")) == Equal,
+        "exact float32 65504 did not narrow to half",
+    )?
     let Ok(one_and_half) = cbor.encode(Float64(0x3ff8000000000000)) else {
         return Error(string.from("float64 1.5 refused"))
     }
-    assert(list.compare_bytes(one_and_half, unhex("f93e00")) == Equal,
-        "exact float64 1.5 did not narrow to half")?
+    assert(
+        list.compare_bytes(one_and_half, unhex("f93e00")) == Equal,
+        "exact float64 1.5 did not narrow to half",
+    )?
     let Ok(one_point_one) = cbor.encode(Float64(0x3ff199999999999a)) else {
         return Error(string.from("float64 1.1 refused"))
     }
-    assert(list.compare_bytes(one_point_one, unhex("fb3ff199999999999a")) == Equal,
-        "inexact float64 was narrowed")
+    assert(
+        list.compare_bytes(one_point_one, unhex("fb3ff199999999999a")) == Equal,
+        "inexact float64 was narrowed",
+    )
 }
 
 @test
 fn known_tag_accessors_never_interpret_unknown_tags() -> Result[(), String] {
-    let Ok(tag0) = cbor.decode(unhex("c074323031332d30332d32315432303a30343a30305a"),
-        cbor.limits()) else {
+    let Ok(
+        tag0,
+    ) = cbor.decode(unhex("c074323031332d30332d32315432303a30343a30305a"), cbor.limits()) else {
         return Error(string.from("tag0 row refused"))
     }
     let Some(text) = cbor.tag0_text(tag0) else {
@@ -259,8 +317,10 @@ fn known_tag_accessors_never_interpret_unknown_tags() -> Result[(), String] {
     let Some(positive) = cbor.tag2_positive_bignum(tag2) else {
         return Error(string.from("tag2 accessor missed bytes"))
     }
-    assert(list.compare_bytes(positive, unhex("010000000000000000")) == Equal,
-        "tag2 bytes changed")?
+    assert(
+        list.compare_bytes(positive, unhex("010000000000000000")) == Equal,
+        "tag2 bytes changed",
+    )?
     let Ok(tag24) = cbor.decode(unhex("d818456449455446"), cbor.limits()) else {
         return Error(string.from("tag24 row refused"))
     }

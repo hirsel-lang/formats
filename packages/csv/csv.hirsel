@@ -1,3 +1,9 @@
+//! Strict RFC 4180 CSV parsing and quoting writer.
+//!
+//! Scans records incrementally without copying field bytes (`record`, `field_text`)
+//! under configurable `Dialect` rules, and writes properly quoted CSV rows
+//! through `Writer` (`writer`, `field`, `end`).
+
 // ADAPTED from Goose stdlib/csv.goose:19-69 and Go encoding/csv reader.go:297-460.
 pub type Dialect: key {
     delimiter: u8,
@@ -58,17 +64,24 @@ fn line_end(text: Bytes, at: u64, eof: bool) -> Result[Next, Error] {
 /// Alloc: GROWTH of fields only. Cost: O(record length) per call. Grow the
 /// input buffer geometrically when retrying a long record.
 /// Ex: `let next = csv.record(buf, at, csv.Dialect(delimiter: 44, crlf: false), true, mut fields)?`.
-pub fn record(text: Bytes, at: u64, d: Dialect, eof: bool, mut fields: List[Field]) -> Result[Next,
-    Error] {
+pub fn record(
+    text: Bytes,
+    at: u64,
+    d: Dialect,
+    eof: bool,
+    mut fields: List[Field],
+) -> Result[Next, Error] {
     list.clear(mut fields)
     check_delimiter(d)
     let n = list.len(text)
     if at == n {
-        return Ok(if eof {
-            End
-        } else {
-            Need
-        })
+        return Ok(
+            if eof {
+                End
+            } else {
+                Need
+            },
+        )
     }
     if text[at] == 10 || text[at] == 13 {
         return line_end(text, at, eof)
@@ -223,17 +236,23 @@ pub fn field(mut w: Writer, mut out: String, value: String) {
 pub fn end(mut w: Writer, mut out: String) {
     let single_empty = w.fields == 1 && w.empty_first
     if w.d.crlf {
-        string.push(mut out, if single_empty {
-            "\"\"\r\n"
-        } else {
-            "\r\n"
-        })
+        string.push(
+            mut out,
+            if single_empty {
+                "\"\"\r\n"
+            } else {
+                "\r\n"
+            },
+        )
     } else {
-        string.push(mut out, if single_empty {
-            "\"\"\n"
-        } else {
-            "\n"
-        })
+        string.push(
+            mut out,
+            if single_empty {
+                "\"\"\n"
+            } else {
+                "\n"
+            },
+        )
     }
     w.fields = 0
     w.empty_first = false
