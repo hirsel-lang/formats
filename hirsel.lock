@@ -25,7 +25,7 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/json_value@1", LockRow(
             kind: Member(
-                version: "1.0.2",
+                version: "1.0.3",
                 dir: "packages/json_value",
             ),
             edges: ["std@1"],

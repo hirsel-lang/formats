@@ -48,8 +48,9 @@ fn number_builders_validate_and_preserve_spelling() -> Result[(), ()] {
     let v = result.unwrap(json_value.from_number_str("1.50E+02"))
     assert(json_value.stringify(v) == "1.50E+02")
     assert(json_value.stringify(json_value.from_i64(-42)) == "-42")
-    assert(json_value.stringify(json_value.from_u64(18446744073709551615)) ==
-        "18446744073709551615")
+    assert(
+        json_value.stringify(json_value.from_u64(18446744073709551615)) == "18446744073709551615",
+    )
     let negative_zero = float.from_bits64(0x8000000000000000)
     let f = json_value.from_f64(negative_zero)
     assert(json_value.stringify(f) == "-0.0")
@@ -109,8 +110,18 @@ fn depth_counts_containers_and_refuses_the_next() -> Result[(), ()] {
 
 @test
 fn malformed_inputs_are_refused_with_offsets() -> Result[(), ()] {
-    for (raw, offset) in [("", 0u64), ("true false", 5u64), ("[0,]", 3u64), ("{\"a\" 0}", 5u64), (
-        "{\"a\":1,}", 7u64), ("01", 1u64), ("[0 1]", 3u64)] {
+    for (
+        raw,
+        offset,
+    ) in [
+        ("", 0u64),
+        ("true false", 5u64),
+        ("[0,]", 3u64),
+        ("{\"a\" 0}", 5u64),
+        ("{\"a\":1,}", 7u64),
+        ("01", 1u64),
+        ("[0 1]", 3u64),
+    ] {
         let Error(Syntax(at)) = json_value.parse(raw) else {
             fail("accepted malformed JSON")
         }
@@ -167,10 +178,14 @@ fn clone_keeps_nested_values_independent() -> Result[(), ()] {
         fail("clone lost the object")
     }
     let mut obj = take cloned_obj
-    let changed = map.update(mut obj, "a", fn(mut member) -> bool {
-        member = parsed("{\"y\":[1.5,{\"x\":false}]}")
-        true
-    })
+    let changed = map.update(
+        mut obj,
+        "a",
+        fn(mut member) -> bool {
+            member = parsed("{\"y\":[1.5,{\"x\":false}]}")
+            true
+        },
+    )
     assert(changed == Some(true))
     let changed_value: json_value.JsonValue = Object(take obj)
     assert(!json_value.equal(original, changed_value))

@@ -31,13 +31,13 @@ pub fn from_bool(b: bool) -> JsonValue {
 
 pub fn from_i64(n: i64) -> JsonValue {
     let mut s = string.new()
-    string.push_i64(mut s, n)
+    string.push(mut s, "\(n)")
     Number(NumberSpelling(text: take s))
 }
 
 pub fn from_u64(n: u64) -> JsonValue {
     let mut s = string.new()
-    string.push_u64(mut s, n)
+    string.push(mut s, "\(n)")
     Number(NumberSpelling(text: take s))
 }
 
@@ -54,9 +54,11 @@ pub fn from_f64(n: f64) -> JsonValue {
 /// Validates a complete number token without trimming or changing its spelling.
 pub fn from_number_str(spelling: String) -> Result[JsonValue, JsonParseError] {
     match std.float.parse64(spelling) {
-        Ok(_) => read_owned(isolate(fn() -> Result[JsonValue, JsonParseError] {
-            Ok(Number(NumberSpelling(text: string.from(spelling))))
-        })),
+        Ok(_) => read_owned(isolate(
+            fn() -> Result[JsonValue, JsonParseError] {
+                Ok(Number(NumberSpelling(text: string.from(spelling))))
+            },
+        )),
         Error(OutOfRange) => Error(NotFinite(0)),
         Error(Invalid(at)) => Error(Syntax(at)),
         Error(Empty) => Error(Syntax(0)),
@@ -104,23 +106,31 @@ fn wrap_json_error(take err: std.json.Error) -> JsonParseError {
 /// Object keys are compared after unescaping. The last occurrence wins.
 /// At most MAX_DEPTH nested arrays and objects are admitted.
 pub fn parse(raw: String) -> Result[JsonValue, JsonParseError] {
-    read_owned(isolate(fn() -> Result[JsonValue, JsonParseError] {
-        parse_tree(raw)
-    }))
+    read_owned(isolate(
+        fn() -> Result[JsonValue, JsonParseError] {
+            parse_tree(raw)
+        },
+    ))
 }
 
 /// Parses under an explicit peak allocation limit within the current budget.
 pub fn parse_bounded(raw: String, byte_limit: u64) -> Result[JsonValue, JsonParseError] {
-    read_owned(isolate(fn() -> Result[JsonValue, JsonParseError] {
-        let parsed = (bound bytes byte_limit {
-            parse_tree(raw)
-        }) ?=> Resources
-        take parsed
-    }))
+    read_owned(isolate(
+        fn() -> Result[JsonValue, JsonParseError] {
+            let parsed = (
+                bound bytes byte_limit {
+                    parse_tree(raw)
+                }
+            )
+                ?=> Resources
+            take parsed
+        },
+    ))
 }
 
-fn read_owned(take outcome: Result[Result[Result[JsonValue, JsonParseError], Causes], Capacity]) ->
-    Result[JsonValue, JsonParseError] {
+fn read_owned(
+    take outcome: Result[Result[Result[JsonValue, JsonParseError], Causes], Capacity],
+) -> Result[JsonValue, JsonParseError] {
     match take outcome {
         Error(c) => Error(Resources(c)),
         Ok(Ok(take parsed)) => take parsed,
@@ -138,9 +148,14 @@ fn read_owned(take outcome: Result[Result[Result[JsonValue, JsonParseError], Cau
 }
 
 fn parse_tree(raw: String) -> Result[JsonValue, JsonParseError] {
-    std.json.parse_tree(raw, fn() -> Result[(), JsonParseError] {
-        Ok(())
-    }, tree_to_value, wrap_json_error)
+    std.json.parse_tree(
+        raw,
+        fn() -> Result[(), JsonParseError] {
+            Ok(())
+        },
+        tree_to_value,
+        wrap_json_error,
+    )
 }
 
 fn write_value(w: std.json.Writer, mut out: String, depth: u64, v: JsonValue) {
@@ -149,12 +164,17 @@ fn write_value(w: std.json.Writer, mut out: String, depth: u64, v: JsonValue) {
         Bool(b) => std.json.write_bool(w, mut out, b),
         Number(n) => std.json.write_number_spelling(w, mut out, n.text),
         String(s) => std.json.write_string_value(w, mut out, s),
-        Array(xs) => std.json.array(w, mut out, depth, fn(aw, mut sink, mut items) {
-            for item in xs {
-                std.json.element(aw, mut sink, mut items)
-                write_value(aw, mut sink, items.depth, item)
-            }
-        }),
+        Array(xs) => std.json.array(
+            w,
+            mut out,
+            depth,
+            fn(aw, mut sink, mut items) {
+                for item in xs {
+                    std.json.element(aw, mut sink, mut items)
+                    write_value(aw, mut sink, items.depth, item)
+                }
+            },
+        ),
         Object(m) => write_object(w, mut out, depth, m),
     }
 }
@@ -165,22 +185,31 @@ fn write_object(w: std.json.Writer, mut out: String, depth: u64, m: Map[String, 
         list.push(mut keys, string.from(key))
     }
     list.sort_ordered(mut keys)
-    std.json.object(w, mut out, depth, fn(ow, mut sink, mut items) {
-        for key in keys {
-            let Some(value) = map.get(m, key) else {
-                fail("JSON object key disappeared during rendering")
+    std.json.object(
+        w,
+        mut out,
+        depth,
+        fn(ow, mut sink, mut items) {
+            for key in keys {
+                let Some(value) = map.get(m, key) else {
+                    fail("JSON object key disappeared during rendering")
+                }
+                std.json.write_member(ow, mut sink, mut items, key)
+                write_value(ow, mut sink, items.depth, value)
             }
-            std.json.write_member(ow, mut sink, mut items, key)
-            write_value(ow, mut sink, items.depth, value)
-        }
-    })
+        },
+    )
 }
 
 fn render(v: JsonValue, pretty: bool) -> String {
     let mut out = string.new()
-    std.json.write(mut out, pretty, fn(w, mut sink) {
-        write_value(w, mut sink, 0, v)
-    })
+    std.json.write(
+        mut out,
+        pretty,
+        fn(w, mut sink) {
+            write_value(w, mut sink, 0, v)
+        },
+    )
     take out
 }
 
@@ -195,9 +224,13 @@ pub fn stringify_pretty(v: JsonValue) -> String {
 
 pub fn stringify_object(m: Map[String, JsonValue]) -> String {
     let mut out = string.new()
-    std.json.write(mut out, false, fn(w, mut sink) {
-        write_object(w, mut sink, 0, m)
-    })
+    std.json.write(
+        mut out,
+        false,
+        fn(w, mut sink) {
+            write_object(w, mut sink, 0, m)
+        },
+    )
     take out
 }
 
