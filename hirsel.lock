@@ -3,9 +3,9 @@ pkg_v1.Lock(
     packages: [
         ("hirsel.ai/bitpack@1", LockRow(
             kind: Published(
-                version: "1.0.2",
-                root: "sha256:2b5d87d169a6f5b66f89805ceae9473de433e566e9abdc22ec8aec8b33f8c7fa",
-                source: Git(url: "https://github.com/hirsel-lang/bitpack", rev: "1f404d0a0f0948c1798feb472769fcc299b072ad"),
+                version: "1.0.1",
+                root: "sha256:3892b8b313ed76b5baf34c376a9041c0958f5a094ad3b36b5fb267cd47a324a2",
+                source: Store,
             ),
             edges: ["std@1"],
         )),

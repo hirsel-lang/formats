@@ -10,9 +10,9 @@ fn conformance() -> Result[(), String] {
     let mut level = 1u64
     while level <= 9 {
         string.push(mut bomb, "a")
-        string.push_u64(mut bomb, level)
+        string.push(mut bomb, "\(level)")
         string.push(mut bomb, ": &a")
-        string.push_u64(mut bomb, level)
+        string.push(mut bomb, "\(level)")
         string.push(mut bomb, " [")
         let mut i = 0u64
         while i < 10 {
@@ -20,7 +20,7 @@ fn conformance() -> Result[(), String] {
                 string.push(mut bomb, ", ")
             }
             string.push(mut bomb, "*a")
-            string.push_u64(mut bomb, level - 1)
+            string.push(mut bomb, "\(level - 1)")
             i += 1
         }
         string.push(mut bomb, "]\n")
@@ -176,7 +176,7 @@ fn error_at(mut out: String, kind: String, at: u64) {
     string.push(mut out, " (")
     string.push(mut out, kind)
     string.push(mut out, " at ")
-    string.push_u64(mut out, at)
+    string.push(mut out, "\(at)")
     string.push(mut out, ")")
 }
 
@@ -189,7 +189,8 @@ fn mismatch(mut failures: String, id: String, detail: String) {
 
 fn frame(mut out: String, kind: String, payload: String) {
     string.push(mut out, kind)
-    string.push_u64(mut out, string.byte_len(payload))
+    let decimal_value = string.byte_len(payload)
+    string.push(mut out, "\(decimal_value)")
     string.push(mut out, ":")
     string.push(mut out, payload)
 }
@@ -517,19 +518,21 @@ fn random_scalar(mut rng: std.rand.Pcg, pool: List[String]) -> yaml.Value {
         if std.rand.below(mut rng, 2) == 0 {
             string.push(mut digits, "-")
         }
-        string.push_u64(mut digits, 1 + std.rand.below(mut rng, 9))
+        let decimal_value = 1 + std.rand.below(mut rng, 9)
+        string.push(mut digits, "\(decimal_value)")
         let mut more = std.rand.below(mut rng, 4)
         while more != 0 {
-            string.push_u64(mut digits, std.rand.next(mut rng))
+            let decimal_value = std.rand.next(mut rng)
+            string.push(mut digits, "\(decimal_value)")
             more -= 1
         }
         return Integer(take digits)
     }
     if kind == 3 {
         let mut decimal = string.new()
-        string.push_u64(mut decimal, std.rand.below(mut rng, 100000))
-        string.push(mut decimal, ".")
-        string.push_u64(mut decimal, std.rand.below(mut rng, 100000))
+        let whole = std.rand.below(mut rng, 100000)
+        let fraction = std.rand.below(mut rng, 100000)
+        string.push(mut decimal, "\(whole).\(fraction)")
         return number(result.unwrap(float.parse64(decimal)))
     }
     if kind == 4 {
@@ -630,7 +633,7 @@ fn emitted_trees_read_back() -> Result[(), String] {
             count -= 1
         }
         let mut id = string.from("seed ")
-        string.push_u64(mut id, seed)
+        string.push(mut id, "\(seed)")
         round_trip(mut failures, id, documents)
         seed += 1
     }
