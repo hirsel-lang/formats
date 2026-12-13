@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/cbor",
     version: "1.0.4",
-    min_hirsel: "0.5.0",
+    min_hirsel: "0.6.0",
     description: Some("Bounded CBOR decoding and deterministic encoding."),
     topics: Some(["cbor", "binary", "serialization", "rfc8949", "codec"]),
     charge: ChargeV1,
@@ -12,10 +12,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/bitpack",
                 major: 1,
-                root: "sha256:7769b6fbfc53a268f4d10aae89e7ba9e9e9b755396f04efecba3a11bf44be662",
+                root: "sha256:2b5d87d169a6f5b66f89805ceae9473de433e566e9abdc22ec8aec8b33f8c7fa",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/bitpack",
-                    rev: "82bd41f6ba36ab00f6061e5ea61afc8c9b6e8b13",
+                    rev: "1f404d0a0f0948c1798feb472769fcc299b072ad",
                     reference: None,
                     dir: None,
                 ),

@@ -162,7 +162,9 @@ fn escapes_controls_and_decodes_surrogate_pairs() -> Result[(), ()] {
     assert(json_value.stringify(value) == canonical)
     let decoded = option.unwrap(json_value.as_str(value))
     let mut hex = string.new()
-    std.hex.encode(mut hex, string.as_bytes(decoded))
+    for b in string.as_bytes(decoded) {
+        string.push(mut hex, "\(b:02x)")
+    }
     assert(hex == "c3a9f09f9880080c0a0d09001f2f5c22")
     assert(json_value.equal(parsed(canonical), value))
     Ok(())
