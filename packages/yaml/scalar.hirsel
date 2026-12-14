@@ -74,7 +74,7 @@ fn canonical_integer(s: String, radix: u32) -> String {
     }
     let mut result = string.new()
     if let Some(first) = list.pop(mut limbs) {
-        string.push_u64(mut result, first)
+        string.push(mut result, "\(first)")
     }
     while let Some(limb) = list.pop(mut limbs) {
         string.push_uint(mut result, limb, 10, 9, '0')

@@ -391,12 +391,12 @@ fn key_identity(mut output: String, value: Value, depth: u64) -> Result[(), Erro
         },
         Float(bits) => {
             string.push_char(mut output, 'd')
-            string.push_u64(mut output, bits)
+            string.push(mut output, "\(bits)")
             string.push_char(mut output, ';')
         },
         Text(v) => {
             string.push_char(mut output, 's')
-            string.push_u64(mut output, string.byte_len(v))
+            string.push(mut output, "\(string.byte_len(v))")
             string.push_char(mut output, ':')
             string.push(mut output, v)
         },
@@ -425,7 +425,7 @@ fn key_identity(mut output: String, value: Value, depth: u64) -> Result[(), Erro
             )
             string.push_char(mut output, '{')
             for pair in pairs {
-                string.push_u64(mut output, string.byte_len(pair))
+                string.push(mut output, "\(string.byte_len(pair))")
                 string.push_char(mut output, ':')
                 string.push(mut output, pair)
             }
