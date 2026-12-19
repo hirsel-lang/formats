@@ -1,0 +1,209 @@
+type Writer {
+    data: Bytes,
+    offsets: List[u64],
+    width: u64,
+}
+
+fn object_count(v: Value, depth: u64) -> Result[u64, Error] {
+    if depth > 128 {
+        return Error(DepthLimit)
+    }
+    let mut count = 1u64
+    match v {
+        Array(items) => {
+            for item in items {
+                count += object_count(item, depth + 1)?
+            }
+        },
+        Dict(m) => {
+            for (_, item) in m {
+                count += 1 + object_count(item, depth + 1)?
+            }
+        },
+        _ => {},
+    }
+    Ok(count)
+}
+
+fn width_for(n: u64) -> u64 {
+    if n <= 255 {
+        1
+    } else if n <= 65535 {
+        2
+    } else if n <= 0xffffffff {
+        4
+    } else {
+        8
+    }
+}
+
+fn put(mut out: Bytes, n: u64, width: u64) {
+    match width {
+        1 => list.push(mut out, int.narrow(n)),
+        2 => list.put_word_be(mut out, (int.narrow(n) : u16)),
+        4 => list.put_word_be(mut out, (int.narrow(n) : u32)),
+        _ => list.put_word_be(mut out, n),
+    }
+}
+
+fn put_integer(mut out: Bytes, n: u64) {
+    let width = width_for(n)
+    let marker: u8 = match width {
+        1 => 0x10,
+        2 => 0x11,
+        4 => 0x12,
+        _ => 0x13,
+    }
+    list.push(mut out, marker)
+    put(mut out, n, width)
+}
+
+fn length(mut out: Bytes, kind: u8, count: u64) {
+    if count < 15 {
+        list.push(mut out, kind | int.narrow(count))
+    } else {
+        list.push(mut out, kind | 15)
+        put_integer(mut out, count)
+    }
+}
+
+fn put_string(mut out: Bytes, s: String) {
+    let mut ascii = true
+    let mut units = 0u64
+    let mut at = 0u64
+    while let Some((c, next)) = string.next_scalar(s, at) {
+        let cp = char.to_u32(c)
+        if cp > 127 {
+            ascii = false
+        }
+        units += if cp > 65535 {
+            2
+        } else {
+            1
+        }
+        at = next
+    }
+    if ascii {
+        length(mut out, 0x50, units)
+        list.append(mut out, string.as_bytes(s))
+        return
+    }
+    length(mut out, 0x60, units)
+    at = 0
+    while let Some((c, next)) = string.next_scalar(s, at) {
+        let cp = char.to_u32(c)
+        if cp <= 65535 {
+            list.put_word_be(mut out, (int.narrow(cp) : u16))
+        } else {
+            let pair = cp - 65536
+            list.put_word_be(mut out, (int.narrow(0xd800 + (pair >> 10)) : u16))
+            list.put_word_be(mut out, (int.narrow(0xdc00 + (pair & 1023)) : u16))
+        }
+        at = next
+    }
+}
+
+fn mark(mut w: Writer) -> u64 {
+    let id = list.len(w.offsets)
+    list.push(mut w.offsets, list.len(w.data))
+    id
+}
+
+fn write_object(mut w: Writer, v: Value) -> u64 {
+    if let Array(items) = v {
+        let mut refs: List[u64] = list.new()
+        for item in items {
+            list.push(mut refs, write_object(mut w, item))
+        }
+        let id = mark(mut w)
+        length(mut w.data, 0xa0, list.len(items))
+        for index in refs {
+            put(mut w.data, index, w.width)
+        }
+        return id
+    }
+    if let Dict(m) = v {
+        let names = keys(m)
+        let first = list.len(w.offsets)
+        for key in names {
+            let _ = mark(mut w)
+            put_string(mut w.data, key)
+        }
+        let mut refs: List[u64] = list.new()
+        for key in names {
+            let item = option.unwrap(map.get(m, key))
+            list.push(mut refs, write_object(mut w, item))
+        }
+        let id = mark(mut w)
+        length(mut w.data, 0xd0, list.len(names))
+        for i in 0u64 .. list.len(names) {
+            put(mut w.data, first + i, w.width)
+        }
+        for index in refs {
+            put(mut w.data, index, w.width)
+        }
+        return id
+    }
+    let id = mark(mut w)
+    match v {
+        Text(s) => put_string(mut w.data, s),
+        Integer(n) => put_integer(mut w.data, int.truncate(n)),
+        Unsigned(n) => {
+            if n > 0x7fffffffffffffff {
+                list.push(mut w.data, 0x14)
+                list.put_word_be(mut w.data, 0u64)
+                list.put_word_be(mut w.data, n)
+            } else {
+                put_integer(mut w.data, n)
+            }
+        },
+        Boolean(b) => list.push(
+            mut w.data,
+            if b {
+                9
+            } else {
+                8
+            },
+        ),
+        Real(n) => {
+            list.push(mut w.data, 0x23)
+            list.put_word_be(mut w.data, float.to_bits64(n))
+        },
+        Date(t) => {
+            let seconds: f64 = float.from_int(std.time.unix_secs(t) - EPOCH)
+            let nanos: f64 = float.from_int(std.time.subsec_nanos(t))
+            list.push(mut w.data, 0x33)
+            list.put_word_be(mut w.data, float.to_bits64(seconds + nanos / 1000000000.0))
+        },
+        Data(raw) => {
+            length(mut w.data, 0x40, list.len(raw))
+            list.append(mut w.data, raw)
+        },
+        Uid(n) => {
+            let width = width_for(n)
+            list.push(mut w.data, 0x80 | int.narrow(width - 1))
+            put(mut w.data, n, width)
+        },
+        _ => fail("unexpected container"),
+    }
+    id
+}
+
+/// Child objects precede their containers. The trailer names the root explicitly.
+pub fn encode_binary(value: Value) -> Result[Bytes, Error] {
+    let count = object_count(value, 0)?
+    let width = width_for(count)
+    let mut w = Writer(data: b"bplist00", offsets: list.new(), width)
+    let root = write_object(mut w, value)
+    let start = list.len(w.data)
+    let ow = width_for(start)
+    for offset in w.offsets {
+        put(mut w.data, offset, ow)
+    }
+    list.append(mut w.data, [0, 0, 0, 0, 0, 0, int.narrow(ow), int.narrow(width)])
+    list.put_word_be(mut w.data, count)
+    list.put_word_be(mut w.data, root)
+    list.put_word_be(mut w.data, start)
+    let Writer(data: take data, offsets: _, width: _) = take w
+    Ok(take data)
+}

@@ -1,0 +1,364 @@
+fn binary_fixture() -> Bytes {
+    let mut encoded: Bytes = list.new()
+    list.append(
+        mut encoded,
+        b"YnBsaXN0MDDdAQIDBAUGBwgJCgsMDQ4PEBESExQVGBkaGxxWQXV0aG9yWUJpcnRoZGF0ZVpFbXB0eUFycmF5",
+    )
+    list.append(
+        mut encoded,
+        b"WklzTm90RmFsc2VeU21hbGxlc3ROdW1iZXJfEA9FbXB0eURpY3Rpb25hcnlWSGVpZ2h0VUxpbmVzVURlYXRo",
+    )
+    list.append(
+        mut encoded,
+        b"VUJsYW5rXUJpZ2dlc3ROdW1iZXJWSXNUcnVlVERhdGFfEBNXaWxsaWFtIFNoYWtlc3BlYXJlM8HCdgBlAAAA",
+    )
+    list.append(
+        mut encoded,
+        b"oAgTgAAAAAAAAADQIz/5mZmZmZmaohYXXxAjSXQgaXMgYSB0YWxlIHRvbGQgYnkgYW4gaWRpb3QsICAgICBf",
+    )
+    list.append(
+        mut encoded,
+        b"ECtGdWxsIG9mIHNvdW5kIGFuZCBmdXJ5LCBzaWduaWZ5aW5nIG5vdGhpbmcuEQYcUBQAAAAAAAAAAP//////",
+    )
+    list.append(
+        mut encoded,
+        b"////CU8QDwAAAL4AAAADAAAAHgAAAAAIACMAKgA0AD8ASgBZAGsAcgB4AH4AhACSAJkAngC0AL0AvgC/AMgA",
+    )
+    list.append(
+        mut encoded,
+        b"yQDSANUA+wEpASwBLQE+AT8AAAAAAAACAQAAAAAAAAAdAAAAAAAAAAAAAAAAAAABUQ==",
+    )
+    let mut data: Bytes = list.new()
+    assert(std.base64.decode(mut data, encoded))
+    take data
+}
+
+fn binary_nskeyedarchiver_fixture() -> Bytes {
+    let mut encoded: Bytes = list.new()
+    list.append(
+        mut encoded,
+        b"YnBsaXN0MDDUAQIDBAUGHyBYJHZlcnNpb25YJG9iamVjdHNZJGFyY2hpdmVyVCR0b3ASAAGGoKUHCA8TGlUk",
+    )
+    list.append(
+        mut encoded,
+        b"bnVsbNMJCgsMDQ5cTlNSYW5nZUNvdW50ViRjbGFzc1tOU1JhbmdlRGF0YRAqgASAAtIQChESV05TLmRhdGFP",
+    )
+    list.append(
+        mut encoded,
+        b"EGcDAggBDAYVARcBGQEbAh8ILAEwATMBNQM8AkACRwFMAVMBVgJbAWQCbwJ4AnwBjQEBkAEBmwEBoAECpgEC",
+    )
+    list.append(
+        mut encoded,
+        b"3QEBvAIBgAgDhAgBhggFkwgBmAgDnAgBnwgBpggBsAgBvAgBxwgBgEABgAPSFBUWF1okY2xhc3NuYW1lWCRj",
+    )
+    list.append(
+        mut encoded,
+        b"bGFzc2VzXU5TTXV0YWJsZURhdGGjFhgZVk5TRGF0YVhOU09iamVjdNIUFRscXxARTlNNdXRhYmxlSW5kZXhT",
+    )
+    list.append(
+        mut encoded,
+        b"ZXSjHR4ZXxARTlNNdXRhYmxlSW5kZXhTZXRaTlNJbmRleFNldF8QD05TS2V5ZWRBcmNoaXZlctEhIlpmb3Vu",
+    )
+    list.append(
+        mut encoded,
+        b"ZEl0ZW1zgAEACAARABoAIwAtADIANwA9AEMASgBXAF4AagBsAG4AcAB1AH0A5wDpAO4A+QECARABFAEbASQB",
+    )
+    list.append(mut encoded, b"KQE9AUEBVQFgAXIBdQGAAAAAAAAAAgEAAAAAAAAAIwAAAAAAAAAAAAAAAAAAAYI=")
+    let mut data: Bytes = list.new()
+    assert(std.base64.decode(mut data, encoded))
+    take data
+}
+
+fn binary_circular_array_fixture() -> Bytes {
+    let mut encoded: Bytes = list.new()
+    list.append(
+        mut encoded,
+        b"YnBsaXN0MDDWAQIDBP8GBwoLDA0AAExpbmVzVURlYXRoVkhlaWdodFlCaXJ0aGRhdGVWQXV0aG9yVERhdGGi",
+    )
+    list.append(
+        mut encoded,
+        b"CAlfEB5JdCBpcyBhIHRhbGUgVG9sZGEgYXRlVkF1dGhvclREYXRhoggJXxA+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+",
+    )
+    list.append(
+        mut encoded,
+        b"Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+",
+    )
+    list.append(
+        mut encoded,
+        b"Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Hkl0IGlzIGEgdGFsZSBUb2xk",
+    )
+    list.append(
+        mut encoded,
+        b"YSB5IGJuIGlkaW90LF8QK0Z1bGwgb2Ygc291bmQgYW5kIGZ1cnksIHNpZ25pZiBzb3VuZCBhbmQgZnVyeSwg",
+    )
+    list.append(
+        mut encoded,
+        b"c2lnbmlmeWluZyBu73Ro+m5nLhEGHCM/+ZmZmZmZmjbBwnYhZWFyZU8QDwAAAL4AAAADAAAAHgAAAG0gU2hh",
+    )
+    list.append(
+        mut encoded,
+        b"a2VzcGVhcmVPEA8AAAC+AAAAAwAAAB4AAAAIFRshKDI4PkFikJOcpbsAAAAAAAABAQAAAAAAAADpAAAAAAAA",
+    )
+    list.append(mut encoded, b"AAAAAAAAAAAAzQ==")
+    let mut data: Bytes = list.new()
+    assert(std.base64.decode(mut data, encoded))
+    take data
+}
+
+fn binary_zero_offset_size_fixture() -> Bytes {
+    let mut encoded: Bytes = list.new()
+    list.append(
+        mut encoded,
+        b"YnBsaXN0MDDWAQIDBAUGBwoLDA0OVUxpbmVzVURlYXRoVkhlaWdodFlCaXJ0aGRhdGUgc2lnbmlmeWluZyBu",
+    )
+    list.append(
+        mut encoded,
+        b"73RoaW5nLhEGHCM/+ZmZIz/5mZmZmZmaM8HCdgBlAAAAXxATV2lsbGlhbSBTaGFrZXNwZWFyZU8QDwAAAL4A",
+    )
+    list.append(
+        mut encoded,
+        b"AAADAAAAHgAAAAgVGyEoMjk+QWKQk5yluwAAAAAAAAEBAAAAAHRlIHNpZ25pZnlpbmcgbu90aGluZy4RBhwj",
+    )
+    list.append(
+        mut encoded,
+        b"P/mZmSM/+ZmZmZmZmjPBwnYAZQAAAF8QE1dpbGxpYW0gU2hha2VzcGVhcmVPEA8AAAC+AAAAAwAAAB4AAAAI",
+    )
+    list.append(mut encoded, b"FRshKAAAAA8GAAAAAAAAAAAAAAAAAADN")
+    let mut data: Bytes = list.new()
+    assert(std.base64.decode(mut data, encoded))
+    take data
+}
+
+fn utf16_bplist_fixture() -> Bytes {
+    let mut encoded: Bytes = list.new()
+    list.append(
+        mut encoded,
+        b"YnBsaXN0MDDSAQIDBFRuYW1lWGxvbmdUZXh0ayYFACAAbwByACAAYgBlAHQAdABlAHJvEQKBAFQAaABlACAA",
+    )
+    list.append(
+        mut encoded,
+        b"cwB1AG4AIAB3AGEAcwAgAHMAaABpAG4AaQBuAGcAIABvAG4AIAB0AGgAZQAgAHMAZQBhACwAIAAKAFMAaABp",
+    )
+    list.append(
+        mut encoded,
+        b"AG4AaQBuAGcAIAB3AGkAdABoACAAYQBsAGwAIABoAGkAcwAgAG0AaQBnAGgAdAA6ACAACgBIAGUAIABkAGkA",
+    )
+    list.append(
+        mut encoded,
+        b"ZAAgAGgAaQBzACAAdgBlAHIAeQAgAGIAZQBzAHQAIAB0AG8AIABtAGEAawBlACAACgBUAGgAZQAgAGIAaQBs",
+    )
+    list.append(
+        mut encoded,
+        b"AGwAbwB3AHMAIABzAG0AbwBvAHQAaAAgAGEAbgBkACAAYgByAGkAZwBoAHQACgAtAC0AIABBAG4AZAAgAHQA",
+    )
+    list.append(
+        mut encoded,
+        b"aABpAHMAIAB3AGEAcwAgAG8AZABkACwAIABiAGUAYwBhAHUAcwBlACAAaQB0ACAAdwBhAHMAIAAKAFQAaABl",
+    )
+    list.append(
+        mut encoded,
+        b"ACAAbQBpAGQAZABsAGUAIABvAGYAIAB0AGgAZQAgAG4AaQBnAGgAdAAuACAACgAKAFQAaABlACAAbQBvAG8A",
+    )
+    list.append(
+        mut encoded,
+        b"bgAgAHcAYQBzACAAcwBoAGkAbgBpAG4AZwAgAHMAdQBsAGsAaQBsAHkALAAgAAoAQgBlAGMAYQB1AHMAZQAg",
+    )
+    list.append(
+        mut encoded,
+        b"AHMAaABlACAAdABoAG8AdQBnAGgAdAAgAHQAaABlACAAcwB1AG4ACgBIAGEAZAAgAGcAbwB0ACAAbgBvACAA",
+    )
+    list.append(
+        mut encoded,
+        b"YgB1AHMAaQBuAGUAcwBzACAAdABvACAAYgBlACAAdABoAGUAcgBlACAACgBBAGYAdABlAHIAIAB0AGgAZQAg",
+    )
+    list.append(
+        mut encoded,
+        b"AGQAYQB5ACAAdwBhAHMAIABkAG8AbgBlAAoALQAtACAAIgBJAHQAJwBzACAAdgBlAHIAeQAgAHIAdQBkAGUA",
+    )
+    list.append(
+        mut encoded,
+        b"IABvAGYAIABoAGkAbQAsACIAIABzAGgAZQAgAHMAYQBpAGQALAAgAAoAIgBUAG8AIABjAG8AbQBlACAAYQBu",
+    )
+    list.append(
+        mut encoded,
+        b"AGQAIABzAHAAbwBpAGwAIAB0AGgAZQAgAGYAdQBuACEAIgAgAAoACgBUAGgAZQAgAHMAZQBhACAAdwBhAHMA",
+    )
+    list.append(
+        mut encoded,
+        b"IAB3AGUAdAAgAGEAcwAgAHcAZQB0ACAAYwBvAHUAbABkACAAYgBlACwACgBUAGgAZQAgAHMAYQBuAGQAcwAg",
+    )
+    list.append(
+        mut encoded,
+        b"AHcAZQByAGUAIABkAHIAeQAgAGEAcwAgAGQAcgB5AC4AIAAKAFkAbwB1ACAAYwBvAHUAbABkACAAbgBvAHQA",
+    )
+    list.append(
+        mut encoded,
+        b"IABzAGUAZQAgAGEAIABjAGwAbwB1AGQALAAgAGIAZQBjAGEAdQBzAGUAIAAKAE4AbwAgAGMAbABvAHUAZAAg",
+    )
+    list.append(
+        mut encoded,
+        b"AHcAYQBzACAAaQBuACAAdABoAGUAIABzAGsAeQA6ACAACgBOAG8AIABiAGkAcgBkAHMAIAB3AGUAcgBlACAA",
+    )
+    list.append(
+        mut encoded,
+        b"ZgBsAHkAaQBuAGcAIABvAHYAZQByAGgAZQBhAGQACgAtAC0AIABUAGgAZQByAGUAIAB3AGUAcgBlACAAbgBv",
+    )
+    list.append(
+        mut encoded,
+        b"ACAAYgBpAHIAZABzACAAdABvACAAZgBsAHkALgAgAAoACgBJAG4AIABhACAAVwBvAG4AZABlAHIAbABhAG4A",
+    )
+    list.append(
+        mut encoded,
+        b"ZAAgAHQAaABlAHkAIABsAGkAZQAgAAoARAByAGUAYQBtAGkAbgBnACAAYQBzACAAdABoAGUAIABkAGEAeQBz",
+    )
+    list.append(
+        mut encoded,
+        b"ACAAZwBvACAAYgB5ACwAIAAKAEQAcgBlAGEAbQBpAG4AZwAgAGEAcwAgAHQAaABlACAAcwB1AG0AbQBlAHIA",
+    )
+    list.append(
+        mut encoded,
+        b"IABkAGkAZQAuAAomBQAIAA0AEgAbADIAAAAAAAACAQAAAAAAAAAFAAAAAAAAAAAAAAAAAAAFOA==",
+    )
+    let mut data: Bytes = list.new()
+    assert(std.base64.decode(mut data, encoded))
+    take data
+}
+
+fn xml_fixture() -> Bytes {
+    let mut encoded: Bytes = list.new()
+    list.append(
+        mut encoded,
+        b"PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPCFET0NUWVBFIHBsaXN0IFBVQkxJQyAi",
+    )
+    list.append(
+        mut encoded,
+        b"LS8vQXBwbGUvL0RURCBQTElTVCAxLjAvL0VOIiAiaHR0cDovL3d3dy5hcHBsZS5jb20vRFREcy9Qcm9wZXJ0",
+    )
+    list.append(
+        mut encoded,
+        b"eUxpc3QtMS4wLmR0ZCI+CjxwbGlzdCB2ZXJzaW9uPSIxLjAiPgo8ZGljdD4KCTxrZXk+QXV0aG9yPC9rZXk+",
+    )
+    list.append(
+        mut encoded,
+        b"Cgk8c3RyaW5nPldpbGxpYW0gU2hha2VzcGVhcmU8L3N0cmluZz4KCTxrZXk+TGluZXM8L2tleT4KCTxhcnJh",
+    )
+    list.append(
+        mut encoded,
+        b"eT4KCQk8c3RyaW5nPkl0IGlzIGEgdGFsZSB0b2xkIGJ5IGFuIGlkaW90LCAgICAgPC9zdHJpbmc+CgkJPHN0",
+    )
+    list.append(
+        mut encoded,
+        b"cmluZz5GdWxsIG9mIHNvdW5kIGFuZCBmdXJ5LCBzaWduaWZ5aW5nIG5vdGhpbmcuPC9zdHJpbmc+Cgk8L2Fy",
+    )
+    list.append(
+        mut encoded,
+        b"cmF5PgoJPGtleT5EZWF0aDwva2V5PgoJPGludGVnZXI+MTU2NDwvaW50ZWdlcj4KCTxrZXk+SGVpZ2h0PC9r",
+    )
+    list.append(
+        mut encoded,
+        b"ZXk+Cgk8cmVhbD4xLjY8L3JlYWw+Cgk8a2V5PkRhdGE8L2tleT4KCTxkYXRhPgoJCUFBQUF2Z0FBQUEKCQlN",
+    )
+    list.append(
+        mut encoded,
+        b"QUFBQWVBQUFBCgk8L2RhdGE+Cgk8a2V5PkJpcnRoZGF0ZTwva2V5PgoJPGRhdGU+MTk4MS0wNS0xNlQxMToz",
+    )
+    list.append(
+        mut encoded,
+        b"MjowNlo8L2RhdGU+Cgk8a2V5PkJsYW5rPC9rZXk+Cgk8c3RyaW5nPjwvc3RyaW5nPgoJPGtleT5CaWdnZXN0",
+    )
+    list.append(
+        mut encoded,
+        b"TnVtYmVyPC9rZXk+Cgk8aW50ZWdlcj4xODQ0Njc0NDA3MzcwOTU1MTYxNTwvaW50ZWdlcj4KCTxrZXk+U21h",
+    )
+    list.append(
+        mut encoded,
+        b"bGxlc3ROdW1iZXI8L2tleT4KCTxpbnRlZ2VyPi05MjIzMzcyMDM2ODU0Nzc1ODA4PC9pbnRlZ2VyPgoJPGtl",
+    )
+    list.append(
+        mut encoded,
+        b"eT5IZXhhZGVtaWNhbE51bWJlcjwva2V5PgoJPGludGVnZXI+MHhERUFEQkVFRjwvaW50ZWdlcj4KCTxrZXk+",
+    )
+    list.append(
+        mut encoded,
+        b"SXNUcnVlPC9rZXk+Cgk8dHJ1ZS8+Cgk8a2V5PklzTm90RmFsc2U8L2tleT4KCTxmYWxzZS8+Cgk8a2V5PlBl",
+    )
+    list.append(
+        mut encoded,
+        b"dHM8L2tleT4KCTxzdHJpbmc+QSBjYXQgJmFtcDsgYSBkb2cuPC9zdHJpbmc+CjwvZGljdD4KPC9wbGlzdD4K",
+    )
+    let mut data: Bytes = list.new()
+    assert(std.base64.decode(mut data, encoded))
+    take data
+}
+
+fn xml_entity_error_fixture() -> Bytes {
+    let mut encoded: Bytes = list.new()
+    list.append(
+        mut encoded,
+        b"PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPCFET0NUWVBFIHBsaXN0IFBVQkxJQyAi",
+    )
+    list.append(
+        mut encoded,
+        b"LS8vQXBwbGUvL0RURCBQTElTVCAxLjAvL0VOIiAiaHR0cDovL3d3dy5hcHBsZS5jb20vRFREcy9Qcm9wZXJ0",
+    )
+    list.append(
+        mut encoded,
+        b"eUxpc3QtMS4wLmR0ZCI+CjxwbGlzdCB2ZXJzaW9uPSIxLjAiPgomIzMyOyZhbXA7CjwhLS0gJiMzMjsgaXMg",
+    )
+    list.append(
+        mut encoded,
+        b"YWxsb3dlZCwgYXMgaXQgaXMgYSB3aGl0ZXNwYWNlLCBidXQgJmFtcDsgaXMgbm90LCBzbyB3ZSBleHBlY3Qg",
+    )
+    list.append(mut encoded, b"dG8gZmFpbCBhdCBwb3NpdGlvbiAxNzQsIG5vdCAxNjkgLS0+CjwvcGxpc3Q+")
+    let mut data: Bytes = list.new()
+    assert(std.base64.decode(mut data, encoded))
+    take data
+}
+
+fn xml_error_fixture() -> Bytes {
+    let mut encoded: Bytes = list.new()
+    list.append(
+        mut encoded,
+        b"PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPCFET0NUWVBFIHBsaXN0IFBVQkxJQyAi",
+    )
+    list.append(
+        mut encoded,
+        b"LS8vQXBwbGUvL0RURCBQTElTVCAxLjAvL0VOIiAiaHR0cDovL3d3dy5hcHBsZS5jb20vRFREcy9Qcm9wZXJ0",
+    )
+    list.append(
+        mut encoded,
+        b"eUxpc3QtMS4wLmR0ZCI+CjxwbGlzdCB2ZXJzaW9uPSIxLjAiPgo8ZGljdD4KCTxrZXk+QXV0aG9yPC9rZXk+",
+    )
+    list.append(
+        mut encoded,
+        b"Cgk8c3RyaW5nPldpbGxpYW0gU2hha2VzcGVhcmU8L3N0cmluZz4KCTxrZXk+TGluZXM8L2tleT4KCTxhcnJh",
+    )
+    list.append(
+        mut encoded,
+        b"eT4KCQk8c3RyaW5nPkl0IGlzIGEgdGFsZSB0b2xkIGJ5IGFuIGlkaW90LDwvc3RyaW5nPgoJCTxzdHJpbmc+",
+    )
+    list.append(
+        mut encoded,
+        b"RnVsbCBvZiBzb3VuZCBhbmQgZnVyeSwgc2lnbmlmeWluZyBub3RoaW5nLjwvc3RyaW5nPgoJPC9hcnJheT4K",
+    )
+    list.append(
+        mut encoded,
+        b"CTxrZXk+RGVhdGg8L2tleT4KCTxpbnRlZ2VyPjE1NjQ8L2ludGVnZXI+Cgk8a2V5PkhlaWdodDwva2V5PgoJ",
+    )
+    list.append(mut encoded, b"PHJlYWw+MS42PC9yZWFsPgoJPGtleT5EYXRhPC9rZQoJQkFETkVTUw==")
+    let mut data: Bytes = list.new()
+    assert(std.base64.decode(mut data, encoded))
+    take data
+}
+
+fn python_fixture() -> Bytes {
+    let mut encoded: Bytes = list.new()
+    list.append(
+        mut encoded,
+        b"YnBsaXN0MDClAQIDBAVjAGHYPd4AE//////////+CYH//0IA/wgOFR4fIgAAAAAAAAEBAAAAAAAAAAYAAAAA",
+    )
+    list.append(mut encoded, b"AAAAAAAAAAAAAAAl")
+    let mut data: Bytes = list.new()
+    assert(std.base64.decode(mut data, encoded))
+    take data
+}

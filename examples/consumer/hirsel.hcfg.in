@@ -1,12 +1,18 @@
 pkg_v1.Package(
-    name: "hirsel.ai/formats_cbor_example",
+    name: "hirsel.ai/formats_example",
     version: "1.0.0",
-    min_hirsel: "0.4.4",
+    min_hirsel: "0.5.0",
     charge: ChargeV1,
     sources: [("main.hirsel", "main")],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         ("cbor", Published(package: "hirsel.ai/cbor", major: 1,
             root: "@CBOR_ROOT@", locator: Archive("cbor.hpkg"), authority: [])),
+        ("ids", Published(package: "hirsel.ai/ids", major: 1,
+            root: "@IDS_ROOT@", locator: Archive("ids.hpkg"), authority: [])),
+        ("jsonl", Published(package: "hirsel.ai/jsonl", major: 1,
+            root: "@JSONL_ROOT@", locator: Archive("jsonl.hpkg"), authority: [])),
+        ("plist", Published(package: "hirsel.ai/plist", major: 1,
+            root: "@PLIST_ROOT@", locator: Archive("plist.hpkg"), authority: [])),
     ],
 )

@@ -1,0 +1,79 @@
+//! Apple property lists. The binary and XML codecs share one owned value tree.
+
+pub type Value =
+    Text(String)
+    | Integer(i64)
+    | Unsigned(u64)
+    | Real(f64)
+    | Boolean(bool)
+    | Date(std.time.Timestamp)
+    | Data(Bytes)
+    | Uid(u64)
+    | Array(List[Value])
+    | Dict(Map[String, Value])
+
+pub type Error: key =
+    Header
+    | Trailer
+    | Offset
+    | Reference
+    | Cycle
+    | Truncated
+    | Unsupported
+    | InvalidString
+    | InvalidDate
+    | InvalidNumber
+    | InvalidData
+    | InvalidXml
+    | InvalidKey
+    | DuplicateKey
+    | UidRequiresBinary
+    | DepthLimit
+    | ObjectLimit
+    | ByteLimit
+
+pub type Limits {
+    bytes: u64,
+    objects: u64,
+    depth: u64,
+}
+
+pub fn defaults() -> Limits {
+    Limits(bytes: 1048576, objects: 65536, depth: 96)
+}
+
+pub fn decode(input: Bytes, limits: Limits) -> Result[Value, Error] {
+    if list.len(input) >= 8 && list.slice(input, 0, 8) == b"bplist00" {
+        decode_binary(input, limits)
+    } else {
+        decode_xml(input, limits)
+    }
+}
+
+fn number(n: u64) -> Value {
+    if n <= 0x7fffffffffffffff {
+        Integer(int.narrow(n))
+    } else {
+        Unsigned(n)
+    }
+}
+
+fn keys(m: Map[String, Value]) -> List[String] {
+    let mut names: List[String] = list.new()
+    for (name, _) in m {
+        list.push(mut names, string.from(name))
+    }
+    list.sort_ordered(mut names)
+    take names
+}
+
+fn charge(mut limits: Limits, depth: u64) -> Result[(), Error] {
+    if depth > limits.depth || depth > 128 {
+        return Error(DepthLimit)
+    }
+    if limits.objects == 0 {
+        return Error(ObjectLimit)
+    }
+    limits.objects -= 1
+    Ok(())
+}

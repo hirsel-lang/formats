@@ -6,14 +6,18 @@ Public Hirsel format packages. Each member is its own registry package.
 | --- | --- |
 | [hirsel.ai/cbor](packages/cbor/) | CBOR (RFC 8949) values, bounded decoding and deterministic encoding |
 | [hirsel.ai/csv](packages/csv/) | Strict RFC 4180 CSV: a resumable zero-copy record reader and a quoting writer |
+| [hirsel.ai/ids](packages/ids/) | RFC 9562 UUID v4 and v7, monotonic ULID and Crockford Base32 |
 | [hirsel.ai/json_value](packages/json_value/) | Owned JSON values with preserved number spellings and deterministic rendering |
+| [hirsel.ai/jsonl](packages/jsonl/) | Streaming JSON Lines with physical line numbers and bounded records |
+| [hirsel.ai/plist](packages/plist/) | Apple XML and binary property lists |
 | [hirsel.ai/toml](packages/toml/) | TOML 1.0 parser and writer |
 | [hirsel.ai/tz](packages/tz/) | IANA time zone data, TZif parsing and instant/local-time conversion |
 | [hirsel.ai/xml](packages/xml/) | Streaming and tree XML 1.0 parser and UTF-8 serializer |
 | [hirsel.ai/yaml](packages/yaml/) | YAML 1.2 Core Schema reader and block-style writer |
 
 Each package declares its minimum Hirsel version in `hirsel.hcfg`.
-Members have no external dependencies. The optional time zone file loader takes
+JSON Lines uses json_value, plist uses xml, and CBOR uses hirsel.ai/bitpack.
+The optional time zone file loader takes
 an explicit directory capability. See the [time zone package](packages/tz/).
 
 ## CBOR API
@@ -41,7 +45,7 @@ exposed for framing and validation callers.
 ## Verification
 
 ```sh
-for package in cbor csv json_value toml tz xml yaml; do
+for package in cbor csv ids json_value jsonl plist toml tz xml yaml; do
   hirsel test "packages/$package" --locked --rerun --test-timeout 300 || exit
 done
 tools/check-packed
@@ -51,8 +55,9 @@ The CBOR laws run every RFC 8949 Appendix A row from the pinned
 `cbor/test-vectors` corpus, a 217-row cbor2 differential corpus with
 structural fingerprints, and targeted bounds, malformed-input, tag,
 duplicate-key, map-order and preferred-float cases. `tools/check-packed` packs
-the member, runs a downstream example with zero host grants and checks the
-recorded `hirsel audit --json` authority card: the package verdict must remain
+CBOR, ids, JSON Lines and plist, runs a downstream example with zero host
+grants and checks the
+recorded `hirsel audit --json` authority card. Each package verdict must remain
 `pure` and every reached export must have empty authority.
 
 See [CBOR fixture provenance and tallies](packages/cbor/fixtures/README.md),

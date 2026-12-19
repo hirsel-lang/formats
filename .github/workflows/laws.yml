@@ -24,7 +24,10 @@ jobs:
       add-paths: |-
         packages/cbor
         packages/csv
+        packages/ids
         packages/json_value
+        packages/jsonl
+        packages/plist
         packages/toml
         packages/tz
         packages/xml
@@ -32,7 +35,10 @@ jobs:
       paths: |-
         packages/cbor
         packages/csv
+        packages/ids
         packages/json_value
+        packages/jsonl
+        packages/plist
         packages/toml
         packages/tz
         packages/xml
@@ -41,7 +47,10 @@ jobs:
       tests: |-
         packages/cbor
         packages/csv
+        packages/ids
         packages/json_value
+        packages/jsonl
+        packages/plist
         packages/toml
         packages/tz
         packages/xml

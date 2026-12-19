@@ -19,6 +19,19 @@ pub fn main() -> Result[(), Exit] {
     if fingerprint(value) != "m{t61=u1,t62=a[u2,u3]}" {
         return Error(Exit(status: 5))
     }
+    let id = result.unwrap(ids.uuid.parse("017f22e2-79b0-7cc3-98c4-dc0c0c07398f"))
+    assert(ids.uuid.timestamp_v7_ms(id) == Some(1645557742000))
+    let sortable = result.unwrap(ids.ulid.parse("01AN4Z07BY79KA1307SR9X4MV3"))
+    assert(ids.ulid.timestamp_ms(sortable) == 1465824320894)
+    let options = jsonl.defaults()
+    let records = result.unwrap(jsonl.decode(b"1.50\r\ntrue", options))
+    assert(result.unwrap(jsonl.encode(records, options)) == b"1.50\ntrue\n")
+    let document = result
+        .unwrap(plist.decode(b"<plist><integer>42</integer></plist>", plist.defaults()))
+    let packed = result.unwrap(plist.encode_binary(document))
+    let Integer(42) = result.unwrap(plist.decode(packed, plist.defaults())) else {
+        return Error(Exit(status: 6))
+    }
     Ok(())
 }
 

@@ -23,12 +23,33 @@ pkg_v1.Lock(
             ),
             edges: ["std@1"],
         )),
+        ("hirsel.ai/ids@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "packages/ids",
+            ),
+            edges: ["std@1"],
+        )),
         ("hirsel.ai/json_value@1", LockRow(
             kind: Member(
                 version: "1.0.4",
                 dir: "packages/json_value",
             ),
             edges: ["std@1"],
+        )),
+        ("hirsel.ai/jsonl@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "packages/jsonl",
+            ),
+            edges: ["hirsel.ai/json_value@1", "std@1"],
+        )),
+        ("hirsel.ai/plist@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "packages/plist",
+            ),
+            edges: ["hirsel.ai/xml@1", "std@1"],
         )),
         ("hirsel.ai/toml@1", LockRow(
             kind: Member(

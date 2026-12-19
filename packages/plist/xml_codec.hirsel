@@ -1,0 +1,293 @@
+const DOCTYPE: String =
+    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">"
+
+fn space(b: u8) -> bool {
+    b == 9 || b == 10 || b == 13 || b == 32
+}
+
+fn begins(input: Bytes, at: u64, prefix: Bytes) -> bool {
+    list.len(prefix) <= list.len(input) - at
+        && list.slice(input, at, at + list.len(prefix)) == prefix
+}
+
+// The XML reader forbids DTDs. Only remove the Apple declaration in the prolog.
+fn xml_source(input: Bytes) -> Bytes {
+    let mut at = if begins(input, 0, [239, 187, 191]) {
+        3u64
+    } else {
+        0u64
+    }
+    while at < list.len(input) {
+        if space(input[at]) {
+            at += 1
+        } else if begins(input, at, b"<?") {
+            at += 2
+            while at < list.len(input) && !begins(input, at, b"?>") {
+                at += 1
+            }
+            if at == list.len(input) {
+                break
+            }
+            at += 2
+        } else if begins(input, at, b"<!--") {
+            at += 4
+            while at < list.len(input) && !begins(input, at, b"-->") {
+                at += 1
+            }
+            if at == list.len(input) {
+                break
+            }
+            at += 3
+        } else if begins(input, at, string.as_bytes(DOCTYPE)) {
+            let mut raw: Bytes = clone(list.slice(input, 0, at))
+            list.append(mut raw, list.slice(input, at + string.byte_len(DOCTYPE), list.len(input)))
+            return take raw
+        } else {
+            break
+        }
+    }
+    clone(input)
+}
+
+fn next_tag(mut reader: xml.Parser) -> Result[Option[String], Error] {
+    while let Some(take event) = xml.next(mut reader) ?=> |_| InvalidXml {
+        match event {
+            Start(e) => {
+                if e.name.namespace_uri != "" || list.len(e.attributes) != 0 {
+                    return Error(InvalidXml)
+                }
+                return Ok(Some(string.from(e.name.qualified)))
+            },
+            End(_) => return Ok(None),
+            Text(s) => {
+                for b in string.as_bytes(s) {
+                    if !space(b) {
+                        return Error(InvalidXml)
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+    Error(InvalidXml)
+}
+
+fn text_content(mut reader: xml.Parser) -> Result[String, Error] {
+    let mut out = string.new()
+    while let Some(take event) = xml.next(mut reader) ?=> |_| InvalidXml {
+        match event {
+            Text(s) => string.push(mut out, s),
+            End(_) => return Ok(take out),
+            Start(_) => return Error(InvalidXml),
+            _ => {},
+        }
+    }
+    Error(InvalidXml)
+}
+
+fn scalar(tag: String, raw: String) -> Result[Value, Error] {
+    if tag == "string" {
+        return Ok(Text(string.from(raw)))
+    }
+    let s = std.string.trim_ascii(raw)
+    if tag == "integer" {
+        if let Some(hex) = std.string.strip_prefix(s, "0x") {
+            return Ok(number(std.int.parse_uint(hex, 16) ?=> |_| InvalidNumber))
+        }
+        if std.string.starts_with(s, "-") {
+            return Ok(Integer(std.int.parse_int(s, 10) ?=> |_| InvalidNumber))
+        }
+        return Ok(number(std.int.parse_uint(s, 10) ?=> |_| InvalidNumber))
+    }
+    if tag == "real" {
+        return Ok(Real(std.float.parse64(s) ?=> |_| InvalidNumber))
+    }
+    if tag == "true" || tag == "false" {
+        if s != "" {
+            return Error(InvalidXml)
+        }
+        return Ok(Boolean(tag == "true"))
+    }
+    if tag == "date" {
+        let (t, _) = std.time.parse_rfc3339(s) ?=> |_| InvalidDate
+        return Ok(Date(t))
+    }
+    if tag == "data" {
+        let mut encoded: Bytes = list.new()
+        for b in string.as_bytes(s) {
+            if !space(b) {
+                list.push(mut encoded, b)
+            }
+        }
+        let mut data: Bytes = list.new()
+        if !std.base64.decode(mut data, encoded) {
+            return Error(InvalidData)
+        }
+        return Ok(Data(take data))
+    }
+    Error(InvalidXml)
+}
+
+fn xml_value(
+    mut reader: xml.Parser,
+    tag: String,
+    mut limits: Limits,
+    depth: u64,
+) -> Result[Value, Error] {
+    charge(mut limits, depth)?
+    if tag == "array" {
+        let mut items: List[Value] = list.new()
+        while let Some(take name) = next_tag(mut reader)? {
+            let v = xml_value(mut reader, name, mut limits, depth + 1)?
+            list.push(mut items, take v)
+        }
+        return Ok(Array(take items))
+    }
+    if tag == "dict" {
+        let mut m: Map[String, Value] = map.new()
+        while let Some(take name) = next_tag(mut reader)? {
+            if name != "key" {
+                return Error(InvalidKey)
+            }
+            charge(mut limits, depth + 1)?
+            let key = text_content(mut reader)?
+            if let Some(_) = map.get(m, key) {
+                return Error(DuplicateKey)
+            }
+            let Some(take child) = next_tag(mut reader)? else {
+                return Error(InvalidKey)
+            }
+            let v = xml_value(mut reader, child, mut limits, depth + 1)?
+            map.insert(mut m, take key, take v)
+        }
+        return Ok(Dict(take m))
+    }
+    scalar(tag, text_content(mut reader)?)
+}
+
+pub fn decode_xml(input: Bytes, limits: Limits) -> Result[Value, Error] {
+    if list.len(input) > limits.bytes {
+        return Error(ByteLimit)
+    }
+    let mut options = xml.defaults()
+    options.max_bytes = limits.bytes
+    options.max_depth = 130
+    let mut reader = xml.reader(xml_source(input), options) ?=> |_| InvalidXml
+    while let Some(take event) = xml.next(mut reader) ?=> |_| InvalidXml {
+        if let Start(e) = event {
+            if e.name.qualified != "plist" || e.name.namespace_uri != "" {
+                return Error(InvalidXml)
+            }
+            for attr in e.attributes {
+                if attr.name.qualified != "version" || attr.value != "1.0" {
+                    return Error(InvalidXml)
+                }
+            }
+            let Some(take tag) = next_tag(mut reader)? else {
+                return Error(InvalidXml)
+            }
+            let mut remaining = limits
+            let value = xml_value(mut reader, tag, mut remaining, 0)?
+            if let Some(_) = next_tag(mut reader)? {
+                return Error(InvalidXml)
+            }
+            while let Some(_) = xml.next(mut reader) ?=> |_| InvalidXml {}
+            return Ok(take value)
+        }
+    }
+    Error(InvalidXml)
+}
+
+fn escaped(mut out: String, s: String) -> Result[(), Error] {
+    let mut at = 0u64
+    while let Some((c, next)) = string.next_scalar(s, at) {
+        let cp = char.to_u32(c)
+        if (cp < 32 && cp != 9 && cp != 10 && cp != 13) || cp == 0xfffe || cp == 0xffff {
+            return Error(InvalidString)
+        }
+        match c {
+            '&' => string.push(mut out, "&amp;"),
+            '<' => string.push(mut out, "&lt;"),
+            '>' => string.push(mut out, "&gt;"),
+            '\r' => string.push(mut out, "&#13;"),
+            _ => string.push_char(mut out, c),
+        }
+        at = next
+    }
+    Ok(())
+}
+
+fn write_xml(mut out: String, v: Value, depth: u64) -> Result[(), Error] {
+    if depth > 128 {
+        return Error(DepthLimit)
+    }
+    match v {
+        Text(s) => {
+            string.push(mut out, "<string>")
+            escaped(mut out, s)?
+            string.push(mut out, "</string>")
+        },
+        Integer(n) => string.push(mut out, "<integer>\(n)</integer>"),
+        Unsigned(n) => string.push(mut out, "<integer>\(n)</integer>"),
+        Real(n) => {
+            if !std.float.is_finite(n) {
+                return Error(InvalidNumber)
+            }
+            string.push(mut out, "<real>")
+            std.float.push_f64(mut out, n)
+            string.push(mut out, "</real>")
+        },
+        Boolean(b) => string.push(
+            mut out,
+            if b {
+                "<true/>"
+            } else {
+                "<false/>"
+            },
+        ),
+        Date(t) => {
+            string.push(mut out, "<date>")
+            let digits = if std.time.subsec_nanos(t) == 0 {
+                0u8
+            } else {
+                9u8
+            }
+            std.time.push_rfc3339(mut out, t, 0, digits) ?=> |_| InvalidDate
+            string.push(mut out, "</date>")
+        },
+        Data(raw) => {
+            string.push(mut out, "<data>")
+            std.base64.encode(mut out, raw)
+            string.push(mut out, "</data>")
+        },
+        Uid(_) => return Error(UidRequiresBinary),
+        Array(items) => {
+            string.push(mut out, "<array>")
+            for item in items {
+                write_xml(mut out, item, depth + 1)?
+            }
+            string.push(mut out, "</array>")
+        },
+        Dict(m) => {
+            string.push(mut out, "<dict>")
+            for key in keys(m) {
+                string.push(mut out, "<key>")
+                escaped(mut out, key)?
+                string.push(mut out, "</key>")
+                let item = option.unwrap(map.get(m, key))
+                write_xml(mut out, item, depth + 1)?
+            }
+            string.push(mut out, "</dict>")
+        },
+    }
+    Ok(())
+}
+
+pub fn encode_xml(value: Value) -> Result[Bytes, Error] {
+    let mut out = string.from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    string.push(mut out, DOCTYPE)
+    string.push(mut out, "\n<plist version=\"1.0\">")
+    write_xml(mut out, value, 0)?
+    string.push(mut out, "</plist>\n")
+    Ok(string.into_bytes(take out))
+}

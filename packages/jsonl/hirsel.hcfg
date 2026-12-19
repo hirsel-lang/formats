@@ -1,0 +1,19 @@
+pkg_v1.Package(
+    name: "hirsel.ai/jsonl",
+    version: "1.0.0",
+    min_hirsel: "0.5.0",
+    description: Some("Streaming JSON Lines and NDJSON with bounded records and line diagnostics."),
+    topics: Some(["json", "jsonl", "ndjson", "streaming"]),
+    charge: ChargeV1,
+    sources: [("jsonl.hirsel", "jsonl")],
+    dependencies: [
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        ("json_value", Path(package: "hirsel.ai/json_value", major: 1, path: "../json_value", authority: [])),
+    ],
+    tests: Some(Tests(
+        sources: [("laws.hirsel", "laws")],
+        root_limit: Some(67108864),
+        grants: [],
+        runs: [],
+    )),
+)

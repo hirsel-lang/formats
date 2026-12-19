@@ -1,0 +1,266 @@
+const EPOCH: i64 = 978307200
+
+type Table {
+    offsets: List[u64],
+    ends: Map[u64, u64],
+    width: u64,
+}
+
+type State {
+    active: List[bool],
+    remaining: Limits,
+}
+
+fn valid_width(n: u64) -> bool {
+    n == 1 || n == 2 || n == 3 || n == 4 || n == 8
+}
+
+fn word(raw: Bytes, at: u64, width: u64) -> u64 {
+    let mut value = 0u64
+    for i in at .. at + width {
+        value = (value << 8) | int.widen(raw[i])
+    }
+    value
+}
+
+/// Object IDs need not follow file order. Each object ends at the next physical offset.
+pub fn decode_binary(input: Bytes, limits: Limits) -> Result[Value, Error] {
+    let size = list.len(input)
+    if size > limits.bytes {
+        return Error(ByteLimit)
+    }
+    if size < 40 || list.slice(input, 0, 8) != b"bplist00" {
+        return Error(Header)
+    }
+    let trailer = size - 32
+    let ow: u64 = int.widen(input[trailer + 6])
+    let width: u64 = int.widen(input[trailer + 7])
+    let count: u64 = list.word_be(input, trailer + 8)
+    let root: u64 = list.word_be(input, trailer + 16)
+    let start: u64 = list.word_be(input, trailer + 24)
+    if !valid_width(ow) || !valid_width(width) || root >= count || start <= 8 || start > trailer {
+        return Error(Trailer)
+    }
+    if count > (trailer - start) / ow || count * ow != trailer - start || count > start - 8 {
+        return Error(Trailer)
+    }
+    if count > limits.objects {
+        return Error(ObjectLimit)
+    }
+    let mut offsets: List[u64] = list.new()
+    let mut active: List[bool] = list.new()
+    for i in 0u64 .. count {
+        let pos = word(input, start + i * ow, ow)
+        if pos < 8 || pos >= start {
+            return Error(Offset)
+        }
+        list.push(mut offsets, pos)
+        list.push(mut active, false)
+    }
+    let mut sorted = clone(offsets)
+    list.sort_ordered(mut sorted)
+    list.push(mut sorted, start)
+    let mut ends: Map[u64, u64] = map.new()
+    for i in 0u64 .. count {
+        if sorted[i] == sorted[i + 1] {
+            return Error(Offset)
+        }
+        map.insert(mut ends, sorted[i], sorted[i + 1])
+    }
+    let table = Table(offsets: take offsets, ends: take ends, width)
+    let mut state = State(active: take active, remaining: limits)
+    read_object(input, table, mut state, root, 0)
+}
+
+fn read_object(
+    input: Bytes,
+    table: Table,
+    mut state: State,
+    id: u64,
+    depth: u64,
+) -> Result[Value, Error] {
+    if id >= list.len(table.offsets) {
+        return Error(Reference)
+    }
+    if state.active[id] {
+        return Error(Cycle)
+    }
+    charge(mut state.remaining, depth)?
+    let at = table.offsets[id]
+    let end = option.unwrap(map.get(table.ends, at))
+    state.active[id] = true
+    let result = read_payload(input, table, mut state, at, end, depth)?
+    state.active[id] = false
+    Ok(take result)
+}
+
+fn binary_date(seconds: f64) -> Result[Value, Error] {
+    if !std.float.is_finite(seconds)
+        || float.lt(seconds, -64000000000.0)
+        || float.gt(seconds, 253000000000.0) {
+        return Error(InvalidDate)
+    }
+    let whole = float.floor(seconds)
+    let secs: i64 = float.to_int(whole) ?=> |_| InvalidDate
+    let nanos: u32 = float.to_int(float.round((seconds - whole) * 1000000000.0)) ?=> |_| InvalidDate
+    let Some(
+        t,
+    ) = std.time.from_unix(secs + EPOCH + int.widen(nanos / 1000000000), nanos % 1000000000) else {
+        return Error(InvalidDate)
+    }
+    Ok(Date(t))
+}
+
+fn utf16(raw: Bytes) -> Result[Value, Error] {
+    let mut text = string.new()
+    let mut at = 0u64
+    while at < list.len(raw) {
+        let mut cp: u32 = int.widen((list.word_be(raw, at) : u16))
+        at += 2
+        if cp >= 0xd800 && cp <= 0xdbff {
+            if at == list.len(raw) {
+                return Error(InvalidString)
+            }
+            let low: u32 = int.widen((list.word_be(raw, at) : u16))
+            if low < 0xdc00 || low > 0xdfff {
+                return Error(InvalidString)
+            }
+            cp = 0x10000 + ((cp - 0xd800) << 10) + (low - 0xdc00)
+            at += 2
+        }
+        let Some(c) = char.from_u32(cp) else {
+            return Error(InvalidString)
+        }
+        string.push_char(mut text, c)
+    }
+    Ok(Text(take text))
+}
+
+fn read_payload(
+    input: Bytes,
+    table: Table,
+    mut state: State,
+    start: u64,
+    end: u64,
+    depth: u64,
+) -> Result[Value, Error] {
+    let marker = input[start]
+    let kind = marker >> 4
+    let low = marker & 15
+    let mut at = start + 1
+    if marker == 8 || marker == 9 {
+        return Ok(Boolean(marker == 9))
+    }
+    if kind == 1 && low <= 4 {
+        let width = 1u64 << int.widen(low)
+        if width > end - at {
+            return Error(Truncated)
+        }
+        if width == 16 {
+            if word(input, at, 8) != 0 {
+                return Error(InvalidNumber)
+            }
+            return Ok(number(word(input, at + 8, 8)))
+        }
+        return Ok(Integer(int.truncate(word(input, at, width))))
+    }
+    if marker == 0x22 {
+        if end - at < 4 {
+            return Error(Truncated)
+        }
+        return Ok(Real(float.widen(float.from_bits32(list.word_be(input, at)))))
+    }
+    if marker == 0x23 || marker == 0x33 {
+        if end - at < 8 {
+            return Error(Truncated)
+        }
+        let n = float.from_bits64(list.word_be(input, at))
+        if marker == 0x33 {
+            return binary_date(n)
+        }
+        return Ok(Real(n))
+    }
+    if kind == 8 && low < 8 {
+        let width: u64 = 1 + int.widen(low)
+        if end - at < width {
+            return Error(Truncated)
+        }
+        return Ok(Uid(word(input, at, width)))
+    }
+    if kind != 4 && kind != 5 && kind != 6 && kind != 10 && kind != 13 {
+        return Error(Unsupported)
+    }
+    let mut count: u64 = int.widen(low)
+    if low == 15 {
+        if at == end || input[at] < 0x10 || input[at] > 0x13 {
+            return Error(InvalidNumber)
+        }
+        let width = 1u64 << int.widen(input[at] & 15)
+        at += 1
+        if width > end - at {
+            return Error(Truncated)
+        }
+        count = word(input, at, width)
+        at += width
+    }
+    if kind <= 6 {
+        let stride = if kind == 6 {
+            2u64
+        } else {
+            1u64
+        }
+        if count > (end - at) / stride {
+            return Error(Truncated)
+        }
+        let span = count * stride
+        if span > state.remaining.bytes {
+            return Error(ByteLimit)
+        }
+        state.remaining.bytes -= span
+        let raw = list.slice(input, at, at + span)
+        if kind == 4 {
+            return Ok(Data(clone(raw)))
+        }
+        if kind == 6 {
+            return utf16(raw)
+        }
+        for b in raw {
+            if b > 127 {
+                return Error(InvalidString)
+            }
+        }
+        let s = string.from_utf8(clone(raw)) ?=> |_| InvalidString
+        return Ok(Text(take s))
+    }
+    let stride = if kind == 13 {
+        table.width * 2
+    } else {
+        table.width
+    }
+    if count > (end - at) / stride {
+        return Error(Truncated)
+    }
+    if kind == 10 {
+        let mut items: List[Value] = list.new()
+        for i in 0u64 .. count {
+            let id = word(input, at + i * table.width, table.width)
+            let item = read_object(input, table, mut state, id, depth + 1)?
+            list.push(mut items, take item)
+        }
+        return Ok(Array(take items))
+    }
+    let mut dict: Map[String, Value] = map.new()
+    for i in 0u64 .. count {
+        let key = word(input, at + i * table.width, table.width)
+        let id = word(input, at + (count + i) * table.width, table.width)
+        let Text(take name) = read_object(input, table, mut state, key, depth + 1)? else {
+            return Error(InvalidKey)
+        }
+        if let Some(_) = map.get(dict, name) {
+            return Error(DuplicateKey)
+        }
+        let item = read_object(input, table, mut state, id, depth + 1)?
+        map.insert(mut dict, take name, take item)
+    }
+    Ok(Dict(take dict))
+}

@@ -26,3 +26,8 @@ The TOML and YAML conformance fixtures carry their upstream licenses.
 See the [TOML vectors](packages/toml/VECTORS.md) and [YAML vectors](packages/yaml/VECTORS.md).
 The [embedded time zone data](packages/tz/README.md#updating-the-database)
 comes from the public-domain IANA release.
+
+The plist laws adapt binary, XML, keyed archive, circular array and invalid
+offset fixtures from [rust-plist](https://github.com/ebarnard/rust-plist)
+at `41e494e7a2e7a24eb42cc655e94eba034e1cc863`. Copyright (c) 2015 Edward
+Barnard. See the [MIT license](packages/plist/LICENSE-vectors).

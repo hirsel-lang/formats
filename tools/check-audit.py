@@ -2,10 +2,11 @@ import json
 import sys
 
 with open(sys.argv[1], encoding="utf-8") as source:
-    card = json.load(source)
+    card = json.load(source)["result"]
 
 packages = {package["id"]: package for package in card["packages"]}
-if packages.keys() != {"hirsel.ai/bitpack@1", "hirsel.ai/cbor@1"}:
+members = ("bitpack", "cbor", "ids", "json_value", "jsonl", "plist", "xml")
+if packages.keys() != {f"hirsel.ai/{name}@1" for name in members}:
     raise SystemExit(f"unexpected audited packages: {sorted(packages)}")
 for package_id, entry in packages.items():
     package = entry["card"]

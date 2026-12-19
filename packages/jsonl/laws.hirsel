@@ -1,0 +1,87 @@
+@test
+fn every_chunk_boundary() -> Result[(), ()] {
+    let source = string.as_bytes("{\"é\":[\"😀\\n\\\"[\",true]}\r\n1.50\nnull")
+    let expected = string.as_bytes("{\"é\":[\"😀\\n\\\"[\",true]}\n1.50\nnull\n")
+    let opts = jsonl.Options(line_bytes: 64, depth: 2, skip_blank: false)
+    for i in 0u64 .. list.len(source) + 1 {
+        let mut d = jsonl.decoder(opts)
+        let mut out: List[json_value.JsonValue] = list.new()
+        result.unwrap(jsonl.feed(mut d, list.slice(source, 0, i), mut out))
+        result.unwrap(jsonl.feed(mut d, list.slice(source, i, list.len(source)), mut out))
+        result.unwrap(jsonl.finish(mut d, mut out))
+        assert(list.len(out) == 3 && result.unwrap(jsonl.encode(out, opts)) == expected)
+    }
+    Ok(())
+}
+
+@test
+fn physical_lines_and_blank_policy() -> Result[(), ()] {
+    let mut opts = jsonl.defaults()
+    let Error(e) = jsonl.decode(b"1\n \t\r\n2", opts) else {
+        fail("blank accepted")
+    }
+    let Blank = e.reason else {
+        fail("wrong error")
+    }
+    assert(e.line == 2)
+    opts.skip_blank = true
+    let values = result.unwrap(jsonl.decode(b"\n0\r\n \t\nfalse\n", opts))
+    assert(result.unwrap(jsonl.encode(values, opts)) == b"0\nfalse\n")
+    let Error(bad) = jsonl.decode(b"\n0\r\n \t\n[}", opts) else {
+        fail("invalid JSON")
+    }
+    let Json(Syntax(_)) = bad.reason else {
+        fail("wrong diagnostic")
+    }
+    assert(bad.line == 4)
+    assert(list.len(result.unwrap(jsonl.decode(b"", opts))) == 0)
+    Ok(())
+}
+
+@test
+fn boundaries_and_atomic_records() -> Result[(), ()] {
+    let opts = jsonl.Options(line_bytes: 4, depth: 1, skip_blank: false)
+    let mut d = jsonl.decoder(opts)
+    let mut values: List[json_value.JsonValue] = list.new()
+    let Error(e) = jsonl.feed(mut d, b"true\r\n12345", mut values) else {
+        fail("over limit")
+    }
+    let LineLimit = e.reason else {
+        fail("wrong limit")
+    }
+    assert(e.line == 2 && list.len(values) == 1)
+    let Error(deep) = jsonl.decode(b"[[]]", opts) else {
+        fail("too deep")
+    }
+    let DepthLimit = deep.reason else {
+        fail("wrong depth error")
+    }
+    let Error(cr) = jsonl.decode(b"1\r2", opts) else {
+        fail("bare CR")
+    }
+    let BareCr = cr.reason else {
+        fail("wrong CR error")
+    }
+    let bad: Bytes = [49, 10, 255]
+    let Error(utf) = jsonl.decode(bad, opts) else {
+        fail("bad UTF-8")
+    }
+    let InvalidUtf8 = utf.reason else {
+        fail("wrong UTF-8 error")
+    }
+    assert(utf.line == 2)
+    let mut buf: Bytes = [48, 10]
+    let Error(w) = jsonl.write(mut buf, json_value.from_bool(false), opts, 2) else {
+        fail("long write")
+    }
+    assert(w.line == 2 && buf == b"0\n")
+    let nested = result.unwrap(json_value.parse("[[]]"))
+    let Error(depth) = jsonl.write(mut buf, nested, opts, 2) else {
+        fail("deep write")
+    }
+    let DepthLimit = depth.reason else {
+        fail("wrong write error")
+    }
+    assert(buf == b"0\n")
+    Ok(())
+}

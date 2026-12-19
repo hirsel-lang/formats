@@ -1,0 +1,24 @@
+pkg_v1.Package(
+    name: "hirsel.ai/plist",
+    version: "1.0.0",
+    min_hirsel: "0.5.0",
+    description: Some("Apple XML and binary property lists with bounded decoding."),
+    topics: Some(["plist", "apple", "xml", "binary", "serialization"]),
+    charge: ChargeV1,
+    sources: [
+        ("plist.hirsel", "plist"),
+        ("binary.hirsel", "plist"),
+        ("write_binary.hirsel", "plist"),
+        ("xml_codec.hirsel", "plist"),
+    ],
+    dependencies: [
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        ("xml", Path(package: "hirsel.ai/xml", major: 1, path: "../xml", authority: [])),
+    ],
+    tests: Some(Tests(
+        sources: [("laws.hirsel", "laws"), ("vectors.hirsel", "laws")],
+        root_limit: Some(67108864),
+        grants: [],
+        runs: [],
+    )),
+)

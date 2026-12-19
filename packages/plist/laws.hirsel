@@ -1,0 +1,259 @@
+fn decoded(raw: Bytes) -> plist.Value {
+    result.unwrap(plist.decode(raw, plist.defaults()))
+}
+
+fn check_common(v: plist.Value) {
+    let Dict(m) = v else {
+        fail("missing dict")
+    }
+    let Some(Text(name)) = map.get(m, "Author") else {
+        fail("author")
+    }
+    assert(name == "William Shakespeare")
+    let Some(Date(t)) = map.get(m, "Birthdate") else {
+        fail("date")
+    }
+    let (birth, _) = result.unwrap(std.time.parse_rfc3339("1981-05-16T11:32:06Z"))
+    assert(t == birth)
+    let Some(Real(n)) = map.get(m, "Height") else {
+        fail("real")
+    }
+    assert(float.eq(n, 1.6))
+    let Some(Data(raw)) = map.get(m, "Data") else {
+        fail("data")
+    }
+    assert(raw == [0, 0, 0, 190, 0, 0, 0, 3, 0, 0, 0, 30, 0, 0, 0])
+    let Some(Integer(small)) = map.get(m, "SmallestNumber") else {
+        fail("min")
+    }
+    let Some(Unsigned(big)) = map.get(m, "BiggestNumber") else {
+        fail("max")
+    }
+    assert(small == -9223372036854775808i64 && big == 18446744073709551615u64)
+    let Some(Array(lines)) = map.get(m, "Lines") else {
+        fail("lines")
+    }
+    let Text(first) = lines[0] else {
+        fail("line")
+    }
+    assert(first == "It is a tale told by an idiot,     ")
+    let Some(Boolean(true)) = map.get(m, "IsTrue") else {
+        fail("true")
+    }
+    let Some(Boolean(false)) = map.get(m, "IsNotFalse") else {
+        fail("false")
+    }
+}
+
+@test
+fn external_documents() -> Result[(), ()] {
+    let xml = decoded(xml_fixture())
+    check_common(xml)
+    let Dict(m) = view xml else {
+        fail("xml")
+    }
+    let Some(Integer(3735928559)) = map.get(m, "HexademicalNumber") else {
+        fail("hex")
+    }
+    let Some(Text(pets)) = map.get(m, "Pets") else {
+        fail("entity")
+    }
+    assert(pets == "A cat & a dog.")
+    let bin = decoded(binary_fixture())
+    check_common(bin)
+    check_common(decoded(result.unwrap(plist.encode_binary(xml))))
+    check_common(decoded(result.unwrap(plist.encode_xml(bin))))
+    let unicode = decoded(utf16_bplist_fixture())
+    let Dict(strings) = unicode else {
+        fail("utf16")
+    }
+    let Some(Text(star)) = map.get(strings, "name") else {
+        fail("name")
+    }
+    assert(star == "★ or better")
+    Ok(())
+}
+
+@test
+fn archive_and_unicode() -> Result[(), ()] {
+    let doc = decoded(binary_nskeyedarchiver_fixture())
+    let Dict(m) = view doc else {
+        fail("archive")
+    }
+    let Some(Array(items)) = map.get(m, "$objects") else {
+        fail("objects")
+    }
+    let Dict(entry) = items[1] else {
+        fail("entry")
+    }
+    let Some(Uid(4)) = map.get(entry, "$class") else {
+        fail("UID")
+    }
+    let Error(UidRequiresBinary) = plist.encode_xml(doc) else {
+        fail("ambiguous UID")
+    }
+    let sample = decoded(python_fixture())
+    let output = result.unwrap(plist.encode_binary(sample))
+    let Array(values) = decoded(output) else {
+        fail("array")
+    }
+    let Text(s) = values[0] else {
+        fail("text")
+    }
+    assert(s == "a😀")
+    let Integer(-2) = values[1] else {
+        fail("signed")
+    }
+    let Uid(65535) = values[3] else {
+        fail("wide UID")
+    }
+    let Data(d) = values[4] else {
+        fail("data")
+    }
+    assert(d == [0, 255])
+    Ok(())
+}
+
+fn one(payload: Bytes) -> Bytes {
+    let mut raw = b"bplist00"
+    list.append(mut raw, payload)
+    let start = list.len(raw)
+    list.append(mut raw, [8, 0, 0, 0, 0, 0, 0, 1, 1])
+    list.put_word_be(mut raw, 1u64)
+    list.put_word_be(mut raw, 0u64)
+    list.put_word_be(mut raw, start)
+    take raw
+}
+
+fn refuses(raw: Bytes, expected: plist.Error) {
+    let Error(e) = plist.decode_binary(raw, plist.defaults()) else {
+        fail("accepted")
+    }
+    assert(e == expected)
+}
+
+@test
+fn corrupt_tables_and_payloads() -> Result[(), ()] {
+    refuses(binary_zero_offset_size_fixture(), Trailer)
+    refuses(binary_circular_array_fixture(), Trailer)
+    refuses(one([0xa1, 0]), Cycle)
+    refuses(one([0xa1, 1]), Reference)
+    refuses(one([0x61, 0xd8, 0]), InvalidString)
+    refuses(one([0x61, 0xdc, 0]), InvalidString)
+    refuses(one([0x62, 0xd8, 0, 0, 65]), InvalidString)
+    refuses(one([0x51, 128]), InvalidString)
+    refuses(one([0x4f, 0x13, 255, 255, 255, 255, 255, 255, 255, 255]), Truncated)
+    refuses(one([0x33, 127, 248, 0, 0, 0, 0, 0, 0]), InvalidDate)
+    let mut raw = one([9])
+    raw[9] = 10
+    refuses(raw, Offset)
+    raw[9] = 7
+    refuses(raw, Offset)
+    raw[9] = 8
+    raw[17] = 0
+    refuses(raw, Trailer)
+    raw[17] = 1
+    list.set_word_be(mut raw, 18, 18446744073709551615u64)
+    refuses(raw, Trailer)
+    let sample = binary_fixture()
+    for i in 0u64 .. list.len(sample) {
+        let Error(_) = plist.decode_binary(list.slice(sample, 0, i), plist.defaults()) else {
+            fail("prefix")
+        }
+    }
+    Ok(())
+}
+
+@test
+fn scalar_wire_encodings() -> Result[(), ()] {
+    let Real(n) = decoded(one([0x22, 0x3f, 0xc0, 0, 0])) else {
+        fail("float32")
+    }
+    assert(float.eq(n, 1.5))
+    assert(result.unwrap(plist.encode_binary(Boolean(true))) == one([9]))
+    assert(result.unwrap(plist.encode_binary(Text("😀"))) == one([0x62, 0xd8, 0x3d, 0xde, 0]))
+    assert(result.unwrap(plist.encode_binary(Uid(256))) == one([0x81, 1, 0]))
+    let (epoch, _) = result.unwrap(std.time.parse_rfc3339("2001-01-01T00:00:00Z"))
+    assert(result.unwrap(plist.encode_binary(Date(epoch))) == one([0x33, 0, 0, 0, 0, 0, 0, 0, 0]))
+    let Date(earlier) = decoded(one([0x33, 0xbf, 0xe0, 0, 0, 0, 0, 0, 0])) else {
+        fail("date")
+    }
+    assert(std.time.unix_secs(earlier) == 978307199 && std.time.subsec_nanos(earlier) == 500000000)
+    Ok(())
+}
+
+@test
+fn wider_tables_and_shared_objects() -> Result[(), ()] {
+    let mut raw = b"bplist00"
+    list.append(mut raw, [9, 0xa2, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 9])
+    list.append(mut raw, [0, 0, 0, 0, 0, 0, 3, 3])
+    list.put_word_be(mut raw, 2u64)
+    list.put_word_be(mut raw, 1u64)
+    list.put_word_be(mut raw, 16u64)
+    let Array(items) = decoded(raw) else {
+        fail("24 bit")
+    }
+    assert(list.len(items) == 2)
+    let Boolean(true) = items[1] else {
+        fail("shared leaf")
+    }
+    let mut limits = plist.defaults()
+    limits.objects = 2
+    let Error(ObjectLimit) = plist.decode(raw, limits) else {
+        fail("shared budget")
+    }
+    raw[15] = 1
+    refuses(raw, Cycle)
+    let mut many: List[plist.Value] = list.new()
+    for i in 0u64 .. 300 {
+        list.push(mut many, Integer(int.narrow(i)))
+    }
+    let encoded = result.unwrap(plist.encode_binary(Array(take many)))
+    assert(encoded[list.len(encoded) - 25] == 2 && encoded[list.len(encoded) - 26] == 2)
+    let Array(result_items) = decoded(encoded) else {
+        fail("large array")
+    }
+    let Integer(299) = result_items[299] else {
+        fail("extended count")
+    }
+    Ok(())
+}
+
+@test
+fn xml_structure_and_escaping() -> Result[(), ()] {
+    let v = decoded(b"<plist><string>&lt;<![CDATA[&]]>&gt;&#13;</string></plist>")
+    let Text(s) = view v else {
+        fail("CDATA")
+    }
+    assert(s == "<&>\r")
+    let written = result.unwrap(plist.encode_xml(v))
+    let text = result.unwrap(string.from_utf8(take written))
+    assert(std.string.ends_with(text, "<string>&lt;&amp;&gt;&#13;</string></plist>\n"))
+    let Error(InvalidXml) = plist.decode_xml(xml_entity_error_fixture(), plist.defaults()) else {
+        fail("entity")
+    }
+    let Error(InvalidXml) = plist.decode_xml(xml_error_fixture(), plist.defaults()) else {
+        fail("truncated")
+    }
+    for raw in [
+        b"<plist><data>!!!!</data></plist>",
+        b"<plist><true/><false/></plist>",
+        b"<plist><dict><key>a</key></dict></plist>",
+        b"<plist><dict><key>a</key><true/><key>a</key><false/></dict></plist>",
+        b"<plist><integer>18446744073709551616</integer></plist>",
+        b"<plist><date>2023-02-29T00:00:00Z</date></plist>",
+        b"<plist><string><true/></string></plist>",
+        b"<!DOCTYPE plist SYSTEM 'other'><plist><true/></plist>",
+        b"<plist><true/></plist>junk",
+    ] {
+        let Error(_) = plist.decode(raw, plist.defaults()) else {
+            fail("invalid XML plist")
+        }
+    }
+    let mut limits = plist.defaults()
+    limits.depth = 0
+    let Error(DepthLimit) = plist.decode(b"<plist><array><true/></array></plist>", limits) else {
+        fail("depth")
+    }
+    Ok(())
+}
