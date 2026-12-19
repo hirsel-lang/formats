@@ -1,0 +1,328 @@
+type EmptyRec: codec {}
+
+type OrderId: codec via String(to: to_order_id, from: from_order_id) {
+    value: String,
+}
+
+fn to_order_id(x: OrderId) -> View[String] in x {
+    view x.value
+}
+
+fn from_order_id(take value: String) -> Result[OrderId, ()] {
+    Ok(OrderId(value: take value))
+}
+
+type Solo: codec = Only()
+
+type Status: codec = Pending | removed Legacy(u8) | Active(u64, String)
+
+type RichRecord: codec {
+    id: OrderId,
+    unit: (),
+    flag: bool,
+    glyph: char,
+    raw: Bytes,
+    tags: List[String],
+    scores: Map[String, i64],
+    maybe: Option[f64],
+    outcome: Result[u32, String],
+    pair: (u16, i16),
+    empty_inline: Inline[(), 0],
+    one_inline: Inline[u8, 1],
+    status: Status,
+    solo: Solo,
+    empty: EmptyRec,
+    removed old_note: String,
+}
+
+type GenericBox[T: codec]: codec {
+    item: T,
+}
+
+fn of_rich() -> std.codec.Codec[RichRecord] {
+    std.codec.of()
+}
+
+fn of_order_id() -> std.codec.Codec[OrderId] {
+    std.codec.of()
+}
+
+fn of_generic_box() -> std.codec.Codec[GenericBox[u64]] {
+    std.codec.of()
+}
+
+fn push_u32_le(mut out: Bytes, n: u64) {
+    list.push(mut out, int.truncate(n & 0xff))
+    list.push(mut out, int.truncate((n >> 8) & 0xff))
+    list.push(mut out, int.truncate((n >> 16) & 0xff))
+    list.push(mut out, int.truncate((n >> 24) & 0xff))
+}
+
+fn push_len_text(mut out: Bytes, text: String) {
+    let b = string.as_bytes(text)
+    push_u32_le(mut out, list.len(b))
+    list.append(mut out, b)
+}
+
+// Build a valid std.codec.Schema for a synthetic record/sum/via definition to test
+// schema evolution merging and Clash/Empty error paths deterministically.
+fn build_single_def_schema(path: String, kind: u8, body: Bytes) -> std.codec.Schema {
+    let mut raw: Bytes = list.new()
+    // Header: version 0x03, 1 definition, then root = nominal 0 (op 19, u32 0).
+    list.push(mut raw, 3)
+    push_u32_le(mut raw, 1)
+    push_len_text(mut raw, path)
+    push_u32_le(mut raw, 0) // 0 type args
+    list.push(mut raw, kind)
+    list.append(mut raw, body)
+    list.push(mut raw, 19)
+    push_u32_le(mut raw, 0)
+    result.unwrap(std.codec.restore_schema(raw, list.new()))
+}
+
+fn record_body(fields: List[(u8, String, u8)]) -> Bytes {
+    let mut out: Bytes = list.new()
+    push_u32_le(mut out, list.len(fields))
+    for f in fields {
+        let (flag, name, op) = f
+        list.push(mut out, flag)
+        push_len_text(mut out, name)
+        list.push(mut out, op)
+    }
+    take out
+}
+
+@test
+fn source_declarations_and_types() -> Result[(), ()] {
+    let s = result.unwrap(std.codec.describe(of_rich()))
+    let mut schemas: List[std.codec.Schema] = list.new()
+    list.push(mut schemas, take s)
+    let modules = result.unwrap(schema_codegen.source(schemas))
+    assert(list.len(modules) == 1)
+    assert(modules[0].package == "hirsel.ai/schema_codegen")
+    assert(modules[0].module == "laws")
+    let text = modules[0].text
+    assert(string.contains(text, "pub type EmptyRec: codec {}\n"))
+    assert(string.contains(
+        text,
+        "pub type OrderId: codec via String (to: to_order_id, from: from_order_id) {",
+    ))
+    assert(string.contains(text, "fn to_order_id(x: OrderId) -> View[String] in x {"))
+    assert(string.contains(text, "fn from_order_id(take value: String) -> Result[OrderId, ()] {"))
+    assert(string.contains(text, "pub type Solo: codec = Only()\n"))
+    assert(string.contains(
+        text,
+        "pub type Status: codec = Pending\n    | removed Legacy(u8)\n    | Active(u64, String)\n",
+    ))
+    assert(string.contains(text, "raw: Bytes"))
+    assert(string.contains(text, "tags: List[String]"))
+    assert(string.contains(text, "scores: Map[String, i64]"))
+    assert(string.contains(text, "maybe: Option[f64]"))
+    assert(string.contains(text, "outcome: Result[u32, String]"))
+    assert(string.contains(text, "pair: (u16, i16)"))
+    assert(string.contains(text, "empty_inline: Inline[(), 0]"))
+    assert(string.contains(text, "one_inline: Inline[u8, 1]"))
+    assert(string.contains(text, "removed old_note: String"))
+    Ok(())
+}
+
+@test
+fn schema_evolution_merging_and_qualification() -> Result[(), ()] {
+    // v1: a: u64 (live), b: String (live), c: bool (removed)
+    let mut f1: List[(u8, String, u8)] = list.new()
+    list.push(mut f1, (0, "a", 6))
+    list.push(mut f1, (0, "b", 13))
+    list.push(mut f1, (1, "c", 1))
+    let v1 = build_single_def_schema("acme/app.store.Item", 0, record_body(f1))
+
+    // v2 (newer): a: u64 (live), d: i32 (live), c: bool (removed) -- b absent in v2
+    let mut f2: List[(u8, String, u8)] = list.new()
+    list.push(mut f2, (0, "a", 6))
+    list.push(mut f2, (0, "d", 9))
+    list.push(mut f2, (1, "c", 1))
+    let v2 = build_single_def_schema("acme/app.store.Item", 0, record_body(f2))
+
+    let mut schemas: List[std.codec.Schema] = list.new()
+    list.push(mut schemas, take v1)
+    list.push(mut schemas, clone(v2))
+    let modules = result.unwrap(schema_codegen.source(schemas))
+    assert(list.len(modules) == 1)
+    assert(modules[0].package == "acme/app")
+    assert(modules[0].module == "store")
+    let expected =
+        "pub type Item: codec {\n    a: u64,\n    d: Option[i32],\n    removed c: bool,\n    b: Option[String]\n}\n"
+    assert(modules[0].text == expected)
+
+    // type_text qualification across same module, sibling module, and external package.
+    let mut same = string.new()
+    result
+        .unwrap(schema_codegen.type_text(
+        v2,
+        std.codec.schema_root(v2),
+        0,
+        "acme/app",
+        "store",
+        mut same,
+    ))
+    assert(same == "Item")
+
+    let mut sibling = string.new()
+    result
+        .unwrap(schema_codegen.type_text(
+        v2,
+        std.codec.schema_root(v2),
+        0,
+        "acme/app",
+        "other",
+        mut sibling,
+    ))
+    assert(sibling == "store.Item")
+
+    let mut external = string.new()
+    result
+        .unwrap(schema_codegen.type_text(
+        v2,
+        std.codec.schema_root(v2),
+        0,
+        "other/pkg",
+        "main",
+        mut external,
+    ))
+    assert(external == "acme/app.store.Item")
+
+    // std nominal with type arg is skipped by source() and rendered as std.<module>.<Name>[T].
+    let mut std_raw: Bytes = list.new()
+    list.push(mut std_raw, 3)
+    push_u32_le(mut std_raw, 1)
+    push_len_text(mut std_raw, "std.demo.Box")
+    push_u32_le(mut std_raw, 1)
+    list.push(mut std_raw, 6) // u64 type argument
+    list.push(mut std_raw, 0) // record kind
+    push_u32_le(mut std_raw, 0) // 0 fields
+    list.push(mut std_raw, 19)
+    push_u32_le(mut std_raw, 0)
+    let std_schema = result.unwrap(std.codec.restore_schema(std_raw, list.new()))
+    let mut std_schemas: List[std.codec.Schema] = list.new()
+    list.push(mut std_schemas, clone(std_schema))
+    assert(list.len(result.unwrap(schema_codegen.source(std_schemas))) == 0)
+    let mut std_out = string.new()
+    result
+        .unwrap(schema_codegen.type_text(
+        std_schema,
+        std.codec.schema_root(std_schema),
+        0,
+        "acme/app",
+        "main",
+        mut std_out,
+    ))
+    assert(std_out == "std.demo.Box[u64]")
+    Ok(())
+}
+
+@test
+fn source_errors_generic_clash_and_empty() -> Result[(), ()] {
+    // Generic user type outside std -> Generic(path).
+    let generic_schema = result.unwrap(std.codec.describe(of_generic_box()))
+    let mut gen_list: List[std.codec.Schema] = list.new()
+    list.push(mut gen_list, take generic_schema)
+    let Error(Generic(path)) = schema_codegen.source(gen_list) else {
+        fail("expected Generic error")
+    }
+    assert(string.contains(path, "GenericBox"))
+
+    // Kind clash (record vs via on same path) -> Clash(path).
+    let mut rec_fields: List[(u8, String, u8)] = list.new()
+    list.push(mut rec_fields, (0, "x", 6))
+    let rec = build_single_def_schema("acme/app.m.Thing", 0, record_body(rec_fields))
+    let via_body: Bytes = [13]
+    let via_s = build_single_def_schema("acme/app.m.Thing", 2, via_body)
+    let mut kind_clash: List[std.codec.Schema] = list.new()
+    list.push(mut kind_clash, take rec)
+    list.push(mut kind_clash, take via_s)
+    assert(schema_codegen.source(kind_clash) == Error(Clash("acme/app.m.Thing")))
+
+    // Field type clash -> Clash(path.entry).
+    let mut f_u64: List[(u8, String, u8)] = list.new()
+    list.push(mut f_u64, (0, "count", 6))
+    let mut f_str: List[(u8, String, u8)] = list.new()
+    list.push(mut f_str, (0, "count", 13))
+    let s1 = build_single_def_schema("acme/app.m.Rec", 0, record_body(f_u64))
+    let s2 = build_single_def_schema("acme/app.m.Rec", 0, record_body(f_str))
+    let mut field_clash: List[std.codec.Schema] = list.new()
+    list.push(mut field_clash, take s1)
+    list.push(mut field_clash, take s2)
+    assert(schema_codegen.source(field_clash) == Error(Clash("acme/app.m.Rec.count")))
+
+    // Empty sum -> Empty(path).
+    let empty_sum_body: Bytes = [0, 0, 0, 0]
+    let empty_sum = build_single_def_schema("acme/app.m.Void", 1, empty_sum_body)
+    let mut empty_list: List[std.codec.Schema] = list.new()
+    list.push(mut empty_list, take empty_sum)
+    assert(schema_codegen.source(empty_list) == Error(Empty("acme/app.m.Void")))
+    Ok(())
+}
+
+@test
+fn identifiers_lowering_keywords_and_collisions() -> Result[(), ()] {
+    let names: List[
+        String,
+    ] = [
+        "orders",
+        "Orders",
+        "user-events",
+        "user_events",
+        "",
+        "0abc",
+        "type",
+        "bytes",
+        "_",
+        "fn",
+        "a/b",
+        "a.b",
+    ]
+    let got = schema_codegen.identifiers(names)
+    let expected: List[
+        String,
+    ] = [
+        "orders",
+        "orders_2",
+        "user_events_2",
+        "user_events",
+        "n_",
+        "n_0abc",
+        "type_",
+        "bytes_",
+        "__",
+        "fn_",
+        "a_b",
+        "a_b_2",
+    ]
+    assert(got == expected)
+    Ok(())
+}
+
+@test
+fn tokens_generation_and_escaping() -> Result[(), ()] {
+    let key_s = result.unwrap(std.codec.describe(std.codec.of_u64()))
+    let join_s = result.unwrap(std.codec.describe(std.codec.of_string()))
+    let val_s = result.unwrap(std.codec.describe(of_order_id()))
+    let mut list_of: List[schema_codegen.Token] = list.new()
+    list.push(
+        mut list_of,
+        schema_codegen.Token(name: "orders", join: None, key: clone(key_s), value: clone(val_s)),
+    )
+    list.push(
+        mut list_of,
+        schema_codegen.Token(
+            name: "by\"tag\\\n",
+            join: Some(take join_s),
+            key: take key_s,
+            value: take val_s,
+        ),
+    )
+    let out = result.unwrap(schema_codegen.tokens(list_of, "hirsel.ai/schema_codegen", "laws"))
+    let expected =
+        "pub fn orders() -> desk.Table[u64, OrderId] {\n    desk.table(\"orders\")\n}\n\npub fn by_tag__() -> desk.Index[String, u64, OrderId] {\n    desk.index(\"by\\\"tag\\\\\\x0a\")\n}\n"
+    assert(out == expected)
+    Ok(())
+}

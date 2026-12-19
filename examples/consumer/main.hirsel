@@ -32,6 +32,15 @@ pub fn main() -> Result[(), Exit] {
     let Integer(42) = result.unwrap(plist.decode(packed, plist.defaults())) else {
         return Error(Exit(status: 6))
     }
+    let env_entries = result.unwrap(dotenv.parse("HOST=localhost\nURL=\"http://${HOST}:8080\"\n"))
+    let env_expanded = result.unwrap(dotenv.expand(env_entries, map.new()))
+    assert(dotenv.get(env_expanded, "URL") == Some("http://localhost:8080"))
+    let ini_doc = result.unwrap(ini.parse("[server]\nport = 8080\ntls = true\n"))
+    assert(ini.get_int(ini_doc, "server", "port") == Ok(Some(8080)))
+    assert(ini.get_bool(ini_doc, "server", "tls") == Ok(Some(true)))
+    let names: List[String] = ["Orders", "orders", "type"]
+    let expected_ids: List[String] = ["orders_2", "orders", "type_"]
+    assert(schema_codegen.identifiers(names) == expected_ids)
     Ok(())
 }
 

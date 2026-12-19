@@ -6,10 +6,13 @@ Public Hirsel format packages. Each member is its own registry package.
 | --- | --- |
 | [hirsel.ai/cbor](packages/cbor/) | CBOR (RFC 8949) values, bounded decoding and deterministic encoding |
 | [hirsel.ai/csv](packages/csv/) | Strict RFC 4180 CSV: a resumable zero-copy record reader and a quoting writer |
+| [hirsel.ai/dotenv](packages/dotenv/) | Pure `.env` parser, variable expander with cycle detection and deterministic formatter |
 | [hirsel.ai/ids](packages/ids/) | RFC 9562 UUID v4 and v7, monotonic ULID and Crockford Base32 |
+| [hirsel.ai/ini](packages/ini/) | Pure INI parser, ordered document model, typed accessors and deterministic formatter |
 | [hirsel.ai/json_value](packages/json_value/) | Owned JSON values with preserved number spellings and deterministic rendering |
 | [hirsel.ai/jsonl](packages/jsonl/) | Streaming JSON Lines with physical line numbers and bounded records |
 | [hirsel.ai/plist](packages/plist/) | Apple XML and binary property lists |
+| [hirsel.ai/schema_codegen](packages/schema_codegen/) | Hirsel declaration and `desk@1` token generator from `std.codec.Schema` descriptions |
 | [hirsel.ai/toml](packages/toml/) | TOML 1.0 parser and writer |
 | [hirsel.ai/tz](packages/tz/) | IANA time zone data, TZif parsing and instant/local-time conversion |
 | [hirsel.ai/xml](packages/xml/) | Streaming and tree XML 1.0 parser and UTF-8 serializer |
@@ -45,7 +48,7 @@ exposed for framing and validation callers.
 ## Verification
 
 ```sh
-for package in cbor csv ids json_value jsonl plist toml tz xml yaml; do
+for package in cbor csv dotenv ids ini json_value jsonl plist schema_codegen toml tz xml yaml; do
   hirsel test "packages/$package" --locked --rerun --test-timeout 300 || exit
 done
 tools/check-packed
@@ -55,7 +58,7 @@ The CBOR laws run every RFC 8949 Appendix A row from the pinned
 `cbor/test-vectors` corpus, a 217-row cbor2 differential corpus with
 structural fingerprints, and targeted bounds, malformed-input, tag,
 duplicate-key, map-order and preferred-float cases. `tools/check-packed` packs
-CBOR, ids, JSON Lines and plist, runs a downstream example with zero host
+CBOR, dotenv, ids, ini, JSON Lines, plist and schema_codegen, runs a downstream example with zero host
 grants and checks the
 recorded `hirsel audit --json` authority card. Each package verdict must remain
 `pure` and every reached export must have empty authority.

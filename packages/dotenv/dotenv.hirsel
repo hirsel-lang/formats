@@ -1,0 +1,857 @@
+//! Pure zero-authority `.env` parser, variable expander, and deterministic formatter.
+
+/// Resource bounds for parsing and expansion.
+pub type Limits {
+    byte_limit: u64,
+    max_entries: u64,
+    max_depth: u64,
+}
+
+pub fn defaults() -> Limits noalloc {
+    Limits(byte_limit: 1048576, max_entries: 16384, max_depth: 64)
+}
+
+/// How an entry's value was quoted in source text.
+pub type Quote: key = Unquoted | Single | Double | Backtick
+
+/// One parsed `.env` assignment in source order.
+pub type Entry: key {
+    key: String,
+    value: String,
+    quote: Quote,
+    exported: bool,
+    line: u64,
+}
+
+/// Structured diagnostic reason for parse, expansion, or format failures.
+pub type Reason: key =
+    InvalidUtf8
+    | InvalidKey
+    | MissingEquals
+    | UnterminatedQuote
+    | InvalidEscape
+    | TrailingContent
+    | UnterminatedExpansion
+    | InvalidExpansion
+    | Cycle(String)
+    | ByteLimit
+    | EntryLimit
+    | DepthLimit
+
+/// Parse, expansion, or format error with a 1-based physical line number.
+pub type Error: key {
+    line: u64,
+    reason: Reason,
+}
+
+fn is_hspace(b: u8) -> bool noalloc {
+    b == b' ' || b == b'\t'
+}
+
+fn is_eol(b: u8) -> bool noalloc {
+    b == b'\n' || b == b'\r'
+}
+
+fn is_key_start(b: u8) -> bool noalloc {
+    (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || b == b'_'
+}
+
+fn is_key_cont(b: u8) -> bool noalloc {
+    is_key_start(b) || (b >= b'0' && b <= b'9') || b == b'.'
+}
+
+fn is_var_cont(b: u8) -> bool noalloc {
+    is_key_start(b) || (b >= b'0' && b <= b'9')
+}
+
+/// Whether `name` is a valid `.env` variable name.
+pub fn is_valid_key(name: String) -> bool noalloc {
+    let b = string.as_bytes(name)
+    let n = list.len(b)
+    if n == 0 || !is_key_start(b[0]) {
+        return false
+    }
+    for i in 1u64 .. n {
+        if !is_key_cont(b[i]) {
+            return false
+        }
+    }
+    true
+}
+
+fn consume_eol(b: Bytes, at: u64, line: u64) -> (u64, u64) noalloc {
+    let mut pos = at
+    let mut ln = line
+    let n = list.len(b)
+    if pos < n {
+        if b[pos] == b'\r' {
+            pos += 1
+            if pos < n && b[pos] == b'\n' {
+                pos += 1
+            }
+            ln += 1
+        } else if b[pos] == b'\n' {
+            pos += 1
+            ln += 1
+        }
+    }
+    (pos, ln)
+}
+
+fn skip_hspace(b: Bytes, at: u64) -> u64 noalloc {
+    let mut pos = at
+    let n = list.len(b)
+    while pos < n && is_hspace(b[pos]) {
+        pos += 1
+    }
+    pos
+}
+
+fn skip_to_eol(b: Bytes, at: u64) -> u64 noalloc {
+    let mut pos = at
+    let n = list.len(b)
+    while pos < n && !is_eol(b[pos]) {
+        pos += 1
+    }
+    pos
+}
+
+fn bytes_to_string(take raw: Bytes, line: u64) -> Result[String, Error] {
+    match string.from_utf8(take raw) {
+        Ok(text) => Ok(take text),
+        Error(_) => Error(Error(line, reason: InvalidUtf8)),
+    }
+}
+
+fn slice_utf8(b: Bytes, lo: u64, hi: u64, line: u64) -> Result[String, Error] {
+    let mut raw: Bytes = list.with_capacity(hi - lo)
+    list.append(mut raw, list.slice(b, lo, hi))
+    bytes_to_string(take raw, line)
+}
+
+fn parse_key_span(b: Bytes, at: u64, line: u64) -> Result[(String, u64), Error] {
+    let n = list.len(b)
+    if at >= n || !is_key_start(b[at]) {
+        return Error(Error(line, reason: InvalidKey))
+    }
+    let mut end = at + 1
+    while end < n && is_key_cont(b[end]) {
+        end += 1
+    }
+    let key = slice_utf8(b, at, end, line)?
+    Ok((take key, end))
+}
+
+fn parse_quoted_literal(
+    b: Bytes,
+    start_at: u64,
+    start_line: u64,
+    delim: u8,
+) -> Result[(String, u64, u64), Error] {
+    let mut at = start_at + 1
+    let mut line = start_line
+    let n = list.len(b)
+    let mut out: Bytes = list.new()
+    while at < n {
+        let ch = b[at]
+        if ch == delim {
+            at += 1
+            at = skip_hspace(b, at)
+            if at < n && b[at] == b'#' {
+                at = skip_to_eol(b, at)
+            } else if at < n && !is_eol(b[at]) {
+                return Error(Error(line, reason: TrailingContent))
+            }
+            let (next_at, next_line) = consume_eol(b, at, line)
+            let value = bytes_to_string(take out, start_line)?
+            return Ok((take value, next_at, next_line))
+        }
+        if ch == b'\r' {
+            list.push(mut out, b'\n')
+            at += 1
+            if at < n && b[at] == b'\n' {
+                at += 1
+            }
+            line += 1
+        } else if ch == b'\n' {
+            list.push(mut out, b'\n')
+            at += 1
+            line += 1
+        } else {
+            list.push(mut out, ch)
+            at += 1
+        }
+    }
+    Error(Error(line: start_line, reason: UnterminatedQuote))
+}
+
+fn parse_double_quoted(
+    b: Bytes,
+    start_at: u64,
+    start_line: u64,
+) -> Result[(String, u64, u64), Error] {
+    let mut at = start_at + 1
+    let mut line = start_line
+    let n = list.len(b)
+    let mut out: Bytes = list.new()
+    while at < n {
+        let ch = b[at]
+        if ch == b'"' {
+            at += 1
+            at = skip_hspace(b, at)
+            if at < n && b[at] == b'#' {
+                at = skip_to_eol(b, at)
+            } else if at < n && !is_eol(b[at]) {
+                return Error(Error(line, reason: TrailingContent))
+            }
+            let (next_at, next_line) = consume_eol(b, at, line)
+            let value = bytes_to_string(take out, start_line)?
+            return Ok((take value, next_at, next_line))
+        }
+        if ch == b'\\' {
+            at += 1
+            if at >= n {
+                return Error(Error(line: start_line, reason: UnterminatedQuote))
+            }
+            let esc = b[at]
+            at += 1
+            match esc {
+                b'n' => list.push(mut out, b'\n'),
+                b'r' => list.push(mut out, b'\r'),
+                b't' => list.push(mut out, b'\t'),
+                b'"' => list.push(mut out, b'"'),
+                b'\\' => list.push(mut out, b'\\'),
+                b'\'' => list.push(mut out, b'\''),
+                b'$' => {
+                    // Preserve \$ so pure expansion can distinguish escaped dollars.
+                    list.push(mut out, b'\\')
+                    list.push(mut out, b'$')
+                },
+                _ => return Error(Error(line, reason: InvalidEscape)),
+            }
+        } else if ch == b'\r' {
+            list.push(mut out, b'\n')
+            at += 1
+            if at < n && b[at] == b'\n' {
+                at += 1
+            }
+            line += 1
+        } else if ch == b'\n' {
+            list.push(mut out, b'\n')
+            at += 1
+            line += 1
+        } else {
+            list.push(mut out, ch)
+            at += 1
+        }
+    }
+    Error(Error(line: start_line, reason: UnterminatedQuote))
+}
+
+fn parse_unquoted(b: Bytes, start_at: u64, line: u64) -> Result[(String, u64, u64), Error] {
+    let mut at = start_at
+    let n = list.len(b)
+    let start = start_at
+    while at < n && !is_eol(b[at]) && b[at] != b'#' {
+        at += 1
+    }
+    let mut end = at
+    while end > start && is_hspace(b[end - 1]) {
+        end -= 1
+    }
+    if at < n && b[at] == b'#' {
+        at = skip_to_eol(b, at)
+    }
+    let (next_at, next_line) = consume_eol(b, at, line)
+    let value = slice_utf8(b, start, end, line)?
+    Ok((take value, next_at, next_line))
+}
+
+/// Parses `.env` text with default limits.
+pub fn parse(input: String) -> Result[List[Entry], Error] {
+    parse_with(input, defaults())
+}
+
+/// Parses `.env` text under explicit resource limits.
+pub fn parse_with(input: String, limits: Limits) -> Result[List[Entry], Error] {
+    parse_bytes_with(string.as_bytes(input), limits)
+}
+
+/// Parses UTF-8 `.env` bytes with default limits.
+pub fn parse_bytes(input: Bytes) -> Result[List[Entry], Error] {
+    parse_bytes_with(input, defaults())
+}
+
+/// Parses UTF-8 `.env` bytes under explicit resource limits.
+pub fn parse_bytes_with(input: Bytes, limits: Limits) -> Result[List[Entry], Error] {
+    let n = list.len(input)
+    if n > limits.byte_limit {
+        return Error(Error(line: 1, reason: ByteLimit))
+    }
+    let Some(_) = string.view_utf8(input) else {
+        return Error(Error(line: 1, reason: InvalidUtf8))
+    }
+    let mut entries: List[Entry] = list.new()
+    let mut at = 0u64
+    let mut line = 1u64
+    // Strip optional UTF-8 BOM.
+    if n >= 3 && input[0] == 0xef && input[1] == 0xbb && input[2] == 0xbf {
+        at = 3
+    }
+    while at < n {
+        at = skip_hspace(input, at)
+        if at >= n {
+            break
+        }
+        if is_eol(input[at]) {
+            let (next_at, next_line) = consume_eol(input, at, line)
+            at = next_at
+            line = next_line
+            continue
+        }
+        if input[at] == b'#' {
+            at = skip_to_eol(input, at)
+            let (next_at, next_line) = consume_eol(input, at, line)
+            at = next_at
+            line = next_line
+            continue
+        }
+        if list.len(entries) >= limits.max_entries {
+            return Error(Error(line, reason: EntryLimit))
+        }
+        let start_line = line
+        let (first_key, after_first) = parse_key_span(input, at, start_line)?
+        let after_ws = skip_hspace(input, after_first)
+        let mut key = take first_key
+        let mut exported = false
+        let mut pos = after_ws
+        if key == "export" && after_ws > after_first && pos < n && input[pos] != b'=' {
+            if is_eol(input[pos]) || input[pos] == b'#' {
+                return Error(Error(line: start_line, reason: MissingEquals))
+            }
+            exported = true
+            let (real_key, after_real) = parse_key_span(input, pos, start_line)?
+            key = take real_key
+            pos = skip_hspace(input, after_real)
+        }
+        if pos >= n || is_eol(input[pos]) || input[pos] == b'#' {
+            return Error(Error(line: start_line, reason: MissingEquals))
+        }
+        if input[pos] != b'=' {
+            return Error(Error(line: start_line, reason: InvalidKey))
+        }
+        pos += 1
+        pos = skip_hspace(input, pos)
+        if pos >= n || is_eol(input[pos]) {
+            let (next_at, next_line) = consume_eol(input, pos, line)
+            list.push(
+                mut entries,
+                Entry(
+                    key: take key,
+                    value: string.new(),
+                    quote: Unquoted,
+                    exported,
+                    line: start_line,
+                ),
+            )
+            at = next_at
+            line = next_line
+            continue
+        }
+        if input[pos] == b'#' {
+            pos = skip_to_eol(input, pos)
+            let (next_at, next_line) = consume_eol(input, pos, line)
+            list.push(
+                mut entries,
+                Entry(
+                    key: take key,
+                    value: string.new(),
+                    quote: Unquoted,
+                    exported,
+                    line: start_line,
+                ),
+            )
+            at = next_at
+            line = next_line
+            continue
+        }
+        let ch = input[pos]
+        if ch == b'\'' {
+            let (value, next_at, next_line) = parse_quoted_literal(input, pos, line, b'\'')?
+            list.push(
+                mut entries,
+                Entry(key: take key, value: take value, quote: Single, exported, line: start_line),
+            )
+            at = next_at
+            line = next_line
+        } else if ch == b'`' {
+            let (value, next_at, next_line) = parse_quoted_literal(input, pos, line, b'`')?
+            list.push(
+                mut entries,
+                Entry(
+                    key: take key,
+                    value: take value,
+                    quote: Backtick,
+                    exported,
+                    line: start_line,
+                ),
+            )
+            at = next_at
+            line = next_line
+        } else if ch == b'"' {
+            let (value, next_at, next_line) = parse_double_quoted(input, pos, line)?
+            list.push(
+                mut entries,
+                Entry(key: take key, value: take value, quote: Double, exported, line: start_line),
+            )
+            at = next_at
+            line = next_line
+        } else {
+            let (value, next_at, next_line) = parse_unquoted(input, pos, line)?
+            list.push(
+                mut entries,
+                Entry(
+                    key: take key,
+                    value: take value,
+                    quote: Unquoted,
+                    exported,
+                    line: start_line,
+                ),
+            )
+            at = next_at
+            line = next_line
+        }
+    }
+    Ok(take entries)
+}
+
+/// Returns the last value assigned to `key`, matching standard `.env` precedence.
+pub fn get(entries: List[Entry], key: String) -> Option[View[String]] in entries {
+    let mut i = list.len(entries)
+    while i > 0 {
+        i -= 1
+        if entries[i].key == key {
+            return Some(entries[i].value)
+        }
+    }
+    None
+}
+
+/// Collects entries into a map where later assignments override earlier ones.
+pub fn to_map(entries: List[Entry]) -> Map[String, String] {
+    let mut out: Map[String, String] = map.new()
+    for e in entries {
+        map.insert(mut out, string.from(e.key), string.from(e.value))
+    }
+    take out
+}
+
+fn find_closing_brace(b: Bytes, start_at: u64) -> Option[u64] noalloc {
+    let mut at = start_at
+    let n = list.len(b)
+    let mut depth = 1u64
+    while at < n {
+        if b[at] == b'\\' && at + 1 < n {
+            at += 2
+            continue
+        }
+        if b[at] == b'$' && at + 1 < n && b[at + 1] == b'{' {
+            depth += 1
+            at += 2
+            continue
+        }
+        if b[at] == b'}' {
+            depth -= 1
+            if depth == 0 {
+                return Some(at)
+            }
+        }
+        at += 1
+    }
+    None
+}
+
+fn resolve_var(
+    name: String,
+    entries: List[Entry],
+    by_key: Map[String, u64],
+    lookup: Map[String, String],
+    limits: Limits,
+    line: u64,
+    depth: u64,
+    mut visiting: List[String],
+    mut resolved: Map[String, String],
+) -> Result[Option[String], Error] {
+    if let Some(cached) = map.get(resolved, name) {
+        return Ok(Some(string.from(cached)))
+    }
+    if let Some(idx) = map.get(by_key, name) {
+        if list.contains(visiting, name) {
+            return Error(Error(line, reason: Cycle(string.from(name))))
+        }
+        if depth >= limits.max_depth {
+            return Error(Error(line, reason: DepthLimit))
+        }
+        list.push(mut visiting, string.from(name))
+        let entry = entries[idx]
+        let value = if entry.quote == Single || entry.quote == Backtick {
+            string.from(entry.value)
+        } else {
+            expand_text(
+                entry.value,
+                entries,
+                by_key,
+                lookup,
+                limits,
+                entry.line,
+                depth + 1,
+                mut visiting,
+                mut resolved,
+            )?
+        }
+        let _ = list.pop(mut visiting)
+        map.insert(mut resolved, string.from(name), string.from(value))
+        return Ok(Some(take value))
+    }
+    if let Some(ext) = map.get(lookup, name) {
+        return Ok(Some(string.from(ext)))
+    }
+    Ok(None)
+}
+
+fn expand_text(
+    text: String,
+    entries: List[Entry],
+    by_key: Map[String, u64],
+    lookup: Map[String, String],
+    limits: Limits,
+    line: u64,
+    depth: u64,
+    mut visiting: List[String],
+    mut resolved: Map[String, String],
+) -> Result[String, Error] {
+    if depth > limits.max_depth {
+        return Error(Error(line, reason: DepthLimit))
+    }
+    let b = string.as_bytes(text)
+    let n = list.len(b)
+    let mut out: Bytes = list.with_capacity(n)
+    let mut at = 0u64
+    while at < n {
+        if b[at] == b'\\' && at + 1 < n && b[at + 1] == b'$' {
+            list.push(mut out, b'$')
+            at += 2
+            continue
+        }
+        if b[at] != b'$' {
+            list.push(mut out, b[at])
+            at += 1
+            continue
+        }
+        if at + 1 >= n {
+            list.push(mut out, b'$')
+            at += 1
+            continue
+        }
+        if b[at + 1] == b'{' {
+            let Some(close) = find_closing_brace(b, at + 2) else {
+                return Error(Error(line, reason: UnterminatedExpansion))
+            }
+            let inner_start = at + 2
+            let mut name_end = inner_start
+            while name_end < close && is_key_cont(b[name_end]) {
+                name_end += 1
+            }
+            if name_end == inner_start || !is_key_start(b[inner_start]) {
+                return Error(Error(line, reason: InvalidExpansion))
+            }
+            let var_name = slice_utf8(b, inner_start, name_end, line)?
+            let mut has_default = false
+            let mut default_if_empty = false
+            let mut default_raw = string.new()
+            if name_end < close {
+                if b[name_end] == b':' && name_end + 1 < close && b[name_end + 1] == b'-' {
+                    has_default = true
+                    default_if_empty = true
+                    default_raw = slice_utf8(b, name_end + 2, close, line)?
+                } else if b[name_end] == b'-' {
+                    has_default = true
+                    default_raw = slice_utf8(b, name_end + 1, close, line)?
+                } else {
+                    return Error(Error(line, reason: InvalidExpansion))
+                }
+            }
+            let found = resolve_var(
+                var_name,
+                entries,
+                by_key,
+                lookup,
+                limits,
+                line,
+                depth,
+                mut visiting,
+                mut resolved,
+            )?
+            let replacement = match found {
+                Some(v) => if has_default && default_if_empty && string.byte_len(v) == 0 {
+                    expand_text(
+                        default_raw,
+                        entries,
+                        by_key,
+                        lookup,
+                        limits,
+                        line,
+                        depth + 1,
+                        mut visiting,
+                        mut resolved,
+                    )?
+                } else {
+                    string.from(v)
+                },
+                None => if has_default {
+                    expand_text(
+                        default_raw,
+                        entries,
+                        by_key,
+                        lookup,
+                        limits,
+                        line,
+                        depth + 1,
+                        mut visiting,
+                        mut resolved,
+                    )?
+                } else {
+                    string.new()
+                },
+            }
+            let rep_bytes = string.as_bytes(replacement)
+            if list.len(out) + list.len(rep_bytes) > limits.byte_limit {
+                return Error(Error(line, reason: ByteLimit))
+            }
+            list.append(mut out, rep_bytes)
+            at = close + 1
+            continue
+        }
+        if is_key_start(b[at + 1]) {
+            let name_start = at + 1
+            let mut name_end = name_start + 1
+            while name_end < n && is_var_cont(b[name_end]) {
+                name_end += 1
+            }
+            let var_name = slice_utf8(b, name_start, name_end, line)?
+            let found = resolve_var(
+                var_name,
+                entries,
+                by_key,
+                lookup,
+                limits,
+                line,
+                depth,
+                mut visiting,
+                mut resolved,
+            )?
+            if let Some(v) = found {
+                let rep_bytes = string.as_bytes(v)
+                if list.len(out) + list.len(rep_bytes) > limits.byte_limit {
+                    return Error(Error(line, reason: ByteLimit))
+                }
+                list.append(mut out, rep_bytes)
+            }
+            at = name_end
+            continue
+        }
+        list.push(mut out, b'$')
+        at += 1
+    }
+    bytes_to_string(take out, line)
+}
+
+/// Pure variable interpolation with cycle detection. Expands `$VAR`, `${VAR}`,
+/// `${VAR:-default}`, and `${VAR-default}` in unquoted and double-quoted entries,
+/// leaving single-quoted and backtick-quoted entries literal. Looks up variables in
+/// `entries` first and falls back to `lookup`.
+pub fn expand(entries: List[Entry], lookup: Map[String, String]) -> Result[List[Entry], Error] {
+    expand_with(entries, lookup, defaults())
+}
+
+/// Pure variable interpolation under explicit resource limits.
+pub fn expand_with(
+    entries: List[Entry],
+    lookup: Map[String, String],
+    limits: Limits,
+) -> Result[List[Entry], Error] {
+    let mut by_key: Map[String, u64] = map.new()
+    for i in 0u64 .. list.len(entries) {
+        map.insert(mut by_key, string.from(entries[i].key), i)
+    }
+    let mut resolved: Map[String, String] = map.new()
+    let mut visiting: List[String] = list.new()
+    let mut out: List[Entry] = list.with_capacity(list.len(entries))
+    for i in 0u64 .. list.len(entries) {
+        let e = entries[i]
+        let value = if e.quote == Single || e.quote == Backtick {
+            string.from(e.value)
+        } else {
+            let is_latest = match map.get(by_key, e.key) {
+                Some(idx) => idx == i,
+                None => false,
+            }
+            if is_latest {
+                if let Some(cached) = map.get(resolved, e.key) {
+                    string.from(cached)
+                } else {
+                    list.push(mut visiting, string.from(e.key))
+                    let v = expand_text(
+                        e.value,
+                        entries,
+                        by_key,
+                        lookup,
+                        limits,
+                        e.line,
+                        0,
+                        mut visiting,
+                        mut resolved,
+                    )?
+                    let _ = list.pop(mut visiting)
+                    map.insert(mut resolved, string.from(e.key), string.from(v))
+                    take v
+                }
+            } else {
+                expand_text(
+                    e.value,
+                    entries,
+                    by_key,
+                    lookup,
+                    limits,
+                    e.line,
+                    0,
+                    mut visiting,
+                    mut resolved,
+                )?
+            }
+        }
+        list.push(
+            mut out,
+            Entry(
+                key: string.from(e.key),
+                value: take value,
+                quote: e.quote,
+                exported: e.exported,
+                line: e.line,
+            ),
+        )
+    }
+    Ok(take out)
+}
+
+fn needs_quoting(value: String) -> bool noalloc {
+    let b = string.as_bytes(value)
+    let n = list.len(b)
+    if n == 0 {
+        return false
+    }
+    for i in 0u64 .. n {
+        let ch = b[i]
+        if ch <= 0x20
+            || ch == 0x7f
+            || ch == b'#'
+            || ch == b'"'
+            || ch == b'\''
+            || ch == b'`'
+            || ch == b'\\'
+            || ch == b'$' {
+            return true
+        }
+    }
+    false
+}
+
+/// Deterministically formats a single `.env` value, quoting and escaping when needed.
+pub fn quote_value(value: String) -> String {
+    if !needs_quoting(value) {
+        return string.from(value)
+    }
+    let b = string.as_bytes(value)
+    let mut out: Bytes = list.with_capacity(list.len(b) + 2)
+    list.push(mut out, b'"')
+    for ch in b {
+        match ch {
+            b'\\' => {
+                list.push(mut out, b'\\')
+                list.push(mut out, b'\\')
+            },
+            b'"' => {
+                list.push(mut out, b'\\')
+                list.push(mut out, b'"')
+            },
+            b'\n' => {
+                list.push(mut out, b'\\')
+                list.push(mut out, b'n')
+            },
+            b'\r' => {
+                list.push(mut out, b'\\')
+                list.push(mut out, b'r')
+            },
+            b'\t' => {
+                list.push(mut out, b'\\')
+                list.push(mut out, b't')
+            },
+            _ => list.push(mut out, ch),
+        }
+    }
+    list.push(mut out, b'"')
+    match string.from_utf8(take out) {
+        Ok(text) => take text,
+        Error(_) => fail("escaped UTF-8 value stays UTF-8"),
+    }
+}
+
+/// Deterministically formats entries into `.env` text, validating every key.
+pub fn format(entries: List[Entry]) -> Result[String, Error] {
+    let mut out = string.new()
+    for i in 0u64 .. list.len(entries) {
+        let e = entries[i]
+        if !is_valid_key(e.key) {
+            return Error(Error(line: i + 1, reason: InvalidKey))
+        }
+        if e.exported {
+            string.push(mut out, "export ")
+        }
+        string.push(mut out, e.key)
+        string.push_char(mut out, '=')
+        string.push(mut out, quote_value(e.value))
+        string.push_char(mut out, '\n')
+    }
+    Ok(take out)
+}
+
+/// Deterministically formats entries into UTF-8 `.env` bytes.
+pub fn format_bytes(entries: List[Entry]) -> Result[Bytes, Error] {
+    let text = format(entries)?
+    Ok(string.into_bytes(take text))
+}
+
+/// Deterministically formats a map into sorted `KEY=VALUE` lines.
+pub fn format_map(values: Map[String, String]) -> Result[String, Error] {
+    let mut keys: List[String] = list.new()
+    for (k, _) in values {
+        list.push(mut keys, string.from(k))
+    }
+    list.sort_ordered(mut keys)
+    let mut entries: List[Entry] = list.with_capacity(list.len(keys))
+    for i in 0u64 .. list.len(keys) {
+        let k = keys[i]
+        let v = option.unwrap(map.get(values, k))
+        list.push(
+            mut entries,
+            Entry(
+                key: string.from(k),
+                value: string.from(v),
+                quote: Unquoted,
+                exported: false,
+                line: i + 1,
+            ),
+        )
+    }
+    format(entries)
+}

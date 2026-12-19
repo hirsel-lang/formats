@@ -1,0 +1,377 @@
+@test
+fn motdotla_dotenv_vectors() -> Result[(), ()] {
+    let source =
+        #|BASIC=basic
+        #|
+        #|# previous line intentionally left blank
+        #|AFTER_LINE=after_line
+        #|EMPTY=
+        #|EMPTY_SINGLE_QUOTES=''
+        #|EMPTY_DOUBLE_QUOTES=""
+        #|EMPTY_BACKTICKS=``
+        #|SINGLE_QUOTES='single_quotes'
+        #|SINGLE_QUOTES_SPACED='    single quotes    '
+        #|DOUBLE_QUOTES="double_quotes"
+        #|DOUBLE_QUOTES_SPACED="    double quotes    "
+        #|DOUBLE_QUOTES_INSIDE_SINGLE='double "quotes" work inside single quotes'
+        #|DOUBLE_QUOTES_WITH_NO_SPACE_BRACKET="{ port: $MONGOLAB_PORT}"
+        #|SINGLE_QUOTES_INSIDE_DOUBLE="single 'quotes' work inside double quotes"
+        #|BACKTICKS_INSIDE_SINGLE='`backticks` work inside single quotes'
+        #|BACKTICKS_INSIDE_DOUBLE="`backticks` work inside double quotes"
+        #|BACKTICKS=`backticks`
+        #|BACKTICKS_SPACED=`    backticks    `
+        #|DOUBLE_QUOTES_INSIDE_BACKTICKS=`double "quotes" work inside backticks`
+        #|SINGLE_QUOTES_INSIDE_BACKTICKS=`single 'quotes' work inside backticks`
+        #|DOUBLE_AND_SINGLE_QUOTES_INSIDE_BACKTICKS=`double "quotes" and single 'quotes' work inside backticks`
+        #|EXPAND_NEWLINES="expand\nnew\nlines"
+        #|DONT_EXPAND_UNQUOTED=dontexpand\nnewlines
+        #|DONT_EXPAND_SQUOTED='dontexpand\nnewlines'
+        #|# COMMENTS=work
+        #|INLINE_COMMENTS=inline comments # work #very #well
+        #|INLINE_COMMENTS_SINGLE_QUOTES='inline comments outside of #singlequotes' # work
+        #|INLINE_COMMENTS_DOUBLE_QUOTES="inline comments outside of #doublequotes" # work
+        #|INLINE_COMMENTS_BACKTICKS=`inline comments outside of #backticks` # work
+        #|INLINE_COMMENTS_SPACE=inline comments start with a#number sign. no space required.
+        #|EQUAL_SIGNS=equals==
+        #|RETAIN_INNER_QUOTES={"foo": "bar"}
+        #|RETAIN_INNER_QUOTES_AS_STRING='{"foo": "bar"}'
+        #|RETAIN_INNER_QUOTES_AS_BACKTICKS=`{"foo": "bar's"}`
+        #|TRIM_SPACE_FROM_UNQUOTED=    some spaced out string
+        #|USERNAME=therealnerdybeast@example.tld
+        #|    SPACED_KEY = parsed
+        #|export EXPORT_IS_DECLARED=parsed
+        #|export   EXPORT_IS_DECLARED_WITH_SPACING=parsed
+        #|export EXPORT_IS_DECLARED_WITH_SOME_VALUE=some_value
+        #|export EXPORT_IS_DECLARED_WITH_SOME_VALUE_SPACED=some_value
+        #|export   EXPORT_IS_DECLARED_WITH_SOME_VALUE_AND_SPACING  =some_value
+        #|
+    let entries = result.unwrap(dotenv.parse(source))
+    let m = dotenv.to_map(entries)
+    assert(map.get(m, "BASIC") == Some("basic"))
+    assert(map.get(m, "AFTER_LINE") == Some("after_line"))
+    assert(map.get(m, "EMPTY") == Some(""))
+    assert(map.get(m, "EMPTY_SINGLE_QUOTES") == Some(""))
+    assert(map.get(m, "EMPTY_DOUBLE_QUOTES") == Some(""))
+    assert(map.get(m, "EMPTY_BACKTICKS") == Some(""))
+    assert(map.get(m, "SINGLE_QUOTES") == Some("single_quotes"))
+    assert(map.get(m, "SINGLE_QUOTES_SPACED") == Some("    single quotes    "))
+    assert(map.get(m, "DOUBLE_QUOTES") == Some("double_quotes"))
+    assert(map.get(m, "DOUBLE_QUOTES_SPACED") == Some("    double quotes    "))
+    assert(
+        map.get(m, "DOUBLE_QUOTES_INSIDE_SINGLE")
+            == Some("double \"quotes\" work inside single quotes"),
+    )
+    assert(map.get(m, "DOUBLE_QUOTES_WITH_NO_SPACE_BRACKET") == Some("{ port: $MONGOLAB_PORT}"))
+    assert(
+        map.get(m, "SINGLE_QUOTES_INSIDE_DOUBLE")
+            == Some("single 'quotes' work inside double quotes"),
+    )
+    assert(map.get(m, "BACKTICKS_INSIDE_SINGLE") == Some("`backticks` work inside single quotes"))
+    assert(map.get(m, "BACKTICKS_INSIDE_DOUBLE") == Some("`backticks` work inside double quotes"))
+    assert(map.get(m, "BACKTICKS") == Some("backticks"))
+    assert(map.get(m, "BACKTICKS_SPACED") == Some("    backticks    "))
+    assert(
+        map.get(m, "DOUBLE_QUOTES_INSIDE_BACKTICKS")
+            == Some("double \"quotes\" work inside backticks"),
+    )
+    assert(
+        map.get(m, "SINGLE_QUOTES_INSIDE_BACKTICKS")
+            == Some("single 'quotes' work inside backticks"),
+    )
+    assert(
+        map.get(m, "DOUBLE_AND_SINGLE_QUOTES_INSIDE_BACKTICKS")
+            == Some("double \"quotes\" and single 'quotes' work inside backticks"),
+    )
+    assert(map.get(m, "EXPAND_NEWLINES") == Some("expand\nnew\nlines"))
+    assert(map.get(m, "DONT_EXPAND_UNQUOTED") == Some("dontexpand\\nnewlines"))
+    assert(map.get(m, "DONT_EXPAND_SQUOTED") == Some("dontexpand\\nnewlines"))
+    assert(map.get(m, "COMMENTS") == None)
+    assert(map.get(m, "INLINE_COMMENTS") == Some("inline comments"))
+    assert(
+        map.get(m, "INLINE_COMMENTS_SINGLE_QUOTES")
+            == Some("inline comments outside of #singlequotes"),
+    )
+    assert(
+        map.get(m, "INLINE_COMMENTS_DOUBLE_QUOTES")
+            == Some("inline comments outside of #doublequotes"),
+    )
+    assert(map.get(m, "INLINE_COMMENTS_BACKTICKS") == Some("inline comments outside of #backticks"))
+    assert(map.get(m, "INLINE_COMMENTS_SPACE") == Some("inline comments start with a"))
+    assert(map.get(m, "EQUAL_SIGNS") == Some("equals=="))
+    assert(map.get(m, "RETAIN_INNER_QUOTES") == Some("{\"foo\": \"bar\"}"))
+    assert(map.get(m, "RETAIN_INNER_QUOTES_AS_STRING") == Some("{\"foo\": \"bar\"}"))
+    assert(map.get(m, "RETAIN_INNER_QUOTES_AS_BACKTICKS") == Some("{\"foo\": \"bar's\"}"))
+    assert(map.get(m, "TRIM_SPACE_FROM_UNQUOTED") == Some("some spaced out string"))
+    assert(map.get(m, "USERNAME") == Some("therealnerdybeast@example.tld"))
+    assert(map.get(m, "SPACED_KEY") == Some("parsed"))
+    assert(map.get(m, "EXPORT_IS_DECLARED") == Some("parsed"))
+    assert(map.get(m, "EXPORT_IS_DECLARED_WITH_SPACING") == Some("parsed"))
+    assert(map.get(m, "EXPORT_IS_DECLARED_WITH_SOME_VALUE") == Some("some_value"))
+    assert(map.get(m, "EXPORT_IS_DECLARED_WITH_SOME_VALUE_SPACED") == Some("some_value"))
+    assert(map.get(m, "EXPORT_IS_DECLARED_WITH_SOME_VALUE_AND_SPACING") == Some("some_value"))
+    Ok(())
+}
+
+@test
+fn motdotla_multiline_bom_and_line_endings() -> Result[(), ()] {
+    let multiline =
+        #|MULTI_DOUBLE_QUOTED="THIS
+        #|IS
+        #|A
+        #|MULTILINE
+        #|STRING"
+        #|
+        #|MULTI_SINGLE_QUOTED='THIS
+        #|IS
+        #|A
+        #|MULTILINE
+        #|STRING'
+        #|
+        #|MULTI_BACKTICKED=`THIS
+        #|IS
+        #|A
+        #|"MULTILINE'S"
+        #|STRING`
+        #|
+    let entries = result.unwrap(dotenv.parse(multiline))
+    assert(dotenv.get(entries, "MULTI_DOUBLE_QUOTED") == Some("THIS\nIS\nA\nMULTILINE\nSTRING"))
+    assert(dotenv.get(entries, "MULTI_SINGLE_QUOTED") == Some("THIS\nIS\nA\nMULTILINE\nSTRING"))
+    assert(dotenv.get(entries, "MULTI_BACKTICKED") == Some("THIS\nIS\nA\n\"MULTILINE'S\"\nSTRING"))
+    assert(entries[0].line == 1)
+    assert(entries[1].line == 7)
+    assert(entries[2].line == 13)
+
+    // Line endings: \r, \n, \r\n
+    let r_entries = result.unwrap(dotenv.parse("SERVER=localhost\rPASSWORD=password\rDB=tests\r"))
+    let n_entries = result.unwrap(dotenv.parse("SERVER=localhost\nPASSWORD=password\nDB=tests\n"))
+    let rn_entries = result
+        .unwrap(dotenv.parse("SERVER=localhost\r\nPASSWORD=password\r\nDB=tests\r\n"))
+    assert(
+        result.unwrap(dotenv.format_map(dotenv.to_map(r_entries)))
+            == result.unwrap(dotenv.format_map(dotenv.to_map(n_entries))),
+    )
+    assert(
+        result.unwrap(dotenv.format_map(dotenv.to_map(rn_entries)))
+            == result.unwrap(dotenv.format_map(dotenv.to_map(n_entries))),
+    )
+    assert(dotenv.get(rn_entries, "DB") == Some("tests"))
+
+    // Last duplicate wins in get and to_map.
+    let dup = result.unwrap(dotenv.parse("DUP=one\nDUP=two"))
+    assert(list.len(dup) == 2)
+    assert(dotenv.get(dup, "DUP") == Some("two"))
+    assert(map.get(dotenv.to_map(dup), "DUP") == Some("two"))
+
+    // UTF-8 BOM at start of bytes.
+    let mut bom: Bytes = [0xef, 0xbb, 0xbf]
+    list.append(mut bom, string.as_bytes("BASIC=basic\nSECOND=two\n"))
+    let bom_entries = result.unwrap(dotenv.parse_bytes(bom))
+    assert(dotenv.get(bom_entries, "BASIC") == Some("basic"))
+    assert(dotenv.get(bom_entries, "SECOND") == Some("two"))
+    Ok(())
+}
+
+@test
+fn dotenvy_vectors_and_escapes() -> Result[(), ()] {
+    let source =
+        #|KEY=1
+        #|KEY2="2"
+        #|KEY3='3'
+        #|KEY4='fo ur'
+        #|KEY5="fi ve"
+        #|KEY7=
+        #|KEY8=     
+        #|KEY9=   # foo
+        #|KEY10  ="whitespace before ="
+        #|KEY11=    "whitespace after ="
+        #|export="export as key"
+        #|export = "export spaced as key"
+        #|export   SHELL_LOVER=1
+        #|KEY.Value=VALUE
+        #|ESCAPED="line 1\nline 2\r\t\"quoted\"\\slash"
+        #|
+    let entries = result.unwrap(dotenv.parse(source))
+    assert(dotenv.get(entries, "KEY") == Some("1"))
+    assert(dotenv.get(entries, "KEY2") == Some("2"))
+    assert(dotenv.get(entries, "KEY3") == Some("3"))
+    assert(dotenv.get(entries, "KEY4") == Some("fo ur"))
+    assert(dotenv.get(entries, "KEY5") == Some("fi ve"))
+    assert(dotenv.get(entries, "KEY7") == Some(""))
+    assert(dotenv.get(entries, "KEY8") == Some(""))
+    assert(dotenv.get(entries, "KEY9") == Some(""))
+    assert(dotenv.get(entries, "KEY10") == Some("whitespace before ="))
+    assert(dotenv.get(entries, "KEY11") == Some("whitespace after ="))
+    assert(dotenv.get(entries, "export") == Some("export spaced as key"))
+    assert(entries[10].key == "export" && !entries[10].exported)
+    assert(entries[11].key == "export" && !entries[11].exported)
+    assert(entries[12].key == "SHELL_LOVER" && entries[12].exported)
+    assert(dotenv.get(entries, "KEY.Value") == Some("VALUE"))
+    assert(dotenv.get(entries, "ESCAPED") == Some("line 1\nline 2\r\t\"quoted\"\\slash"))
+    Ok(())
+}
+
+@test
+fn strict_parse_errors_and_line_numbers() -> Result[(), ()] {
+    assert(
+        dotenv.parse("OK=1\n  invalid    \n")
+            == Error(dotenv.Error(line: 2, reason: MissingEquals)),
+    )
+    assert(
+        dotenv.parse("very bacon = yes indeed") == Error(dotenv.Error(line: 1, reason: InvalidKey)),
+    )
+    assert(dotenv.parse("=value") == Error(dotenv.Error(line: 1, reason: InvalidKey)))
+    assert(dotenv.parse(".KEY=value") == Error(dotenv.Error(line: 1, reason: InvalidKey)))
+    assert(dotenv.parse("<><><>") == Error(dotenv.Error(line: 1, reason: InvalidKey)))
+    assert(
+        dotenv.parse("OK=1\nKEY=\"why\nstill open")
+            == Error(dotenv.Error(line: 2, reason: UnterminatedQuote)),
+    )
+    assert(
+        dotenv.parse("KEY='please stop''") == Error(dotenv.Error(line: 1, reason: TrailingContent)),
+    )
+    assert(
+        dotenv.parse("KEY=\"ok\" extra") == Error(dotenv.Error(line: 1, reason: TrailingContent)),
+    )
+    assert(
+        dotenv.parse("OK=1\nVALUE=\"bad\\fescape\"")
+            == Error(dotenv.Error(line: 2, reason: InvalidEscape)),
+    )
+    assert(
+        dotenv.parse("OK=1\nVALUE=\"bad\\8escape\"")
+            == Error(dotenv.Error(line: 2, reason: InvalidEscape)),
+    )
+    let bad_utf8: Bytes = [b'A', b'=', 0xff]
+    assert(dotenv.parse_bytes(bad_utf8) == Error(dotenv.Error(line: 1, reason: InvalidUtf8)))
+
+    // Resource limits.
+    let tiny = dotenv.Limits(byte_limit: 8, max_entries: 1, max_depth: 2)
+    assert(
+        dotenv.parse_with("LONG_KEY=12345", tiny)
+            == Error(dotenv.Error(line: 1, reason: ByteLimit)),
+    )
+    assert(dotenv.parse_with("A=1\nB=2", tiny) == Error(dotenv.Error(line: 2, reason: EntryLimit)))
+    Ok(())
+}
+
+@test
+fn pure_expansion_and_cycle_detection() -> Result[(), ()] {
+    let source =
+        #|HOST=localhost
+        #|PORT=8080
+        #|URL="http://${HOST}:${PORT}/api"
+        #|DOUBLE=$HOST-$HOST
+        #|FROM_EXT="${EXT_DIR}/bin"
+        #|MISSING=">$UNDEF1<>${UNDEF2}<"
+        #|ESCAPED_DQ=">\$HOST<>\${PORT}<"
+        #|ESCAPED_UQ=>\$HOST<>\${PORT}<
+        #|SINGLE='>${HOST}<>$PORT<'
+        #|BACKTICK=`>${HOST}<>$PORT<`
+        #|DEF_UNSET="${NO_SUCH:-fallback}"
+        #|EMPTY=
+        #|DEF_EMPTY="${EMPTY:-used_when_empty}"
+        #|DEF_EMPTY_KEEP="${EMPTY-kept_empty}"
+        #|FORWARD="${LATER}_first"
+        #|LATER=ok
+        #|
+    let entries = result.unwrap(dotenv.parse(source))
+    let mut lookup: Map[String, String] = map.new()
+    map.insert(mut lookup, "EXT_DIR", "/opt/app")
+    let expanded = result.unwrap(dotenv.expand(entries, lookup))
+    let m = dotenv.to_map(expanded)
+    assert(map.get(m, "URL") == Some("http://localhost:8080/api"))
+    assert(map.get(m, "DOUBLE") == Some("localhost-localhost"))
+    assert(map.get(m, "FROM_EXT") == Some("/opt/app/bin"))
+    assert(map.get(m, "MISSING") == Some("><><"))
+    assert(map.get(m, "ESCAPED_DQ") == Some(">$HOST<>${PORT}<"))
+    assert(map.get(m, "ESCAPED_UQ") == Some(">$HOST<>${PORT}<"))
+    assert(map.get(m, "SINGLE") == Some(">${HOST}<>$PORT<"))
+    assert(map.get(m, "BACKTICK") == Some(">${HOST}<>$PORT<"))
+    assert(map.get(m, "DEF_UNSET") == Some("fallback"))
+    assert(map.get(m, "DEF_EMPTY") == Some("used_when_empty"))
+    assert(map.get(m, "DEF_EMPTY_KEEP") == Some(""))
+    assert(map.get(m, "FORWARD") == Some("ok_first"))
+
+    // Direct and indirect cycle detection.
+    let self_cycle = result.unwrap(dotenv.parse("A=$A\n"))
+    assert(dotenv.expand(self_cycle, map.new()) == Error(dotenv.Error(line: 1, reason: Cycle("A"))))
+    let mutual_cycle = result.unwrap(dotenv.parse("A=${B}\nB=${A}\n"))
+    let Error(err) = dotenv.expand(mutual_cycle, map.new()) else {
+        fail("expected cycle error")
+    }
+    let Cycle(_) = view err.reason else {
+        fail("expected Cycle reason")
+    }
+
+    // Unterminated and invalid expansion syntax.
+    let bad_sub = result.unwrap(dotenv.parse("FOO=bar\nBAR=>${baz{<\n"))
+    assert(
+        dotenv.expand(bad_sub, map.new())
+            == Error(dotenv.Error(line: 2, reason: UnterminatedExpansion)),
+    )
+    let empty_sub = result.unwrap(dotenv.parse("A=${}\n"))
+    assert(
+        dotenv.expand(empty_sub, map.new())
+            == Error(dotenv.Error(line: 1, reason: InvalidExpansion)),
+    )
+    Ok(())
+}
+
+@test
+fn deterministic_formatting_and_roundtrip() -> Result[(), ()] {
+    let mut entries: List[dotenv.Entry] = list.new()
+    list.push(
+        mut entries,
+        dotenv.Entry(key: "PLAIN", value: "simple", quote: Unquoted, exported: false, line: 1),
+    )
+    list.push(
+        mut entries,
+        dotenv.Entry(key: "EMPTY", value: "", quote: Unquoted, exported: false, line: 2),
+    )
+    list.push(
+        mut entries,
+        dotenv.Entry(
+            key: "SPACES",
+            value: "  padded value  ",
+            quote: Double,
+            exported: true,
+            line: 3,
+        ),
+    )
+    list.push(
+        mut entries,
+        dotenv.Entry(
+            key: "SPECIAL",
+            value: "line1\nline2\r\t\"q\"\\#hash$var",
+            quote: Double,
+            exported: false,
+            line: 4,
+        ),
+    )
+    let formatted = result.unwrap(dotenv.format(entries))
+    let expected =
+        "PLAIN=simple\nEMPTY=\nexport SPACES=\"  padded value  \"\nSPECIAL=\"line1\\nline2\\r\\t\\\"q\\\"\\\\#hash$var\"\n"
+    assert(formatted == expected)
+    let reparsed = result.unwrap(dotenv.parse(formatted))
+    assert(list.len(reparsed) == 4)
+    for i in 0u64 .. 4 {
+        assert(reparsed[i].key == entries[i].key)
+        assert(reparsed[i].value == entries[i].value)
+        assert(reparsed[i].exported == entries[i].exported)
+    }
+
+    // format_map sorts keys deterministically.
+    let mut m: Map[String, String] = map.new()
+    map.insert(mut m, "Z_KEY", "last")
+    map.insert(mut m, "A_KEY", "first value")
+    map.insert(mut m, "M_KEY", "mid")
+    assert(result.unwrap(dotenv.format_map(m)) == "A_KEY=\"first value\"\nM_KEY=mid\nZ_KEY=last\n")
+
+    // Invalid key rejected by formatter.
+    let mut bad: List[dotenv.Entry] = list.new()
+    list.push(
+        mut bad,
+        dotenv.Entry(key: "1BAD", value: "x", quote: Unquoted, exported: false, line: 1),
+    )
+    assert(dotenv.format(bad) == Error(dotenv.Error(line: 1, reason: InvalidKey)))
+    Ok(())
+}

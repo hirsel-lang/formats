@@ -1,0 +1,766 @@
+//! Pure zero-authority INI parser, ordered document model, typed accessors, and deterministic formatter.
+
+/// Resource bounds for parsing INI text.
+pub type Limits {
+    byte_limit: u64,
+    max_sections: u64,
+    max_entries: u64,
+}
+
+pub fn defaults() -> Limits noalloc {
+    Limits(byte_limit: 1048576, max_sections: 4096, max_entries: 65536)
+}
+
+/// One key-value pair within a section.
+pub type Entry: key {
+    key: String,
+    value: String,
+}
+
+/// One INI section preserving entry order. The global default section has `name == ""`.
+pub type Section: key {
+    name: String,
+    entries: List[Entry],
+}
+
+/// Ordered INI document preserving section and key order.
+pub type Document: key {
+    sections: List[Section],
+}
+
+/// Structured diagnostic reason for parse or format errors.
+pub type Reason: key =
+    InvalidUtf8
+    | InvalidSection
+    | UnterminatedSection
+    | InvalidKey
+    | MissingDelimiter
+    | UnterminatedQuote
+    | InvalidEscape
+    | TrailingContent
+    | ByteLimit
+    | SectionLimit
+    | EntryLimit
+
+/// Parse or format error with a 1-based physical line number.
+pub type Error: key {
+    line: u64,
+    reason: Reason,
+}
+
+/// Typed accessor conversion error.
+pub type ValueError: key = InvalidBool | InvalidInt
+
+/// An empty INI document.
+pub fn new() -> Document {
+    Document(sections: list.new())
+}
+
+fn is_hspace(b: u8) -> bool noalloc {
+    b == b' ' || b == b'\t'
+}
+
+fn is_eol(b: u8) -> bool noalloc {
+    b == b'\n' || b == b'\r'
+}
+
+fn is_comment(b: u8) -> bool noalloc {
+    b == b'#' || b == b';'
+}
+
+fn is_valid_section_name(name: String) -> bool noalloc {
+    let b = string.as_bytes(name)
+    let n = list.len(b)
+    if n == 0 {
+        return true
+    }
+    if is_hspace(b[0]) || is_hspace(b[n - 1]) {
+        return false
+    }
+    for ch in b {
+        if ch < 0x20 || ch == 0x7f || ch == b'[' || ch == b']' {
+            return false
+        }
+    }
+    true
+}
+
+fn is_valid_key(key: String) -> bool noalloc {
+    let b = string.as_bytes(key)
+    let n = list.len(b)
+    if n == 0 {
+        return false
+    }
+    if is_hspace(b[0]) || is_hspace(b[n - 1]) {
+        return false
+    }
+    for ch in b {
+        if ch < 0x20
+            || ch == 0x7f
+            || ch == b'='
+            || ch == b':'
+            || ch == b'['
+            || ch == b']'
+            || ch == b'#'
+            || ch == b';'
+            || ch == b'"'
+            || ch == b'\'' {
+            return false
+        }
+    }
+    true
+}
+
+fn consume_eol(b: Bytes, at: u64, line: u64) -> (u64, u64) noalloc {
+    let mut pos = at
+    let mut ln = line
+    let n = list.len(b)
+    if pos < n {
+        if b[pos] == b'\r' {
+            pos += 1
+            if pos < n && b[pos] == b'\n' {
+                pos += 1
+            }
+            ln += 1
+        } else if b[pos] == b'\n' {
+            pos += 1
+            ln += 1
+        }
+    }
+    (pos, ln)
+}
+
+fn skip_hspace(b: Bytes, at: u64) -> u64 noalloc {
+    let mut pos = at
+    let n = list.len(b)
+    while pos < n && is_hspace(b[pos]) {
+        pos += 1
+    }
+    pos
+}
+
+fn skip_to_eol(b: Bytes, at: u64) -> u64 noalloc {
+    let mut pos = at
+    let n = list.len(b)
+    while pos < n && !is_eol(b[pos]) {
+        pos += 1
+    }
+    pos
+}
+
+fn bytes_to_string(take raw: Bytes, line: u64) -> Result[String, Error] {
+    match string.from_utf8(take raw) {
+        Ok(text) => Ok(take text),
+        Error(_) => Error(Error(line, reason: InvalidUtf8)),
+    }
+}
+
+fn slice_utf8(b: Bytes, lo: u64, hi: u64, line: u64) -> Result[String, Error] {
+    let mut raw: Bytes = list.with_capacity(hi - lo)
+    list.append(mut raw, list.slice(b, lo, hi))
+    bytes_to_string(take raw, line)
+}
+
+fn find_section_index(doc: Document, name: String) -> Option[u64] noalloc {
+    for i in 0u64 .. list.len(doc.sections) {
+        if doc.sections[i].name == name {
+            return Some(i)
+        }
+    }
+    None
+}
+
+fn ensure_section(
+    mut doc: Document,
+    name: String,
+    max_sections: u64,
+    line: u64,
+) -> Result[u64, Error] {
+    if let Some(idx) = find_section_index(doc, name) {
+        return Ok(idx)
+    }
+    if list.len(doc.sections) >= max_sections {
+        return Error(Error(line, reason: SectionLimit))
+    }
+    let idx = list.len(doc.sections)
+    list.push(mut doc.sections, Section(name: string.from(name), entries: list.new()))
+    Ok(idx)
+}
+
+fn put_entry(mut sec: Section, take key: String, take value: String) -> bool {
+    for i in 0u64 .. list.len(sec.entries) {
+        if sec.entries[i].key == key {
+            sec.entries[i].value = take value
+            return false
+        }
+    }
+    list.push(mut sec.entries, Entry(key: take key, value: take value))
+    true
+}
+
+fn parse_section_header(b: Bytes, start_at: u64, line: u64) -> Result[(String, u64, u64), Error] {
+    let n = list.len(b)
+    let mut at = start_at + 1
+    let start = at
+    let mut close = n
+    while at < n && !is_eol(b[at]) {
+        if b[at] == b'[' {
+            return Error(Error(line, reason: InvalidSection))
+        }
+        if b[at] == b']' {
+            close = at
+            at += 1
+            break
+        }
+        if b[at] < 0x20 || b[at] == 0x7f {
+            return Error(Error(line, reason: InvalidSection))
+        }
+        at += 1
+    }
+    if close == n {
+        return Error(Error(line, reason: UnterminatedSection))
+    }
+    let mut lo = start
+    while lo < close && is_hspace(b[lo]) {
+        lo += 1
+    }
+    let mut hi = close
+    while hi > lo && is_hspace(b[hi - 1]) {
+        hi -= 1
+    }
+    if lo == hi {
+        return Error(Error(line, reason: InvalidSection))
+    }
+    at = skip_hspace(b, at)
+    if at < n && is_comment(b[at]) {
+        at = skip_to_eol(b, at)
+    } else if at < n && !is_eol(b[at]) {
+        return Error(Error(line, reason: TrailingContent))
+    }
+    let (next_at, next_line) = consume_eol(b, at, line)
+    let name = slice_utf8(b, lo, hi, line)?
+    Ok((take name, next_at, next_line))
+}
+
+fn parse_double_quoted(
+    b: Bytes,
+    start_at: u64,
+    start_line: u64,
+) -> Result[(String, u64, u64), Error] {
+    let mut at = start_at + 1
+    let mut line = start_line
+    let n = list.len(b)
+    let mut out: Bytes = list.new()
+    while at < n {
+        let ch = b[at]
+        if ch == b'"' {
+            at += 1
+            at = skip_hspace(b, at)
+            if at < n && is_comment(b[at]) {
+                at = skip_to_eol(b, at)
+            } else if at < n && !is_eol(b[at]) {
+                return Error(Error(line, reason: TrailingContent))
+            }
+            let (next_at, next_line) = consume_eol(b, at, line)
+            let value = bytes_to_string(take out, start_line)?
+            return Ok((take value, next_at, next_line))
+        }
+        if ch == b'\\' {
+            at += 1
+            if at >= n {
+                return Error(Error(line: start_line, reason: UnterminatedQuote))
+            }
+            let esc = b[at]
+            at += 1
+            match esc {
+                b'n' => list.push(mut out, b'\n'),
+                b'r' => list.push(mut out, b'\r'),
+                b't' => list.push(mut out, b'\t'),
+                b'"' => list.push(mut out, b'"'),
+                b'\'' => list.push(mut out, b'\''),
+                b'\\' => list.push(mut out, b'\\'),
+                b'#' => list.push(mut out, b'#'),
+                b';' => list.push(mut out, b';'),
+                b'0' => list.push(mut out, 0),
+                _ => return Error(Error(line, reason: InvalidEscape)),
+            }
+        } else if ch == b'\r' {
+            list.push(mut out, b'\n')
+            at += 1
+            if at < n && b[at] == b'\n' {
+                at += 1
+            }
+            line += 1
+        } else if ch == b'\n' {
+            list.push(mut out, b'\n')
+            at += 1
+            line += 1
+        } else {
+            list.push(mut out, ch)
+            at += 1
+        }
+    }
+    Error(Error(line: start_line, reason: UnterminatedQuote))
+}
+
+fn parse_single_quoted(
+    b: Bytes,
+    start_at: u64,
+    start_line: u64,
+) -> Result[(String, u64, u64), Error] {
+    let mut at = start_at + 1
+    let mut line = start_line
+    let n = list.len(b)
+    let mut out: Bytes = list.new()
+    while at < n {
+        let ch = b[at]
+        if ch == b'\'' {
+            at += 1
+            at = skip_hspace(b, at)
+            if at < n && is_comment(b[at]) {
+                at = skip_to_eol(b, at)
+            } else if at < n && !is_eol(b[at]) {
+                return Error(Error(line, reason: TrailingContent))
+            }
+            let (next_at, next_line) = consume_eol(b, at, line)
+            let value = bytes_to_string(take out, start_line)?
+            return Ok((take value, next_at, next_line))
+        }
+        if ch == b'\r' {
+            list.push(mut out, b'\n')
+            at += 1
+            if at < n && b[at] == b'\n' {
+                at += 1
+            }
+            line += 1
+        } else if ch == b'\n' {
+            list.push(mut out, b'\n')
+            at += 1
+            line += 1
+        } else {
+            list.push(mut out, ch)
+            at += 1
+        }
+    }
+    Error(Error(line: start_line, reason: UnterminatedQuote))
+}
+
+fn parse_unquoted_value(b: Bytes, start_at: u64, line: u64) -> Result[(String, u64, u64), Error] {
+    let mut at = start_at
+    let n = list.len(b)
+    let start = start_at
+    while at < n && !is_eol(b[at]) && !is_comment(b[at]) {
+        at += 1
+    }
+    let mut end = at
+    while end > start && is_hspace(b[end - 1]) {
+        end -= 1
+    }
+    if at < n && is_comment(b[at]) {
+        at = skip_to_eol(b, at)
+    }
+    let (next_at, next_line) = consume_eol(b, at, line)
+    let value = slice_utf8(b, start, end, line)?
+    Ok((take value, next_at, next_line))
+}
+
+/// Parses INI text with default limits.
+pub fn parse(input: String) -> Result[Document, Error] {
+    parse_with(input, defaults())
+}
+
+/// Parses INI text under explicit resource limits.
+pub fn parse_with(input: String, limits: Limits) -> Result[Document, Error] {
+    parse_bytes_with(string.as_bytes(input), limits)
+}
+
+/// Parses UTF-8 INI bytes with default limits.
+pub fn parse_bytes(input: Bytes) -> Result[Document, Error] {
+    parse_bytes_with(input, defaults())
+}
+
+/// Parses UTF-8 INI bytes under explicit resource limits.
+pub fn parse_bytes_with(input: Bytes, limits: Limits) -> Result[Document, Error] {
+    let n = list.len(input)
+    if n > limits.byte_limit {
+        return Error(Error(line: 1, reason: ByteLimit))
+    }
+    let Some(_) = string.view_utf8(input) else {
+        return Error(Error(line: 1, reason: InvalidUtf8))
+    }
+    let mut doc = new()
+    let mut current_section: Option[u64] = None
+    let mut total_entries = 0u64
+    let mut at = 0u64
+    let mut line = 1u64
+    if n >= 3 && input[0] == 0xef && input[1] == 0xbb && input[2] == 0xbf {
+        at = 3
+    }
+    while at < n {
+        at = skip_hspace(input, at)
+        if at >= n {
+            break
+        }
+        if is_eol(input[at]) {
+            let (next_at, next_line) = consume_eol(input, at, line)
+            at = next_at
+            line = next_line
+            continue
+        }
+        if is_comment(input[at]) {
+            at = skip_to_eol(input, at)
+            let (next_at, next_line) = consume_eol(input, at, line)
+            at = next_at
+            line = next_line
+            continue
+        }
+        if input[at] == b'[' {
+            let (name, next_at, next_line) = parse_section_header(input, at, line)?
+            let idx = ensure_section(mut doc, name, limits.max_sections, line)?
+            current_section = Some(idx)
+            at = next_at
+            line = next_line
+            continue
+        }
+        let start_line = line
+        let key_start = at
+        let mut delim_at = n
+        while at < n && !is_eol(input[at]) {
+            let ch = input[at]
+            if ch == b'=' || ch == b':' {
+                delim_at = at
+                break
+            }
+            if is_comment(ch) || ch == b'[' || ch == b']' || ch == b'"' || ch == b'\'' {
+                return Error(Error(line: start_line, reason: InvalidKey))
+            }
+            at += 1
+        }
+        if delim_at == n {
+            return Error(Error(line: start_line, reason: MissingDelimiter))
+        }
+        let mut key_end = delim_at
+        while key_end > key_start && is_hspace(input[key_end - 1]) {
+            key_end -= 1
+        }
+        if key_end == key_start {
+            return Error(Error(line: start_line, reason: InvalidKey))
+        }
+        let key = slice_utf8(input, key_start, key_end, start_line)?
+        if !is_valid_key(key) {
+            return Error(Error(line: start_line, reason: InvalidKey))
+        }
+        let mut val_at = skip_hspace(input, delim_at + 1)
+        let (value, next_at, next_line) = if val_at >= n || is_eol(input[val_at]) {
+            let (na, nl) = consume_eol(input, val_at, line)
+            (string.new(), na, nl)
+        } else if is_comment(input[val_at]) {
+            val_at = skip_to_eol(input, val_at)
+            let (na, nl) = consume_eol(input, val_at, line)
+            (string.new(), na, nl)
+        } else if input[val_at] == b'"' {
+            parse_double_quoted(input, val_at, line)?
+        } else if input[val_at] == b'\'' {
+            parse_single_quoted(input, val_at, line)?
+        } else {
+            parse_unquoted_value(input, val_at, line)?
+        }
+        let sec_idx = match current_section {
+            Some(idx) => idx,
+            None => {
+                let idx = ensure_section(mut doc, "", limits.max_sections, start_line)?
+                current_section = Some(idx)
+                idx
+            },
+        }
+        if total_entries >= limits.max_entries {
+            return Error(Error(line: start_line, reason: EntryLimit))
+        }
+        let added = put_entry(mut doc.sections[sec_idx], take key, take value)
+        if added {
+            total_entries += 1
+        }
+        at = next_at
+        line = next_line
+    }
+    Ok(take doc)
+}
+
+/// Lists section names in document order (the global default section is `""`).
+pub fn sections(doc: Document) -> List[String] {
+    let mut out: List[String] = list.with_capacity(list.len(doc.sections))
+    for s in doc.sections {
+        list.push(mut out, string.from(s.name))
+    }
+    take out
+}
+
+/// Returns a view of the named section, or `None` if absent.
+pub fn section(doc: Document, name: String) -> Option[View[Section]] in doc {
+    let idx = find_section_index(doc, name)?
+    Some(doc.sections[idx])
+}
+
+/// Whether the document contains the named section.
+pub fn has_section(doc: Document, name: String) -> bool noalloc {
+    match find_section_index(doc, name) {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+/// Returns the raw string value for `(section, key)`, or `None` if absent.
+/// Pass `""` as `section` to query the global default section.
+pub fn get(
+    doc: Document,
+    section_name: String,
+    key: String,
+) -> Option[View[String]] in doc noalloc {
+    let idx = find_section_index(doc, section_name)?
+    let entries = doc.sections[idx].entries
+    for i in 0u64 .. list.len(entries) {
+        if entries[i].key == key {
+            return Some(entries[i].value)
+        }
+    }
+    None
+}
+
+/// Whether `(section, key)` exists in the document.
+pub fn has_key(doc: Document, section_name: String, key: String) -> bool noalloc {
+    match get(doc, section_name, key) {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+fn eq_ascii_lower(raw: String, target: String) -> bool noalloc {
+    let a = string.as_bytes(raw)
+    let b = string.as_bytes(target)
+    let n = list.len(a)
+    if n != list.len(b) {
+        return false
+    }
+    for i in 0u64 .. n {
+        if std.int.to_ascii_lower(a[i]) != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+/// Parses a boolean value (`true`/`false`, `yes`/`no`, `on`/`off`, `1`/`0`,
+/// ASCII case-insensitive). Returns `Ok(None)` if the key is absent.
+pub fn get_bool(
+    doc: Document,
+    section_name: String,
+    key: String,
+) -> Result[Option[bool], ValueError] noalloc {
+    let Some(raw) = get(doc, section_name, key) else {
+        return Ok(None)
+    }
+    if eq_ascii_lower(raw, "true")
+        || eq_ascii_lower(raw, "yes")
+        || eq_ascii_lower(raw, "on")
+        || raw == "1" {
+        return Ok(Some(true))
+    }
+    if eq_ascii_lower(raw, "false")
+        || eq_ascii_lower(raw, "no")
+        || eq_ascii_lower(raw, "off")
+        || raw == "0" {
+        return Ok(Some(false))
+    }
+    Error(InvalidBool)
+}
+
+/// Parses a signed base-10 64-bit integer (optional leading `+` or `-`).
+/// Returns `Ok(None)` if the key is absent.
+pub fn get_int(
+    doc: Document,
+    section_name: String,
+    key: String,
+) -> Result[Option[i64], ValueError] noalloc {
+    let Some(raw) = get(doc, section_name, key) else {
+        return Ok(None)
+    }
+    let b = string.as_bytes(raw)
+    let n = list.len(b)
+    if n == 0 {
+        return Error(InvalidInt)
+    }
+    let slice = if b[0] == b'+' {
+        if n == 1 || b[1] == b'-' || b[1] == b'+' {
+            return Error(InvalidInt)
+        }
+        string.slice(raw, 1, n)
+    } else {
+        raw
+    }
+    match std.int.parse_int(slice, 10) {
+        Ok(v) => Ok(Some(v)),
+        Error(_) => Error(InvalidInt),
+    }
+}
+
+/// Sets `(section, key)` to `value`, updating in place or appending in order.
+pub fn set(mut doc: Document, section_name: String, key: String, value: String) {
+    let idx = match find_section_index(doc, section_name) {
+        Some(i) => i,
+        None => {
+            let i = list.len(doc.sections)
+            list.push(
+                mut doc.sections,
+                Section(name: string.from(section_name), entries: list.new()),
+            )
+            i
+        },
+    }
+    let _ = put_entry(mut doc.sections[idx], string.from(key), string.from(value))
+}
+
+/// Removes `(section, key)` if present and returns whether a key was removed.
+pub fn remove(mut doc: Document, section_name: String, key: String) -> bool {
+    let Some(sec_idx) = find_section_index(doc, section_name) else {
+        return false
+    }
+    let count = list.len(doc.sections[sec_idx].entries)
+    let mut found = count
+    for i in 0u64 .. count {
+        if doc.sections[sec_idx].entries[i].key == key {
+            found = i
+            break
+        }
+    }
+    if found == count {
+        return false
+    }
+    let _ = list.remove(mut doc.sections[sec_idx].entries, found)
+    true
+}
+
+fn needs_quoting(value: String) -> bool noalloc {
+    let b = string.as_bytes(value)
+    let n = list.len(b)
+    if n == 0 {
+        return false
+    }
+    if is_hspace(b[0]) || is_hspace(b[n - 1]) {
+        return true
+    }
+    for ch in b {
+        if ch < 0x20
+            || ch == 0x7f
+            || ch == b'#'
+            || ch == b';'
+            || ch == b'"'
+            || ch == b'\''
+            || ch == b'\\' {
+            return true
+        }
+    }
+    false
+}
+
+/// Deterministically formats one INI value, quoting and escaping when needed.
+pub fn quote_value(value: String) -> String {
+    if !needs_quoting(value) {
+        return string.from(value)
+    }
+    let b = string.as_bytes(value)
+    let mut out: Bytes = list.with_capacity(list.len(b) + 2)
+    list.push(mut out, b'"')
+    for ch in b {
+        match ch {
+            b'\\' => {
+                list.push(mut out, b'\\')
+                list.push(mut out, b'\\')
+            },
+            b'"' => {
+                list.push(mut out, b'\\')
+                list.push(mut out, b'"')
+            },
+            b'\n' => {
+                list.push(mut out, b'\\')
+                list.push(mut out, b'n')
+            },
+            b'\r' => {
+                list.push(mut out, b'\\')
+                list.push(mut out, b'r')
+            },
+            b'\t' => {
+                list.push(mut out, b'\\')
+                list.push(mut out, b't')
+            },
+            0 => {
+                list.push(mut out, b'\\')
+                list.push(mut out, b'0')
+            },
+            _ => list.push(mut out, ch),
+        }
+    }
+    list.push(mut out, b'"')
+    match string.from_utf8(take out) {
+        Ok(text) => take text,
+        Error(_) => fail("escaped UTF-8 value stays UTF-8"),
+    }
+}
+
+fn write_entries(mut out: String, entries: List[Entry], start_line: u64) -> Result[u64, Error] {
+    let mut line = start_line
+    for e in entries {
+        if !is_valid_key(e.key) {
+            return Error(Error(line, reason: InvalidKey))
+        }
+        string.push(mut out, e.key)
+        if string.byte_len(e.value) == 0 {
+            string.push(mut out, " =\n")
+        } else {
+            string.push(mut out, " = ")
+            string.push(mut out, quote_value(e.value))
+            string.push_char(mut out, '\n')
+        }
+        line += 1
+    }
+    Ok(line)
+}
+
+/// Deterministically formats a document into INI text preserving section and key order.
+/// Global (`""`) entries are emitted first without a header.
+pub fn format(doc: Document) -> Result[String, Error] {
+    let mut out = string.new()
+    let mut line = 1u64
+    let mut wrote_any = false
+    if let Some(global_idx) = find_section_index(doc, "") {
+        let global = doc.sections[global_idx]
+        if list.len(global.entries) > 0 {
+            line = write_entries(mut out, global.entries, line)?
+            wrote_any = true
+        }
+    }
+    for s in doc.sections {
+        if s.name == "" {
+            continue
+        }
+        if !is_valid_section_name(s.name) {
+            return Error(Error(line, reason: InvalidSection))
+        }
+        if wrote_any {
+            string.push_char(mut out, '\n')
+            line += 1
+        }
+        string.push_char(mut out, '[')
+        string.push(mut out, s.name)
+        string.push(mut out, "]\n")
+        line += 1
+        line = write_entries(mut out, s.entries, line)?
+        wrote_any = true
+    }
+    Ok(take out)
+}
+
+/// Deterministically formats a document into UTF-8 INI bytes.
+pub fn format_bytes(doc: Document) -> Result[Bytes, Error] {
+    let text = format(doc)?
+    Ok(string.into_bytes(take text))
+}

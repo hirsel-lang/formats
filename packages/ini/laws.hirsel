@@ -1,0 +1,172 @@
+@test
+fn parse_sections_delimiters_comments_and_order() -> Result[(), ()] {
+    let source =
+        #|# Global defaults
+        #|app_name = hirsel-demo ; inline semicolon comment
+        #|mode: production # inline hash comment
+        #|
+        #|[server] ; server config
+        #|host = 127.0.0.1
+        #|port : 8080
+        #|tls = true
+        #|empty_val =
+        #|empty_comment = # nothing here
+        #|
+        #|[database.primary]
+        #|url = "postgres://user:pass@localhost:5432/db?sslmode=require#frag" ; quoted keeps # and :
+        #|literal = 'keep \n # ; "quotes" verbatim'
+        #|escapes = "line1\nline2\t\"q\"\\\#\;end"
+        #|
+        #|; Re-open [server] later: merges into original position
+        #|[server]
+        #|workers = 4
+        #|port = 9090
+        #|
+        #|[empty_section]
+        #|
+    let doc = result.unwrap(ini.parse(source))
+    assert(ini.sections(doc) == ["", "server", "database.primary", "empty_section"])
+    assert(ini.get(doc, "", "app_name") == Some("hirsel-demo"))
+    assert(ini.get(doc, "", "mode") == Some("production"))
+    assert(ini.get(doc, "server", "host") == Some("127.0.0.1"))
+    assert(ini.get(doc, "server", "port") == Some("9090"))
+    assert(ini.get(doc, "server", "workers") == Some("4"))
+    assert(ini.get(doc, "server", "empty_val") == Some(""))
+    assert(ini.get(doc, "server", "empty_comment") == Some(""))
+    assert(
+        ini.get(doc, "database.primary", "url")
+            == Some("postgres://user:pass@localhost:5432/db?sslmode=require#frag"),
+    )
+    assert(ini.get(doc, "database.primary", "literal") == Some("keep \\n # ; \"quotes\" verbatim"))
+    assert(ini.get(doc, "database.primary", "escapes") == Some("line1\nline2\t\"q\"\\#;end"))
+    assert(ini.has_section(doc, "empty_section"))
+    assert(!ini.has_section(doc, "missing"))
+    assert(ini.has_key(doc, "server", "host"))
+    assert(!ini.has_key(doc, "server", "nope"))
+    let server = option.unwrap(ini.section(doc, "server"))
+    assert(list.len(server.entries) == 6)
+    assert(server.entries[0].key == "host")
+    assert(server.entries[1].key == "port")
+    assert(server.entries[5].key == "workers")
+    Ok(())
+}
+
+@test
+fn typed_accessors_bool_and_int() -> Result[(), ()] {
+    let source =
+        #|[flags]
+        #|t1 = true
+        #|t2 = TRUE
+        #|t3 = Yes
+        #|t4 = on
+        #|t5 = 1
+        #|f1 = false
+        #|f2 = NO
+        #|f3 = Off
+        #|f4 = 0
+        #|bad_bool = maybe
+        #|
+        #|[nums]
+        #|zero = 0
+        #|pos = +42
+        #|neg = -17
+        #|max = 9223372036854775807
+        #|min = -9223372036854775808
+        #|overflow = 9223372036854775808
+        #|bad_int = 12abc
+        #|plus_only = +
+        #|plus_minus = +-5
+        #|empty =
+        #|
+    let doc = result.unwrap(ini.parse(source))
+    assert(ini.get_bool(doc, "flags", "t1") == Ok(Some(true)))
+    assert(ini.get_bool(doc, "flags", "t2") == Ok(Some(true)))
+    assert(ini.get_bool(doc, "flags", "t3") == Ok(Some(true)))
+    assert(ini.get_bool(doc, "flags", "t4") == Ok(Some(true)))
+    assert(ini.get_bool(doc, "flags", "t5") == Ok(Some(true)))
+    assert(ini.get_bool(doc, "flags", "f1") == Ok(Some(false)))
+    assert(ini.get_bool(doc, "flags", "f2") == Ok(Some(false)))
+    assert(ini.get_bool(doc, "flags", "f3") == Ok(Some(false)))
+    assert(ini.get_bool(doc, "flags", "f4") == Ok(Some(false)))
+    assert(ini.get_bool(doc, "flags", "missing") == Ok(None))
+    assert(ini.get_bool(doc, "flags", "bad_bool") == Error(InvalidBool))
+
+    assert(ini.get_int(doc, "nums", "zero") == Ok(Some(0)))
+    assert(ini.get_int(doc, "nums", "pos") == Ok(Some(42)))
+    assert(ini.get_int(doc, "nums", "neg") == Ok(Some(-17)))
+    assert(ini.get_int(doc, "nums", "max") == Ok(Some(9223372036854775807)))
+    assert(ini.get_int(doc, "nums", "min") == Ok(Some(-9223372036854775808)))
+    assert(ini.get_int(doc, "nums", "missing") == Ok(None))
+    assert(ini.get_int(doc, "nums", "overflow") == Error(InvalidInt))
+    assert(ini.get_int(doc, "nums", "bad_int") == Error(InvalidInt))
+    assert(ini.get_int(doc, "nums", "plus_only") == Error(InvalidInt))
+    assert(ini.get_int(doc, "nums", "plus_minus") == Error(InvalidInt))
+    assert(ini.get_int(doc, "nums", "empty") == Error(InvalidInt))
+    Ok(())
+}
+
+@test
+fn bom_line_endings_and_strict_errors() -> Result[(), ()] {
+    let mut bom: Bytes = [0xef, 0xbb, 0xbf]
+    list.append(mut bom, string.as_bytes("[a]\r\nk = 1\r[b]\nk2 : 2\n"))
+    let doc = result.unwrap(ini.parse_bytes(bom))
+    assert(ini.get_int(doc, "a", "k") == Ok(Some(1)))
+    assert(ini.get_int(doc, "b", "k2") == Ok(Some(2)))
+
+    assert(ini.parse("[]\n") == Error(ini.Error(line: 1, reason: InvalidSection)))
+    assert(ini.parse("[   ]\n") == Error(ini.Error(line: 1, reason: InvalidSection)))
+    assert(ini.parse("[a[b]]\n") == Error(ini.Error(line: 1, reason: InvalidSection)))
+    assert(ini.parse("[unclosed\n") == Error(ini.Error(line: 1, reason: UnterminatedSection)))
+    assert(ini.parse("[sec] trailing\n") == Error(ini.Error(line: 1, reason: TrailingContent)))
+    assert(ini.parse("[sec]\n= val\n") == Error(ini.Error(line: 2, reason: InvalidKey)))
+    assert(ini.parse("[sec]\nno_delim\n") == Error(ini.Error(line: 2, reason: MissingDelimiter)))
+    assert(
+        ini.parse("a = \"unterminated\n") == Error(ini.Error(line: 1, reason: UnterminatedQuote)),
+    )
+    assert(ini.parse("a = 'unterminated\n") == Error(ini.Error(line: 1, reason: UnterminatedQuote)))
+    assert(ini.parse("a = \"bad\\q\"\n") == Error(ini.Error(line: 1, reason: InvalidEscape)))
+    assert(ini.parse("a = \"ok\" junk\n") == Error(ini.Error(line: 1, reason: TrailingContent)))
+    let bad_utf8: Bytes = [b'a', b'=', 0xff]
+    assert(ini.parse_bytes(bad_utf8) == Error(ini.Error(line: 1, reason: InvalidUtf8)))
+
+    let tight = ini.Limits(byte_limit: 16, max_sections: 1, max_entries: 1)
+    assert(
+        ini.parse_with("012345678901234567", tight) == Error(ini.Error(line: 1, reason: ByteLimit)),
+    )
+    assert(ini.parse_with("[a]\n[b]\n", tight) == Error(ini.Error(line: 2, reason: SectionLimit)))
+    assert(
+        ini.parse_with("[a]\nx=1\ny=2\n", tight) == Error(ini.Error(line: 3, reason: EntryLimit)),
+    )
+    Ok(())
+}
+
+@test
+fn mutation_deterministic_formatting_and_roundtrip() -> Result[(), ()] {
+    let mut doc = ini.new()
+    ini.set(mut doc, "", "global_key", "hello world")
+    ini.set(mut doc, "server", "host", "localhost")
+    ini.set(mut doc, "server", "note", "  spaced; #hash \"quote\" \\slash\nline2  ")
+    ini.set(mut doc, "server", "empty", "")
+    ini.set(mut doc, "server", "temp", "remove_me")
+    assert(ini.remove(mut doc, "server", "temp"))
+    assert(!ini.remove(mut doc, "server", "temp"))
+    ini.set(mut doc, "server", "host", "0.0.0.0")
+    ini.set(mut doc, "tls", "enabled", "true")
+
+    let formatted = result.unwrap(ini.format(doc))
+    let expected =
+        "global_key = hello world\n\n[server]\nhost = 0.0.0.0\nnote = \"  spaced; #hash \\\"quote\\\" \\\\slash\\nline2  \"\nempty =\n\n[tls]\nenabled = true\n"
+    assert(formatted == expected)
+    let reparsed = result.unwrap(ini.parse(formatted))
+    assert(reparsed == doc)
+    assert(result.unwrap(ini.format_bytes(doc)) == string.as_bytes(formatted))
+
+    // Formatting rejects invalid section names or keys.
+    let mut bad_sec = ini.new()
+    ini.set(mut bad_sec, "bad[name]", "k", "v")
+    assert(ini.format(bad_sec) == Error(ini.Error(line: 1, reason: InvalidSection)))
+    let mut bad_key = ini.new()
+    ini.set(mut bad_key, "ok", "bad=key", "v")
+    assert(ini.format(bad_key) == Error(ini.Error(line: 2, reason: InvalidKey)))
+    Ok(())
+}

@@ -31,3 +31,10 @@ The plist laws adapt binary, XML, keyed archive, circular array and invalid
 offset fixtures from [rust-plist](https://github.com/ebarnard/rust-plist)
 at `41e494e7a2e7a24eb42cc655e94eba034e1cc863`. Copyright (c) 2015 Edward
 Barnard. See the [MIT license](packages/plist/LICENSE-vectors).
+
+The dotenv laws adapt parsing and expansion test vectors from
+[motdotla/dotenv](https://github.com/motdotla/dotenv) at
+`4c5450405612e4368e0d46d44da01942cf22a707` (BSD-2-Clause, Copyright (c) 2015
+Scott Motte) and [allan2/dotenvy](https://github.com/allan2/dotenvy) at
+`cf125ddeb263c234ad83a46e5d4115b53888f24f` (MIT, Copyright (c) 2014 Santiago
+Lapresta and contributors). See [packages/dotenv/LICENSE-vectors](packages/dotenv/LICENSE-vectors).

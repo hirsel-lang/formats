@@ -6,7 +6,7 @@ on:
         description: Member to publish (each member releases on its own version)
         required: true
         type: choice
-        options: [cbor, csv, ids, json_value, jsonl, plist, toml, tz, xml, yaml]
+        options: [cbor, csv, dotenv, ids, ini, json_value, jsonl, plist, schema_codegen, toml, tz, xml, yaml]
 
 permissions:
   id-token: write

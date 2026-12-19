@@ -23,10 +23,24 @@ pkg_v1.Lock(
             ),
             edges: ["std@1"],
         )),
+        ("hirsel.ai/dotenv@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "packages/dotenv",
+            ),
+            edges: ["std@1"],
+        )),
         ("hirsel.ai/ids@1", LockRow(
             kind: Member(
                 version: "1.0.0",
                 dir: "packages/ids",
+            ),
+            edges: ["std@1"],
+        )),
+        ("hirsel.ai/ini@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "packages/ini",
             ),
             edges: ["std@1"],
         )),
@@ -50,6 +64,13 @@ pkg_v1.Lock(
                 dir: "packages/plist",
             ),
             edges: ["hirsel.ai/xml@1", "std@1"],
+        )),
+        ("hirsel.ai/schema_codegen@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "packages/schema_codegen",
+            ),
+            edges: ["std@1"],
         )),
         ("hirsel.ai/toml@1", LockRow(
             kind: Member(

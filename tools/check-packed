@@ -5,7 +5,7 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
 substitutions=()
-for package in cbor ids jsonl plist; do
+for package in cbor dotenv ids ini jsonl plist schema_codegen; do
     packed=$(hirsel pack "$root/packages/$package" --output "$scratch/$package.hpkg")
     read -r identity _ digest <<< "$packed"
     if [[ $identity != "hirsel.ai/$package@1" || ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then

@@ -5,7 +5,7 @@ with open(sys.argv[1], encoding="utf-8") as source:
     card = json.load(source)["result"]
 
 packages = {package["id"]: package for package in card["packages"]}
-members = ("bitpack", "cbor", "ids", "json_value", "jsonl", "plist", "xml")
+members = ("bitpack", "cbor", "dotenv", "ids", "ini", "json_value", "jsonl", "plist", "schema_codegen", "xml")
 if packages.keys() != {f"hirsel.ai/{name}@1" for name in members}:
     raise SystemExit(f"unexpected audited packages: {sorted(packages)}")
 for package_id, entry in packages.items():

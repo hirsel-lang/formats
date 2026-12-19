@@ -24,10 +24,13 @@ jobs:
       add-paths: |-
         packages/cbor
         packages/csv
+        packages/dotenv
         packages/ids
+        packages/ini
         packages/json_value
         packages/jsonl
         packages/plist
+        packages/schema_codegen
         packages/toml
         packages/tz
         packages/xml
@@ -35,10 +38,13 @@ jobs:
       paths: |-
         packages/cbor
         packages/csv
+        packages/dotenv
         packages/ids
+        packages/ini
         packages/json_value
         packages/jsonl
         packages/plist
+        packages/schema_codegen
         packages/toml
         packages/tz
         packages/xml
@@ -47,10 +53,13 @@ jobs:
       tests: |-
         packages/cbor
         packages/csv
+        packages/dotenv
         packages/ids
+        packages/ini
         packages/json_value
         packages/jsonl
         packages/plist
+        packages/schema_codegen
         packages/toml
         packages/tz
         packages/xml
