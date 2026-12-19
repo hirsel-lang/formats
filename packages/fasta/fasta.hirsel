@@ -1,0 +1,186 @@
+//! Streaming FASTA over byte chunks, with no alphabet or text encoding assumptions.
+
+pub type Error: key = MissingHeader | BareCr | RecordLimit | Closed | InvalidWidth | InvalidData
+
+pub type Event: key = Header | Sequence(u64, u64) | NeedInput
+
+pub opaque type Reader {
+    limit: u64,
+    used: u64,
+    at: u64,
+    start: bool,
+    active: bool,
+    in_header: bool,
+    cr: bool,
+    closed: bool,
+    name: Bytes,
+}
+
+/// Bound each record's combined header and sequence payload, excluding the
+/// leading marker and line endings. Only the header is buffered.
+pub fn reader(max_record_bytes: u64) -> Reader {
+    Reader(
+        limit: max_record_bytes,
+        used: 0,
+        at: 0,
+        start: true,
+        active: false,
+        in_header: false,
+        cr: false,
+        closed: false,
+        name: list.new(),
+    )
+}
+
+/// Complete header after Header or a true finish_read result.
+pub fn header(r: Reader) -> View[Bytes] in r noalloc {
+    list.slice(r.name, 0, list.len(r.name))
+}
+
+fn read_event(mut r: Reader, chunk: Bytes) -> Result[Event, Error] {
+    let n = list.len(chunk)
+    while r.at < n {
+        let b = chunk[r.at]
+        if b == b'\n' {
+            r.at += 1
+            r.cr = false
+            r.start = true
+            if r.in_header {
+                r.in_header = false
+                return Ok(Header)
+            }
+        } else if r.cr {
+            return Error(BareCr)
+        } else if b == b'\r' {
+            r.cr = true
+            r.at += 1
+        } else if r.start && b == b'>' {
+            r.at += 1
+            r.start = false
+            r.active = true
+            r.in_header = true
+            r.used = 0
+            list.clear(mut r.name)
+        } else {
+            if !r.active {
+                return Error(MissingHeader)
+            }
+            r.start = false
+            let lo = r.at
+            while r.at < n && chunk[r.at] != b'\n' && chunk[r.at] != b'\r' {
+                if r.used == r.limit {
+                    return Error(RecordLimit)
+                }
+                r.used += 1
+                r.at += 1
+            }
+            if !r.in_header {
+                return Ok(Sequence(lo, r.at))
+            }
+            list.append(mut r.name, list.slice(chunk, lo, r.at))
+        }
+    }
+    r.at = 0
+    Ok(NeedInput)
+}
+
+/// Repeat with the same chunk until NeedInput. Sequence gives a half-open
+/// range in that chunk. Any error closes the reader.
+pub fn next(mut r: Reader, chunk: Bytes) -> Result[Event, Error] {
+    if r.closed {
+        return Error(Closed)
+    }
+    r.closed = true
+    let event = read_event(mut r, chunk)?
+    r.closed = false
+    Ok(event)
+}
+
+/// Call after the last NeedInput. True announces an unterminated final header.
+pub fn finish_read(mut r: Reader) -> Result[bool, Error] {
+    if r.closed {
+        return Error(Closed)
+    }
+    r.closed = true
+    if r.cr {
+        return Error(BareCr)
+    }
+    Ok(r.in_header)
+}
+
+pub opaque type Writer {
+    width: u64,
+    column: u64,
+    active: bool,
+}
+
+pub fn writer() -> Writer {
+    Writer(width: 60, column: 0, active: false)
+}
+
+pub fn with_width(width: u64) -> Result[Writer, Error] {
+    if width == 0 {
+        return Error(InvalidWidth)
+    }
+    Ok(Writer(width, column: 0, active: false))
+}
+
+/// Terminate a partial line exactly once.
+pub fn finish(mut w: Writer, mut dst: Bytes) {
+    if w.column > 0 {
+        list.push(mut dst, b'\n')
+        w.column = 0
+    }
+    w.active = false
+}
+
+/// Finish any previous record and start a new one.
+pub fn begin(mut w: Writer, mut dst: Bytes, name: Bytes) -> Result[(), Error] {
+    for b in name {
+        if b == b'\r' || b == b'\n' {
+            return Error(InvalidData)
+        }
+    }
+    finish(mut w, mut dst)
+    list.push(mut dst, b'>')
+    list.append(mut dst, name)
+    list.push(mut dst, b'\n')
+    w.active = true
+    Ok(())
+}
+
+/// Append raw sequence bytes. Refuse embedded line breaks and any marker
+/// that would become a header after wrapping, before changing the output.
+pub fn write(mut w: Writer, mut dst: Bytes, data: Bytes) -> Result[(), Error] {
+    if !w.active {
+        return Error(MissingHeader)
+    }
+    let mut column = w.column
+    for b in data {
+        if b == b'\r' || b == b'\n' || (b == b'>' && column == 0) {
+            return Error(InvalidData)
+        }
+        column += 1
+        if column == w.width {
+            column = 0
+        }
+    }
+    let mut at = 0u64
+    while at < list.len(data) {
+        let room = w.width - w.column
+        let left = list.len(data) - at
+        let count = if left < room {
+            left
+        } else {
+            room
+        }
+        list.append(mut dst, list.slice(data, at, at + count))
+        at += count
+        w.column += count
+        if w.column == w.width {
+            list.push(mut dst, b'\n')
+            w.column = 0
+        }
+    }
+    Ok(())
+}

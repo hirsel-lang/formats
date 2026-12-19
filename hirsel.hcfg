@@ -3,6 +3,7 @@ pkg_v1.Workspace(
         "packages/cbor",
         "packages/csv",
         "packages/dotenv",
+        "packages/fasta",
         "packages/ids",
         "packages/ini",
         "packages/json_value",

@@ -10,6 +10,8 @@ pkg_v1.Package(
             root: "@CBOR_ROOT@", locator: Archive("cbor.hpkg"), authority: [])),
         ("dotenv", Published(package: "hirsel.ai/dotenv", major: 1,
             root: "@DOTENV_ROOT@", locator: Archive("dotenv.hpkg"), authority: [])),
+        ("fasta", Published(package: "hirsel.ai/fasta", major: 1,
+            root: "@FASTA_ROOT@", locator: Archive("fasta.hpkg"), authority: [])),
         ("ids", Published(package: "hirsel.ai/ids", major: 1,
             root: "@IDS_ROOT@", locator: Archive("ids.hpkg"), authority: [])),
         ("ini", Published(package: "hirsel.ai/ini", major: 1,

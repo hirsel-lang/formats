@@ -1,0 +1,132 @@
+fn drain(mut r: fasta.Reader, chunk: Bytes, mut dst: Bytes) {
+    loop {
+        match result.unwrap(fasta.next(mut r, chunk)) {
+            Header => {
+                list.push(mut dst, b'|')
+                list.append(mut dst, fasta.header(r))
+                list.push(mut dst, b':')
+            },
+            Sequence(lo, hi) => {
+                assert(lo < hi && hi <= list.len(chunk))
+                list.append(mut dst, list.slice(chunk, lo, hi))
+            },
+            NeedInput => break,
+        }
+    }
+}
+
+@test
+fn every_split_and_single_bytes() -> Result[(), ()] {
+    let source = b"\n\r\n>first desc\r\nAC\r\nG>T\n\n>\n>last\nxy"
+    let expected = b"|first desc:ACG>T|:|last:xy"
+    for split in 0u64 .. list.len(source) + 1 {
+        let mut r = fasta.reader(15)
+        let mut dst: Bytes = list.new()
+        drain(mut r, list.slice(source, 0, split), mut dst)
+        drain(mut r, b"", mut dst)
+        drain(mut r, list.slice(source, split, list.len(source)), mut dst)
+        assert(!result.unwrap(fasta.finish_read(mut r)) && dst == expected)
+    }
+    let mut r = fasta.reader(15)
+    let mut dst: Bytes = list.new()
+    for b in source {
+        drain(mut r, [b], mut dst)
+    }
+    assert(!result.unwrap(fasta.finish_read(mut r)) && dst == expected)
+    Ok(())
+}
+
+@test
+fn eof_and_empty_streams() -> Result[(), ()] {
+    let mut r = fasta.reader(4)
+    assert(fasta.next(mut r, b">") == Ok(NeedInput))
+    assert(fasta.next(mut r, b"last") == Ok(NeedInput))
+    assert(fasta.finish_read(mut r) == Ok(true) && fasta.header(r) == b"last")
+    assert(fasta.finish_read(mut r) == Error(Closed))
+    assert(fasta.next(mut r, b"") == Error(Closed))
+    let mut empty = fasta.reader(0)
+    assert(fasta.next(mut empty, b"\n\r\n") == Ok(NeedInput))
+    assert(fasta.finish_read(mut empty) == Ok(false))
+    Ok(())
+}
+
+@test
+fn limit_counts_payload_across_lines_and_resets_at_each_header() -> Result[(), ()] {
+    let mut r = fasta.reader(3)
+    let mut dst: Bytes = list.new()
+    drain(mut r, b">a\r\nx\n\ny\n>bc\nz", mut dst)
+    assert(dst == b"|a:xy|bc:z")
+    assert(fasta.next(mut r, b"X") == Error(RecordLimit))
+    assert(fasta.finish_read(mut r) == Error(Closed))
+    let mut h = fasta.reader(2)
+    assert(fasta.next(mut h, b">ab") == Ok(NeedInput))
+    assert(fasta.next(mut h, b"c") == Error(RecordLimit))
+    let mut zero = fasta.reader(0)
+    assert(fasta.next(mut zero, b">\nX") == Ok(Header))
+    assert(fasta.next(mut zero, b">\nX") == Error(RecordLimit))
+    Ok(())
+}
+
+@test
+fn refuse_unframed_data_and_bare_cr() -> Result[(), ()] {
+    let mut r = fasta.reader(8)
+    assert(fasta.next(mut r, b"\nA") == Error(MissingHeader))
+    let mut h = fasta.reader(8)
+    assert(fasta.next(mut h, b">x\r") == Ok(NeedInput))
+    assert(fasta.next(mut h, b"X") == Error(BareCr))
+    let mut s = fasta.reader(8)
+    let mut dst: Bytes = list.new()
+    drain(mut s, b">x\nA\r", mut dst)
+    assert(fasta.finish_read(mut s) == Error(BareCr))
+    Ok(())
+}
+
+@test
+fn wrap_across_buffers_and_records() -> Result[(), ()] {
+    let mut w = result.unwrap(fasta.with_width(4))
+    let mut dst: Bytes = list.new()
+    result.unwrap(fasta.begin(mut w, mut dst, b"x"))
+    result.unwrap(fasta.write(mut w, mut dst, b"ab"))
+    assert(dst == b">x\nab")
+    list.clear(mut dst)
+    result.unwrap(fasta.write(mut w, mut dst, b"cdefghi"))
+    result.unwrap(fasta.begin(mut w, mut dst, b"y"))
+    result.unwrap(fasta.write(mut w, mut dst, b"jklm"))
+    result.unwrap(fasta.begin(mut w, mut dst, b"empty"))
+    fasta.finish(mut w, mut dst)
+    assert(dst == b"cd\nefgh\ni\n>y\njklm\n>empty\n")
+    Ok(())
+}
+
+@test
+fn default_sixty_columns_and_final_fragment() -> Result[(), ()] {
+    let mut w = fasta.writer()
+    let mut dst: Bytes = list.new()
+    let mut data: Bytes = list.new()
+    list.fill(mut data, 121, b'x')
+    result.unwrap(fasta.begin(mut w, mut dst, b"a"))
+    result.unwrap(fasta.write(mut w, mut dst, data))
+    fasta.finish(mut w, mut dst)
+    fasta.finish(mut w, mut dst)
+    assert(list.len(dst) == 127 && dst[63] == 10 && dst[124] == 10 && dst[126] == 10)
+    Ok(())
+}
+
+@test
+fn writer_refusals_are_atomic() -> Result[(), ()] {
+    let Error(InvalidWidth) = fasta.with_width(0) else {
+        fail("zero width")
+    }
+    let mut w = result.unwrap(fasta.with_width(3))
+    let mut dst: Bytes = list.new()
+    assert(fasta.write(mut w, mut dst, b"a") == Error(MissingHeader))
+    result.unwrap(fasta.begin(mut w, mut dst, b"x"))
+    result.unwrap(fasta.write(mut w, mut dst, b"a"))
+    assert(fasta.begin(mut w, mut dst, b"x\ny") == Error(InvalidData))
+    assert(fasta.write(mut w, mut dst, b"bc>") == Error(InvalidData))
+    assert(fasta.write(mut w, mut dst, b"b\r") == Error(InvalidData))
+    result.unwrap(fasta.write(mut w, mut dst, b">cd"))
+    fasta.finish(mut w, mut dst)
+    assert(dst == b">x\na>c\nd\n")
+    Ok(())
+}

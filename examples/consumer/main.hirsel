@@ -23,6 +23,13 @@ pub fn main() -> Result[(), Exit] {
     assert(ids.uuid.timestamp_v7_ms(id) == Some(1645557742000))
     let sortable = result.unwrap(ids.ulid.parse("01AN4Z07BY79KA1307SR9X4MV3"))
     assert(ids.ulid.timestamp_ms(sortable) == 1465824320894)
+    let mut reader = fasta.reader(8)
+    let chunk = b">x\r\nAC"
+    assert(fasta.next(mut reader, chunk) == Ok(Header))
+    assert(fasta.header(reader) == b"x")
+    assert(fasta.next(mut reader, chunk) == Ok(Sequence(4, 6)))
+    assert(fasta.next(mut reader, chunk) == Ok(NeedInput))
+    assert(fasta.finish_read(mut reader) == Ok(false))
     let options = jsonl.defaults()
     let records = result.unwrap(jsonl.decode(b"1.50\r\ntrue", options))
     assert(result.unwrap(jsonl.encode(records, options)) == b"1.50\ntrue\n")
