@@ -134,12 +134,15 @@ pub fn finish(mut w: Writer, mut dst: Bytes) {
     w.active = false
 }
 
+fn has_line_break(b: Bytes) -> bool noalloc {
+    let n = list.len(b)
+    list.find_byte(b, 0, n, b'\n') != None || list.find_byte(b, 0, n, b'\r') != None
+}
+
 /// Finish any previous record and start a new one.
 pub fn begin(mut w: Writer, mut dst: Bytes, name: Bytes) -> Result[(), Error] {
-    for b in name {
-        if b == b'\r' || b == b'\n' {
-            return Error(InvalidData)
-        }
+    if has_line_break(name) {
+        return Error(InvalidData)
     }
     finish(mut w, mut dst)
     list.push(mut dst, b'>')
@@ -155,15 +158,20 @@ pub fn write(mut w: Writer, mut dst: Bytes, data: Bytes) -> Result[(), Error] {
     if !w.active {
         return Error(MissingHeader)
     }
-    let mut column = w.column
-    for b in data {
-        if b == b'\r' || b == b'\n' || (b == b'>' && column == 0) {
+    if has_line_break(data) {
+        return Error(InvalidData)
+    }
+    // Only a byte that lands at the start of a line can read as a header.
+    let n = list.len(data)
+    let mut start = (w.width - w.column) % w.width
+    while start < n {
+        if data[start] == b'>' {
             return Error(InvalidData)
         }
-        column += 1
-        if column == w.width {
-            column = 0
+        if n - start <= w.width {
+            break
         }
+        start += w.width
     }
     let mut at = 0u64
     while at < list.len(data) {

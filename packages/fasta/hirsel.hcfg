@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/fasta",
-    version: "1.0.0",
+    version: "1.1.0",
     min_hirsel: "0.5.0",
     description: Some("Bounded streaming FASTA records and wrapped sequence output."),
     topics: Some(["fasta", "sequences", "streaming"]),

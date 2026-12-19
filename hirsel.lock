@@ -32,7 +32,7 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/fasta@1", LockRow(
             kind: Member(
-                version: "1.0.0",
+                version: "1.1.0",
                 dir: "packages/fasta",
             ),
             edges: ["std@1"],

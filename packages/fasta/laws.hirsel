@@ -124,6 +124,7 @@ fn writer_refusals_are_atomic() -> Result[(), ()] {
     result.unwrap(fasta.write(mut w, mut dst, b"a"))
     assert(fasta.begin(mut w, mut dst, b"x\ny") == Error(InvalidData))
     assert(fasta.write(mut w, mut dst, b"bc>") == Error(InvalidData))
+    assert(fasta.write(mut w, mut dst, b"bcdef>g") == Error(InvalidData))
     assert(fasta.write(mut w, mut dst, b"b\r") == Error(InvalidData))
     result.unwrap(fasta.write(mut w, mut dst, b">cd"))
     fasta.finish(mut w, mut dst)
