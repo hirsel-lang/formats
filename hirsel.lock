@@ -37,13 +37,6 @@ pkg_v1.Lock(
             ),
             edges: ["std@1"],
         )),
-        ("hirsel.ai/formats_example@1", LockRow(
-            kind: Member(
-                version: "1.0.0",
-                dir: "examples/consumer",
-            ),
-            edges: ["hirsel.ai/cbor@1", "hirsel.ai/dotenv@1", "hirsel.ai/fasta@1", "hirsel.ai/ids@1", "hirsel.ai/ini@1", "hirsel.ai/jsonl@1", "hirsel.ai/plist@1", "hirsel.ai/schema_codegen@1", "std@1"],
-        )),
         ("hirsel.ai/ids@1", LockRow(
             kind: Member(
                 version: "1.0.0",

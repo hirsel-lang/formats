@@ -4,10 +4,6 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: ['v*']
-  schedule:
-    - cron: '30 1 * * *'
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -21,6 +17,23 @@ jobs:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@11b0538f2a0a177f1e6dff9fa81c74cca3e28200
     with:
       package-store: vendor
+      checks: |
+        work="$RUNNER_TEMP/consumer-check"
+        mkdir "$work"
+        git clone --quiet "$GITHUB_WORKSPACE" "$work/source"
+        git clone --quiet https://github.com/hirsel-lang/testing "$work/ci-testing"
+        git -C "$work/ci-testing" checkout --quiet a03116dd644d646ed760ecc7628c8138886d3944
+        cd "$work"
+        hirsel run ci-testing/tools/consumer --frozen --dir . -- init source/examples/consumer
+        for p in cbor dotenv fasta ids ini jsonl plist schema_codegen; do
+          hirsel pack "source/packages/$p" --frozen --package-store source/vendor -o "consumer/$p.hpkg" > "consumer/${p^^}.pack"
+        done
+        hirsel run ci-testing/tools/consumer --frozen --dir consumer -- stage CBOR DOTENV FASTA IDS INI JSONL PLIST SCHEMA_CODEGEN
+        hirsel lock consumer --package-store source/vendor
+        hirsel build consumer --frozen --package-store source/vendor --set build.root_limit=268435456 -o check-consumer
+        ./check-consumer
+        hirsel audit consumer --frozen --package-store source/vendor --json > consumer/audit.json
+        hirsel run ci-testing/tools/consumer --frozen --dir consumer -- audit formats
       paths: |
         packages/cbor
         packages/csv
@@ -37,7 +50,6 @@ jobs:
         packages/xml
         packages/yaml
         examples
-        examples/consumer
       tests: |
         packages/cbor
         packages/csv
@@ -53,9 +65,8 @@ jobs:
         packages/tz
         packages/xml
         packages/yaml
-        examples/consumer
       required: |
         hirsel.ai/cbor@1/cbor_laws/cbor2_generated_rows_decode_to_oracle_shape_and_deterministic_bytes
         hirsel.ai/cbor@1/cbor_laws/rfc8949_appendix_a_rows_decode_and_canonical_rows_roundtrip
         hirsel.ai/cbor@1/cbor_laws/rfc8949_two_byte_simple_values_below_32_are_not_well_formed
-      floors: '{"packages/cbor": 10, "packages/csv": 16, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 4, "packages/json_value": 10, "packages/jsonl": 3, "packages/plist": 6, "packages/toml": 3, "packages/tz": 1, "packages/xml": 1, "packages/yaml": 3, "examples/consumer": 1}'
+      floors: '{"packages/cbor": 10, "packages/csv": 16, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 4, "packages/json_value": 10, "packages/jsonl": 3, "packages/plist": 6, "packages/toml": 3, "packages/tz": 1, "packages/xml": 1, "packages/yaml": 3}'

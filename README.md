@@ -49,7 +49,7 @@ exposed for framing and validation callers.
 ## Verification
 
 ```sh
-for package in packages/* examples/consumer; do
+for package in packages/*; do
   hirsel test "$package" --frozen --rerun --test-timeout 300 || exit
   hirsel audit "$package" --frozen || exit
 done
@@ -58,10 +58,12 @@ done
 The CBOR laws run every RFC 8949 Appendix A row from the pinned
 `cbor/test-vectors` corpus, a 217-row cbor2 differential corpus with
 structural fingerprints, and targeted bounds, malformed-input, tag,
-duplicate-key, map-order and preferred-float cases. `examples/consumer`
-builds CBOR, dotenv, FASTA, ids, ini, JSON Lines, plist and schema_codegen from source as a
-downstream package with zero host grants and runs it as a law. `hirsel audit` fails if any
-of them reaches authority beyond its empty ceiling.
+duplicate-key, map-order and preferred-float cases. CI packs CBOR, dotenv,
+FASTA, ids, ini, JSON Lines, plist and schema_codegen and builds
+`examples/consumer` against the archives with zero host grants, using the
+shared consumer check from `hirsel-lang/testing`. `hirsel audit` fails if any
+of them reaches authority beyond its empty ceiling, and the check tool applies
+each export's authority policy.
 
 See [CBOR fixture provenance and tallies](packages/cbor/fixtures/README.md),
 [CSV fixture provenance](packages/csv/fixtures/README.md),
