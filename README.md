@@ -50,7 +50,7 @@ exposed for framing and validation callers.
 
 ```sh
 for package in packages/*; do
-  hirsel test "$package" --frozen --rerun --test-timeout 300 || exit
+  hirsel test "$package" --all --frozen --rerun --test-timeout 300 || exit
   hirsel audit "$package" --frozen || exit
 done
 ```

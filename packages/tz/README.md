@@ -56,6 +56,6 @@ The tool checks the archive's SHA-256 and `version`, packs the zones and compres
 them with `std.flate`. `--check .tzwork` verifies that the committed database holds
 exactly that packed index. The checked-in data was packed from glibc zic 2.39 output.
 Then review the conformance rows against the new release with
-`hirsel test packages/tz --locked --rerun`.
+`hirsel test packages/tz --all --locked --rerun`.
 
 [IANA tzdata 2026f](https://data.iana.org/time-zones/releases/tzdata2026f.tar.gz) · [RFC 9636](https://www.rfc-editor.org/rfc/rfc9636.html)
