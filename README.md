@@ -19,7 +19,7 @@ Public Hirsel format packages. Each member is its own registry package.
 | [hirsel.ai/xml](packages/xml/) | Streaming and tree XML 1.0 parser and UTF-8 serializer |
 | [hirsel.ai/yaml](packages/yaml/) | YAML 1.2 Core Schema reader and block-style writer |
 
-Each package declares its minimum Hirsel version in `hirsel.hcfg`.
+Each package declares its minimum Hirsel version in `hirsel.hdata`.
 JSON Lines uses json_value, plist uses xml, and CBOR uses hirsel.ai/bitpack.
 The optional time zone file loader takes
 an explicit directory capability. See the [time zone package](packages/tz/).

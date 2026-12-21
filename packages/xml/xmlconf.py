@@ -194,7 +194,7 @@ def prepare(suite, destination, inventory):
         "\t".join(row) + "\n" for row in sorted(skips)
     ))
     for source in PACKAGE.iterdir():
-        if source.suffix == ".hirsel" or source.name == "hirsel.hcfg":
+        if source.suffix == ".hirsel" or source.name == "hirsel.hdata":
             shutil.copyfile(source, destination / source.name)
 
     with (destination / "laws.hirsel").open("a") as output:

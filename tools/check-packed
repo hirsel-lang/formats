@@ -14,7 +14,7 @@ for package in cbor dotenv fasta ids ini jsonl plist schema_codegen; do
     fi
     substitutions+=(-e "s/@${package^^}_ROOT@/$digest/")
 done
-sed "${substitutions[@]}" "$root/examples/consumer/hirsel.hcfg.in" > "$scratch/hirsel.hcfg"
+sed "${substitutions[@]}" "$root/examples/consumer/hirsel.hdata.in" > "$scratch/hirsel.hdata"
 cp "$root/examples/consumer/main.hirsel" "$scratch/"
 hirsel lock "$scratch"
 hirsel run "$scratch" --locked --set build.root_limit=268435456
