@@ -10,8 +10,18 @@ fn duplicate_map_keys_are_refused() -> Result[(), String] {
 
 @test
 fn rfc8949_appendix_a_rows_decode_and_canonical_rows_roundtrip() -> Result[(), String] {
+    let mut refused = 0u64
     for row in appendix_rows() {
         let input = unhex(row.hex)
+        if row.hex == RFC7049_ONLY_SIMPLE {
+            if let Error(Malformed(at: 0)) = cbor.decode(input, cbor.limits()) {} else {
+                return Error(string.from(
+                    "RFC 7049 two-byte simple(24) accepted against RFC 8949 section 3.3",
+                ))
+            }
+            refused += 1
+            continue
+        }
         let Ok(value) = cbor.decode(input, cbor.limits()) else {
             return Error(string.from("RFC 8949 appendix row refused"))
         }
@@ -24,8 +34,12 @@ fn rfc8949_appendix_a_rows_decode_and_canonical_rows_roundtrip() -> Result[(), S
             }
         }
     }
-    Ok(())
+    assert(refused == 1, "the RFC 7049 simple(24) row was not seen")
 }
+
+// The cbor/test-vectors corpus keeps RFC 7049's simple(24) example; RFC 8949
+// section 3.3 makes every two-byte simple value below 32 not well-formed.
+const RFC7049_ONLY_SIMPLE: String = "f818"
 
 @test
 fn cbor2_generated_rows_decode_to_oracle_shape_and_deterministic_bytes() -> Result[(), String] {
@@ -348,4 +362,84 @@ fn assert(ok: bool, message: String) -> Result[(), String] {
     } else {
         Error(string.from(message))
     }
+}
+
+@test
+fn rfc8949_two_byte_simple_values_below_32_are_not_well_formed() -> Result[(), String] {
+    for hex in ["f800", "f801", "f818", "f81f"] {
+        let input = unhex(hex)
+        if let Error(Malformed(at: 0)) = cbor.decode(input, cbor.limits()) {} else {
+            return Error(string.from("two-byte simple value below 32 decoded"))
+        }
+        assert(
+            !cbor.well_formed(input, cbor.limits()),
+            "two-byte simple value below 32 is well-formed",
+        )?
+    }
+    for (hex, number) in [("f0", 16u8), ("f7", 23u8), ("f820", 32u8), ("f8ff", 255u8)] {
+        let input = unhex(hex)
+        let Ok(Simple(decoded)) = cbor.decode(input, cbor.limits()) else {
+            return Error(string.from("valid simple value refused"))
+        }
+        assert(decoded == number, "simple value decoded to the wrong number")?
+        assert(cbor.well_formed(input, cbor.limits()), "valid simple value is not well-formed")?
+        let Ok(encoded) = cbor.encode(Simple(number)) else {
+            return Error(string.from("valid simple value refused by the encoder"))
+        }
+        assert(list.compare_bytes(encoded, input) == Equal, "simple value encoding differed")?
+    }
+    for number in 24u8 .. 32u8 {
+        if let Error(ReservedSimple(value)) = cbor.encode(Simple(number)) {
+            assert(value == number, "reserved simple refusal named the wrong value")?
+        } else {
+            return Error(string.from("encoder wrote a reserved simple value"))
+        }
+    }
+    Ok(())
+}
+
+@test
+fn text_string_chunks_must_each_be_valid_utf8() -> Result[(), String] {
+    for (
+        hex,
+        at,
+    ) in [("7f61c361a9ff", 2u64), ("7f62e6b061b4ff", 2u64), ("7f626162628081626364ff", 5u64)] {
+        let input = unhex(hex)
+        if let Error(BadUtf8(at: found)) = cbor.decode(input, cbor.limits()) {
+            assert(found == at, "invalid chunk reported at the wrong offset")?
+        } else {
+            return Error(string.from("text chunk with invalid UTF-8 accepted"))
+        }
+        assert(
+            !cbor.well_formed(input, cbor.limits()),
+            "text chunk with invalid UTF-8 is well-formed",
+        )?
+    }
+    let Ok(ByteString(raw)) = cbor.decode(unhex("5f42e6b041b4ff"), cbor.limits()) else {
+        return Error(string.from("byte string chunks are not UTF-8 checked"))
+    }
+    assert(list.compare_bytes(raw, unhex("e6b0b4")) == Equal, "byte string chunks joined wrongly")?
+    for (
+        hex,
+        text,
+    ) in [
+        ("7f62c3a9ff", "\u{e9}"),
+        ("7f63e6b0b4ff", "\u{6c34}"),
+        ("7f657374726561646d696e67ff", "streaming"),
+        ("7f626162626364ff", "abcd"),
+    ] {
+        let input = unhex(hex)
+        let Ok(Text(decoded)) = cbor.decode(input, cbor.limits()) else {
+            return Error(string.from("valid indefinite text refused"))
+        }
+        assert(decoded == text, "indefinite text joined wrongly")?
+        let Ok(encoded) = cbor.encode(Text(decoded)) else {
+            return Error(string.from("decoded text refused by the encoder"))
+        }
+        let Ok(Text(again)) = cbor.decode(encoded, cbor.limits()) else {
+            return Error(string.from("definite text refused"))
+        }
+        assert(again == text, "definite text differed")?
+    }
+    Ok(())
 }

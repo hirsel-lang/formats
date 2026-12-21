@@ -59,7 +59,7 @@ pub type Error =
     | Malformed(at: u64)
     | Trailing(at: u64)
 
-pub type EncodeError = DuplicateMapKey()
+pub type EncodeError = DuplicateMapKey() | ReservedSimple(value: u8)
 
 pub type Decoded {
     value: Value,
@@ -184,7 +184,13 @@ fn read_indefinite_string(mut r: Read, major: u8, first: u64) -> Result[Bytes, E
         if count > r.string_limit - list.len(out) {
             return Error(StringLimit(at: first))
         }
+        let chunk_start = bitpack.position(r.cursor)
         let chunk = bitpack.take_bytes(mut r.cursor, count) ?=> truncated
+        if major == 3 {
+            if let Error(problem) = string.validate_utf8(chunk) {
+                return Error(BadUtf8(at: chunk_start + problem.valid_up_to))
+            }
+        }
         list.append(mut out, chunk)
     }
 }
@@ -318,6 +324,9 @@ fn read_value(input: Bytes, mut r: Read, depth: u64) -> Result[Value, Error] {
             if info < 24 {
                 Ok(Simple(int.narrow(argument)))
             } else if info == 24 {
+                if argument < 32 {
+                    return Error(Malformed(at: start))
+                }
                 Ok(Simple(int.narrow(argument)))
             } else if info == 25 {
                 Ok(Float16(int.narrow(argument)))
@@ -638,6 +647,8 @@ fn encode_value(value: Value, mut out: Bytes) -> Result[(), EncodeError] {
         Simple(number) => {
             if number < 24 {
                 put_head(mut out, 7, int.widen(number))
+            } else if number < 32 {
+                return Error(ReservedSimple(value: number))
             } else {
                 list.push(mut out, 0xf8)
                 list.push(mut out, number)
@@ -672,16 +683,17 @@ pub fn tag0_text(value: Value) -> Option[View[String]] in value {
 
 pub fn tag1_epoch(value: Value) -> Option[View[Value]] in value {
     if let Tag(1, content) = value {
-        match content {
-            Unsigned(_) => return Some(content),
-            Negative(_) => return Some(content),
-            Float16(_) => return Some(content),
-            Float32(_) => return Some(content),
-            Float64(_) => return Some(content),
-            _ => (),
-        }
+        epoch_number(content)
+    } else {
+        None
     }
-    None
+}
+
+fn epoch_number(content: Value) -> Option[View[Value]] in content {
+    match content {
+        Unsigned(_) | Negative(_) | Float16(_) | Float32(_) | Float64(_) => Some(view content),
+        _ => None,
+    }
 }
 
 pub fn tag2_positive_bignum(value: Value) -> Option[View[Bytes]] in value {
