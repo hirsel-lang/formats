@@ -1,0 +1,412 @@
+// Byte scanning for the catalogue and the test documents: the declaration, entity-map and
+// DOCTYPE rules of the conformance harness, each written out instead of matched by a regex.
+
+fn at_bytes(data: Bytes, i: u64, word: Bytes) -> bool {
+    let n = list.len(word)
+    i + n <= list.len(data) && list.slice(data, i, i + n) == word
+}
+
+/// The first index j >= from where word starts, if any.
+fn find_bytes(data: Bytes, from: u64, word: Bytes) -> Option[u64] {
+    let n = list.len(word)
+    let mut j = from
+    while j + n <= list.len(data) {
+        if list.slice(data, j, j + n) == word {
+            return Some(j)
+        }
+        j += 1
+    }
+    None
+}
+
+fn sep(b: u8) -> bool {
+    b == b' ' || b == b'\t' || b == b'\r' || b == b'\n'
+}
+
+/// Python's bytes whitespace, as `\s` and `bytes.strip` use it.
+fn white(b: u8) -> bool {
+    sep(b) || b == 0x0B || b == 0x0C
+}
+
+fn word(b: u8) -> bool {
+    std.int.is_ascii_alnum(b) || b == b'_' || b == b'.' || b == b'-'
+}
+
+/// Copies data[lo, hi).
+pub fn part(data: Bytes, lo: u64, hi: u64) -> Bytes {
+    let mut out: Bytes = list.new()
+    list.extend(mut out, list.slice(data, lo, hi))
+    take out
+}
+
+pub fn strip(data: Bytes) -> Bytes {
+    let mut lo: u64 = 0
+    let mut hi = list.len(data)
+    while lo < hi && white(data[lo]) {
+        lo += 1
+    }
+    while hi > lo && white(data[hi - 1]) {
+        hi -= 1
+    }
+    part(data, lo, hi)
+}
+
+/// The span of the first `<?xml` S ... `?>` declaration anywhere in data.
+pub fn declaration(data: Bytes) -> Option[(u64, u64)] {
+    let mut i: u64 = 0
+    while let Some(at) = find_bytes(data, i, b"<?xml") {
+        let ws = at + 5
+        if ws < list.len(data) && white(data[ws]) {
+            // `\s+.*?\?>`: the shortest run to a `?>` that leaves at least one space matched.
+            if let Some(end) = find_bytes(data, ws + 1, b"?>") {
+                return Some((at, end + 2))
+            }
+        }
+        i = at + 1
+    }
+    None
+}
+
+/// The span of `<!DOCTYPE TESTSUITE` through the first `]` S* `>`.
+pub fn subset(data: Bytes) -> Option[(u64, u64)] {
+    let at = find_bytes(data, 0, b"<!DOCTYPE TESTSUITE")?
+    let mut k = at + 19
+    while let Some(close) = find_bytes(data, k, b"]") {
+        let mut e = close + 1
+        while e < list.len(data) && white(data[e]) {
+            e += 1
+        }
+        if e < list.len(data) && data[e] == b'>' {
+            return Some((at, e + 1))
+        }
+        k = close + 1
+    }
+    None
+}
+
+/// Each `<!ENTITY` S name S `SYSTEM` S `"path">` in data, in order.
+pub fn entities(data: Bytes) -> List[(Bytes, Bytes)] {
+    let mut out: List[(Bytes, Bytes)] = []
+    let mut i: u64 = 0
+    while let Some(at) = find_bytes(data, i, b"<!ENTITY") {
+        i = at + 1
+        let mut p = at + 8
+        let n = list.len(data)
+        let s0 = p
+        while p < n && white(data[p]) {
+            p += 1
+        }
+        if p == s0 {
+            continue
+        }
+        let name_at = p
+        while p < n && word(data[p]) {
+            p += 1
+        }
+        if p == name_at {
+            continue
+        }
+        let name_end = p
+        let s1 = p
+        while p < n && white(data[p]) {
+            p += 1
+        }
+        if p == s1 || !at_bytes(data, p, b"SYSTEM") {
+            continue
+        }
+        p += 6
+        let s2 = p
+        while p < n && white(data[p]) {
+            p += 1
+        }
+        if p == s2 || p >= n || data[p] != b'"' {
+            continue
+        }
+        p += 1
+        let path_at = p
+        while p < n && data[p] != b'"' {
+            p += 1
+        }
+        if p == path_at || !at_bytes(data, p, b"\">") {
+            continue
+        }
+        list.push(mut out, (part(data, name_at, name_end), part(data, path_at, p)))
+    }
+    take out
+}
+
+fn lookup(parts: List[(Bytes, Bytes)], name: Bytes) -> Option[View[Bytes]] in parts {
+    for (k, v) in parts {
+        if k == name {
+            return Some(v)
+        }
+    }
+    None
+}
+
+/// One left-to-right pass replacing each `&name;` with its part; unknown names stay.
+pub fn expand(data: Bytes, parts: List[(Bytes, Bytes)]) -> Bytes {
+    let mut out: Bytes = list.new()
+    let n = list.len(data)
+    let mut i: u64 = 0
+    while i < n {
+        if data[i] == b'&' {
+            let mut j = i + 1
+            while j < n && word(data[j]) {
+                j += 1
+            }
+            if j > i + 1 && j < n && data[j] == b';' {
+                if let Some(v) = lookup(parts, list.slice(data, i + 1, j)) {
+                    list.extend(mut out, v)
+                    i = j + 1
+                    continue
+                }
+                list.extend(mut out, list.slice(data, i, j + 1))
+                i = j + 1
+                continue
+            }
+        }
+        list.push(mut out, data[i])
+        i += 1
+    }
+    take out
+}
+
+pub fn replace_all(data: Bytes, from: Bytes, to: Bytes) -> Bytes {
+    let mut out: Bytes = list.new()
+    let mut i: u64 = 0
+    while let Some(at) = find_bytes(data, i, from) {
+        list.extend(mut out, list.slice(data, i, at))
+        list.extend(mut out, to)
+        i = at + list.len(from)
+    }
+    list.extend(mut out, list.slice(data, i, list.len(data)))
+    take out
+}
+
+/// ASCII-compatible markup for data, with the code unit width and offset to map back.
+pub fn markup(data: Bytes) -> (Bytes, u64, u64) {
+    let n = list.len(data)
+    let mut probe: Bytes = list.new()
+    if at_bytes(data, 0, b"\xff\xfe") || at_bytes(data, 0, b"<\x00?\x00") {
+        let mut i: u64 = 0
+        while i < n {
+            list.push(mut probe, data[i])
+            i += 2
+        }
+        return (take probe, 2, 0)
+    }
+    if at_bytes(data, 0, b"\xfe\xff") || at_bytes(data, 0, b"\x00<\x00?") {
+        let mut i: u64 = 1
+        while i < n {
+            list.push(mut probe, data[i])
+            i += 2
+        }
+        return (take probe, 2, 1)
+    }
+    (part(data, 0, n), 1, 0)
+}
+
+/// The first `<!DOCTYPE` outside comments and processing instructions.
+pub fn doctype(data: Bytes) -> Option[u64] {
+    let n = list.len(data)
+    let mut i: u64 = 0
+    while i < n {
+        if at_bytes(data, i, b"<!--") {
+            if let Some(end) = find_bytes(data, i + 4, b"-->") {
+                i = end + 3
+                continue
+            }
+        } else if at_bytes(data, i, b"<?") {
+            if let Some(end) = find_bytes(data, i + 2, b"?>") {
+                i = end + 2
+                continue
+            }
+        } else if at_bytes(data, i, b"<!DOCTYPE") {
+            return Some(i)
+        }
+        i += 1
+    }
+    None
+}
+
+/// The end of `<!DOCTYPE` S+ name S* `[` subset `]` S* `>` at at, and the subset's span.
+fn internal(data: Bytes, at: u64) -> Option[(u64, u64, u64)] {
+    let n = list.len(data)
+    let mut p = at + 9
+    let s0 = p
+    while p < n && sep(data[p]) {
+        p += 1
+    }
+    if p == s0 {
+        return None
+    }
+    let name_at = p
+    while p < n && !white(data[p]) && data[p] != b'>' && data[p] != b'[' {
+        p += 1
+    }
+    if p == name_at {
+        return None
+    }
+    while p < n && sep(data[p]) {
+        p += 1
+    }
+    if p >= n || data[p] != b'[' {
+        return None
+    }
+    let lo = p + 1
+    let mut k = lo
+    while let Some(close) = find_bytes(data, k, b"]") {
+        let mut e = close + 1
+        while e < n && sep(data[e]) {
+            e += 1
+        }
+        if e < n && data[e] == b'>' {
+            return Some((e + 1, lo, close))
+        }
+        k = close + 1
+    }
+    None
+}
+
+fn remove_comments(data: Bytes) -> Bytes {
+    let mut out: Bytes = list.new()
+    let mut i: u64 = 0
+    while let Some(at) = find_bytes(data, i, b"<!--") {
+        let Some(end) = find_bytes(data, at + 4, b"-->") else {
+            break
+        }
+        list.extend(mut out, list.slice(data, i, at))
+        i = end + 3
+    }
+    list.extend(mut out, list.slice(data, i, list.len(data)))
+    take out
+}
+
+/// `<!ELEMENT` S+ [^%<>]+ `>`: its end.
+fn element_decl(data: Bytes) -> Option[u64] {
+    if !at_bytes(data, 0, b"<!ELEMENT") {
+        return None
+    }
+    let n = list.len(data)
+    let p: u64 = 9
+    if p >= n || !sep(data[p]) {
+        return None
+    }
+    let mut q = p + 1
+    while q < n && data[q] != b'%' && data[q] != b'<' && data[q] != b'>' {
+        q += 1
+    }
+    if q < n && data[q] == b'>' && q >= p + 2 {
+        Some(q + 1)
+    } else {
+        None
+    }
+}
+
+fn token(data: Bytes, p: u64) -> u64 {
+    let mut q = p
+    while q < list.len(data) {
+        let b = data[q]
+        if white(b) || b == b'%' || b == b'<' || b == b'>' {
+            break
+        }
+        q += 1
+    }
+    q
+}
+
+fn seps(data: Bytes, p: u64) -> u64 {
+    let mut q = p
+    while q < list.len(data) && sep(data[q]) {
+        q += 1
+    }
+    q
+}
+
+/// One `S+ name S+ CDATA S+ #REQUIRED|#IMPLIED` group at p: its end.
+fn cdata_group(data: Bytes, p: u64) -> Option[u64] {
+    let a = seps(data, p)
+    if a == p {
+        return None
+    }
+    let b = token(data, a)
+    if b == a {
+        return None
+    }
+    let c = seps(data, b)
+    if c == b || !at_bytes(data, c, b"CDATA") {
+        return None
+    }
+    let d = c + 5
+    let e = seps(data, d)
+    if e == d {
+        return None
+    }
+    if at_bytes(data, e, b"#REQUIRED") {
+        return Some(e + 9)
+    }
+    if at_bytes(data, e, b"#IMPLIED") {
+        return Some(e + 8)
+    }
+    None
+}
+
+/// `<!ATTLIST` S+ name (CDATA groups)* S* `>`: its end.
+fn attlist_decl(data: Bytes) -> Option[u64] {
+    if !at_bytes(data, 0, b"<!ATTLIST") {
+        return None
+    }
+    let p = seps(data, 9)
+    if p == 9 {
+        return None
+    }
+    let mut q = token(data, p)
+    if q == p {
+        return None
+    }
+    while let Some(next) = cdata_group(data, q) {
+        q = next
+    }
+    let r = seps(data, q)
+    if r < list.len(data) && data[r] == b'>' {
+        Some(r + 1)
+    } else {
+        None
+    }
+}
+
+/// data without its internal subset when that subset only declares elements and CDATA
+/// attributes without defaults, which do not change Clark canonical output; None when the
+/// document needs its DTD.
+pub fn trim_dtd(data: Bytes) -> Option[Bytes] {
+    let (probe, width, offset) = markup(data)
+    let Some(at) = doctype(probe) else {
+        return Some(part(data, 0, list.len(data)))
+    }
+    let (end, lo, hi) = internal(probe, at)?
+    let mut rest = strip(remove_comments(part(probe, lo, hi)))
+    while !list.is_empty(rest) {
+        let Some(d) = element_decl(rest) else {
+            let Some(d) = attlist_decl(rest) else {
+                return None
+            }
+            rest = strip(part(rest, d, list.len(rest)))
+            continue
+        }
+        rest = strip(part(rest, d, list.len(rest)))
+    }
+    if width == 2 {
+        // The removed markup must use ASCII code units.
+        let mut i = at * 2 + 1 - offset
+        while i < end * 2 && i < list.len(data) {
+            if data[i] != 0 {
+                return None
+            }
+            i += 2
+        }
+    }
+    let mut out = part(data, 0, at * width)
+    list.extend(mut out, list.slice(data, end * width, list.len(data)))
+    Some(take out)
+}

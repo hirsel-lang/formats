@@ -50,6 +50,9 @@ jobs:
         packages/xml
         packages/yaml
         examples
+        tools/csv_spectrum
+        tools/tz_data
+        tools/xmlconf
       tests: |
         packages/cbor
         packages/csv

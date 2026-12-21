@@ -1,0 +1,219 @@
+// Pack the zic output for the pinned IANA tzdata release into packages/tz/data.hirsel (--write),
+// or verify that the committed database holds exactly that packed index (--check). WORK is a
+// directory under the repository holding the pinned tzdata.tar.gz, its extracted `version` file
+// and the `zones` directory written by `zic -b slim -d zones` (see packages/tz/README.md).
+// From the repository root: hirsel run tools/tz_data --frozen -- --check WORK
+
+const VERSION: String = "2026f"
+
+const SHA256: String = "01b4a91cec5167ed48c11e8ab78f2048cead78ce94b0cafcad0ae8c5a3044d3d"
+
+const MAX_DATA: u64 = 1048576
+
+const MAX_RECORD: u64 = 262144
+
+const TARGET: String = "data.hirsel"
+
+fn push_be32(mut out: Bytes, v: u64) {
+    list.push(mut out, int.truncate((v >> 24) & 0xFF))
+    list.push(mut out, int.truncate((v >> 16) & 0xFF))
+    list.push(mut out, int.truncate((v >> 8) & 0xFF))
+    list.push(mut out, int.truncate(v & 0xFF))
+}
+
+fn valid_name(name: String) -> bool {
+    let b = string.as_bytes(name)
+    let n = list.len(b)
+    if n == 0 {
+        return false
+    }
+    let mut segment: u64 = 0
+    for i in 0 .. n {
+        let c = b[i]
+        if c == b'/' {
+            if segment == 0 {
+                return false
+            }
+            segment = 0
+        } else if std.int.is_ascii_alnum(c) || c == b'_' || c == b'+' || c == b'-' {
+            segment += 1
+        } else {
+            return false
+        }
+    }
+    segment > 0
+}
+
+/// The index: a big-endian count, then for each name in sorted order its name offset and
+/// length and its TZif record's offset and length; then the names; then each distinct record.
+fn pack(zones: Dir) -> Result[(Bytes, u64, u64), String] waits {
+    let mut names: List[String] = []
+    let mut w = std.dir.walk(zones, None)
+    while true {
+        let next = std.dir.next(mut w) ?=> |e| "cannot list zones/\(e.path)"
+        let Some(entry) = next else {
+            break
+        }
+        if let File = entry.kind {
+            list.push(mut names, clone(entry.name))
+        }
+    }
+    list.sort_ordered(mut names)
+    let count = list.len(names)
+    let base = 4 + 16 * count
+    let mut name_bytes: Bytes = list.new()
+    for name in names {
+        if !valid_name(name) {
+            return Error("unsupported zone name \(name)")
+        }
+        list.extend(mut name_bytes, string.as_bytes(name))
+    }
+    let mut header: Bytes = list.new()
+    push_be32(mut header, count)
+    let mut payload: Bytes = list.new()
+    let mut records: List[(Bytes, u64)] = []
+    let mut name_at = base
+    for name in names {
+        let mut data: Bytes = list.new()
+        std.file.read(zones, mut data, name) ?=> |_| "cannot read zones/\(name)"
+        let n = list.len(data)
+        if n < 5
+            || n > MAX_RECORD
+            || !(list.slice(data, 0, 5) == b"TZif2" || list.slice(data, 0, 5) == b"TZif3") {
+            return Error("unsupported TZif record \(name)")
+        }
+        let mut at: Option[u64] = None
+        for (seen, pos) in records {
+            if seen == data {
+                at = Some(pos)
+                break
+            }
+        }
+        let pos = match at {
+            Some(p) => p,
+            None => {
+                let p = base + list.len(name_bytes) + list.len(payload)
+                list.extend(mut payload, data)
+                list.push(mut records, (take data, p))
+                p
+            },
+        }
+        push_be32(mut header, name_at)
+        push_be32(mut header, string.byte_len(name))
+        push_be32(mut header, pos)
+        push_be32(mut header, n)
+        name_at += string.byte_len(name)
+    }
+    list.extend(mut header, name_bytes)
+    list.extend(mut header, payload)
+    Ok((take header, count, list.len(records)))
+}
+
+fn byte_literal(data: Bytes) -> String {
+    let mut out = string.with_capacity(4 * list.len(data))
+    for b in data {
+        if b >= 32 && b <= 126 && b != b'"' && b != b'\\' {
+            string.push_char(mut out, option.unwrap(char.from_u32(int.widen(b))))
+        } else {
+            string.push(mut out, "\\x\(std.hex.encode_u64_padded(int.widen(b), 2))")
+        }
+    }
+    take out
+}
+
+fn committed_payload(source: String) -> Result[Bytes, String] {
+    let Some(
+        (_, tail),
+    ) = string.split_once(source, "fn compressed_data() -> Bytes {\n    b\"") else {
+        return Error("packages/tz/\(TARGET): no compressed_data")
+    }
+    let Some((literal, _)) = string.split_once(tail, "\"\n}") else {
+        return Error("packages/tz/\(TARGET): no compressed_data")
+    }
+    let lit = string.as_bytes(literal)
+    let mut compressed: Bytes = list.new()
+    let mut i: u64 = 0
+    while i < list.len(lit) {
+        if lit[i] == b'\\' {
+            let v = std.hex.parse_u64(string.slice(literal, i + 2, i + 4))
+                ?=> |_| "packages/tz/\(TARGET): bad escape"
+            list.push(mut compressed, int.truncate(v))
+            i += 4
+        } else {
+            list.push(mut compressed, lit[i])
+            i += 1
+        }
+    }
+    let mut out: Bytes = list.new()
+    std.flate.decode(mut out, std.flate.Zlib, compressed, MAX_DATA)
+        ?=> |_| "packages/tz/\(TARGET): not a zlib stream"
+    Ok(take out)
+}
+
+fn run(root: Dir, work: String, write: bool) -> Result[String, String] waits {
+    let w = std.dir.narrow(root, work) ?=> |_| "cannot open \(work)"
+    let mut archive: Bytes = list.new()
+    std.file.read(w, mut archive, "tzdata.tar.gz") ?=> |_| "cannot read \(work)/tzdata.tar.gz"
+    if std.sha256.hex(archive) != SHA256 {
+        return Error("tzdata archive SHA-256 differs from the pin")
+    }
+    let mut version = ""
+    std.file.read_string(w, mut version, "version") ?=> |_| "cannot read \(work)/version"
+    if string.trim(version) != VERSION {
+        return Error("tzdata version differs from the pin")
+    }
+    let zones = std.dir.narrow(w, "zones") ?=> |_| "cannot open \(work)/zones"
+    let (data, names, unique) = pack(zones)?
+    if list.len(data) > MAX_DATA {
+        return Error("database exceeds the Hirsel decoder's size limit")
+    }
+    let tz = std.dir.narrow(root, "packages/tz") ?=> |_| "run from the repository root"
+    let summary = "\(VERSION): \(names) names, \(unique) TZif records, \(list.len(data)) bytes unpacked"
+    if !write {
+        let mut old = ""
+        std.file.read_string(tz, mut old, TARGET) ?=> |_| "cannot read packages/tz/\(TARGET)"
+        if !string.contains(old, "fn data_version() -> String {\n    \"\(VERSION)\"\n}") {
+            return Error("packages/tz/\(TARGET) is not tzdata \(VERSION)")
+        }
+        if committed_payload(old)? != data {
+            return Error("packages/tz/\(TARGET) does not hold the packed zic output")
+        }
+        return Ok(summary)
+    }
+    let mut compressed: Bytes = list.new()
+    std.flate.encode(
+        mut compressed,
+        std.flate.Zlib,
+        data,
+        option.unwrap(std.flate.checked_level(9)),
+    )
+    let mut out = "// Generated by tools/tz_data from public-domain IANA tzdata.\n"
+    string.push(mut out, "fn data_version() -> String {\n    \"\(VERSION)\"\n}\n\n")
+    string.push(
+        mut out, "fn compressed_data() -> Bytes {\n    b\"\(byte_literal(compressed))\"\n}\n",
+    )
+    std.file.replace(tz, TARGET, string.as_bytes(out))
+        ?=> |_| "cannot replace packages/tz/\(TARGET)"
+    Ok("\(summary), \(list.len(compressed)) bytes compressed")
+}
+
+pub fn main(argv: Args, root: Dir, err: Stderr) -> Result[(), Exit] waits {
+    let mode = match args.get(argv, 0) {
+        Some(s) => clone(s),
+        None => ""
+    }
+    if args.len(argv) != 2 || (mode != "--check" && mode != "--write") {
+        let _ = stderr.write_line(err, "usage: tz_data --check|--write WORK")
+        return Error(Exit(status: 2))
+    }
+    match run(root, clone(option.unwrap(args.get(argv, 1))), mode == "--write") {
+        Ok(summary) => {
+            let _ = stderr.write_line(err, summary)
+            Ok(())
+        },
+        Error(why) => {
+            let _ = stderr.write_line(err, why)
+            Error(Exit(status: 1))
+        },
+    }
+}

@@ -30,9 +30,17 @@ applies the byte limit to emitted bytes. Both APIs return typed limits.
 
 ## Conformance
 
-Run `python3 packages/xml/xmlconf.py /tmp/ref-xmlconf/xmlconf --inventory skipped.tsv`
-with `hirsel` on PATH, or pass its path with `--hirsel`. The script generates a
-temporary Hirsel law and checks that law under recording and replay.
+Extract the suite under the repository (for example `.xmlconf/xmlconf`), then from the
+repository root stage and run the generated law:
+
+```sh
+hirsel run tools/xmlconf --frozen -- .xmlconf/xmlconf .xmlconf/stage
+hirsel lock .xmlconf/stage
+hirsel test .xmlconf/stage/xml --all --exact hirsel.ai/xml@1/tests/xmlconf --test-timeout 300 --backend direct
+```
+
+`tools/xmlconf` copies this package into the stage, appends the generated law and
+writes `.xmlconf/stage/skipped.tsv` with each skipped test and its reason.
 
 Use the [W3C XML Conformance Test Suite 20130923 archive](https://www.w3.org/XML/Test/xmlts20130923.tar.gz).
 The [suite process](https://www.w3.org/XML/Test/XMLConformanceTS-Process-20031210.html#ownership)

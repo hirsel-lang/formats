@@ -10,10 +10,7 @@
 Hirsel checks the documented refusal at that quote. The upstream JSON
 fixture also differs from the CSV input's phone number.
 
-`spectrum_rows.hirsel` is generated: run `python3 -I fixtures/generate.py` from
-`packages/csv` and prepend its header comment. The CPython rows pasted into
-`laws/csv_laws.hirsel` come from `python3 -I tools/csv_reference.py`.
-
-`spectrum_rows.hirsel` is generated: run `python3 -I fixtures/generate.py` from
-`packages/csv` and prepend its header comment. The CPython rows pasted into
+`spectrum_rows.hirsel` is generated: from the repository root run
+`hirsel run tools/csv_spectrum --frozen`, then
+`hirsel fmt packages/csv/fixtures/spectrum_rows.hirsel`. The CPython rows pasted into
 `laws/csv_laws.hirsel` come from `python3 -I tools/csv_reference.py`.

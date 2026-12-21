@@ -41,10 +41,20 @@ standard release source set. Byte-identical TZif records share one entry.
 A sorted index points into the zlib-compressed archive, and lookup parses
 only the selected record.
 
-Update `VERSION` and `SHA256` in `update_data.py` to the new release. From the
-workspace root, run `python3 packages/tz/update_data.py`. The script checks the
-archive and uses `zic -b slim`. The checked-in data was generated with glibc zic 2.39
-and Python 3.12. Pass `--archive` to use a local copy of the pinned download.
+Update `VERSION` and `SHA256` in `tools/tz_data/main.hirsel` to the new release. From
+the repository root, fetch and compile the release into a work directory, then pack it:
+
+```sh
+mkdir -p .tzwork && cd .tzwork
+curl -fLO https://data.iana.org/time-zones/releases/tzdata2026f.tar.gz && mv tzdata2026f.tar.gz tzdata.tar.gz
+tar -xzf tzdata.tar.gz version africa antarctica asia australasia europe northamerica southamerica etcetera factory backward
+zic -b slim -d zones africa antarctica asia australasia europe northamerica southamerica etcetera factory backward
+cd .. && hirsel run tools/tz_data --frozen -- --write .tzwork
+```
+
+The tool checks the archive's SHA-256 and `version`, packs the zones and compresses
+them with `std.flate`. `--check .tzwork` verifies that the committed database holds
+exactly that packed index. The checked-in data was packed from glibc zic 2.39 output.
 Then review the conformance rows against the new release with
 `hirsel test packages/tz --locked --rerun`.
 

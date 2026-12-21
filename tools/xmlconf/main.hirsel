@@ -1,0 +1,339 @@
+// Stage the XML package's conformance law from the extracted W3C xmlconf 20130923 suite.
+// From the repository root, with the suite extracted under SUITE and DEST a new directory under
+// the repository:
+//   hirsel run tools/xmlconf --frozen -- SUITE DEST
+//   hirsel lock DEST
+//   hirsel test DEST/xml --all --exact hirsel.ai/xml@1/tests/xmlconf --test-timeout 300 --backend direct
+// DEST/skipped.tsv lists each skipped test with its reason.
+
+const LAW: String =
+    "\nfn record_failure(mut failures: String, id: String, complaint: String) {\n    string.push(mut failures, id)\n    string.push(mut failures, \" \")\n    string.push(mut failures, complaint)\n    string.push(mut failures, \"\\n\")\n}\n\nfn reject(mut failures: String, id: String, take input: Bytes) {\n    match xml.parse(take input, xml.defaults()) {\n        Error(Syntax) => {},\n        Error(BadNamespace) => {},\n        Error(BadCharacter) => {},\n        Error(BadEncoding) => {},\n        Error(UnsupportedEncoding) => {},\n        Error(UnknownEntity) => {},\n        Error(DtdForbidden) => {},\n        Error(_) => record_failure(mut failures, id, \"resource limit\"),\n        Ok(_) => record_failure(mut failures, id, \"accepted malformed document\"),\n    }\n}\n\nfn accept(mut failures: String, id: String, take input: Bytes, expected: Option[Bytes]) {\n    match xml.parse(take input, xml.defaults()) {\n        Ok(take doc) => {\n            if let Some(want) = expected {\n                match xml.canonical(doc, xml.defaults()) {\n                    Ok(actual) => {\n                        if actual != want {\n                            record_failure(mut failures, id, \"canonical output mismatch\")\n                        }\n                    },\n                    Error(_) => record_failure(mut failures, id, \"writer error\"),\n                }\n            }\n        },\n        Error(BadEncoding) => record_failure(mut failures, id, \"bad encoding\"),\n        Error(UnsupportedEncoding) => record_failure(mut failures, id, \"unsupported encoding\"),\n        Error(BadNamespace) => record_failure(mut failures, id, \"bad namespace\"),\n        Error(DtdForbidden) => record_failure(mut failures, id, \"DTD refused\"),\n        Error(_) => record_failure(mut failures, id, \"valid input refused\"),\n    }\n}\n"
+
+type Test {
+    attrs: List[(String, String)],
+    base: String
+}
+
+fn attr(t: Test, name: String) -> Option[View[String]] in t {
+    for (k, v) in t.attrs {
+        if k == name {
+            return Some(v)
+        }
+    }
+    None
+}
+
+fn attr_or(t: Test, name: String, default: String) -> String {
+    match attr(t, name) {
+        Some(v) => string.from(v),
+        None => string.from(default),
+    }
+}
+
+fn join(base: String, value: String) -> String {
+    let mut v = string.from(value)
+    while string.ends_with(v, "/") {
+        string.truncate(mut v, string.byte_len(v) - 1)
+    }
+    if string.is_empty(base) {
+        return take v
+    }
+    if string.is_empty(v) {
+        return string.from(base)
+    }
+    "\(base)/\(v)"
+}
+
+fn read(d: Dir, path: String) -> Result[Bytes, String] waits {
+    let mut raw: Bytes = list.new()
+    std.file.read(d, mut raw, path) ?=> |_| "cannot read \(path)"
+    Ok(take raw)
+}
+
+fn text(b: Bytes) -> Result[String, String] {
+    let mut owned: Bytes = list.new()
+    list.extend(mut owned, b)
+    Ok(string.from_utf8(take owned) ?=> |_| "the catalogue is not UTF-8")
+}
+
+/// Every TEST element of the catalogue, with the xml:base path it resolves against.
+fn cases(suite: Dir) -> Result[List[Test], String] waits {
+    let catalogue = read(suite, "xmlconf.xml")?
+    let Some((lo, hi)) = subset(catalogue) else {
+        return Error("xmlconf.xml has no catalogue entity map")
+    }
+    let mut parts: List[(Bytes, Bytes)] = []
+    for (name, path) in entities(part(catalogue, lo, hi)) {
+        let raw = read(suite, text(path)?)?
+        let body = match declaration(raw) {
+            Some((a, b)) => {
+                let mut out = part(raw, 0, a)
+                list.extend(mut out, list.slice(raw, b, list.len(raw)))
+                take out
+            },
+            None => take raw,
+        }
+        list.push(mut parts, (clone(name), take body))
+    }
+    // Inline only the known catalogue fragments; the test DTDs are never read.
+    let mut without = part(catalogue, 0, lo)
+    list.extend(mut without, list.slice(catalogue, hi, list.len(catalogue)))
+    // The 2013 catalogue gives the miscellaneous fragment an obsolete xml:base.
+    let merged = replace_all(
+        expand(without, parts),
+        b"xml:base=\"eduni/namespaces/misc/\"",
+        b"xml:base=\"eduni/misc/\"",
+    )
+    let limits = xml.Limits(
+        max_bytes: 16777216,
+        max_depth: 128,
+        max_attributes: 128,
+        max_name_bytes: 1024,
+        max_steps: 1073741824,
+    )
+    let mut p = xml.reader(take merged, limits) ?=> |_| "cannot read the merged catalogue"
+    let mut bases: List[String] = [""]
+    let mut out: List[Test] = []
+    while let Some(event) = xml.next(mut p) ?=> |_| "the merged catalogue is not well-formed" {
+        match event {
+            Start(e) => {
+                let mut base = clone(bases[list.len(bases) - 1])
+                let mut attrs: List[(String, String)] = []
+                for a in e.attributes {
+                    if a.name.qualified == "xml:base" {
+                        base = join(base, a.value)
+                    }
+                    list.push(mut attrs, (clone(a.name.qualified), clone(a.value)))
+                }
+                if e.name.qualified == "TEST" {
+                    list.push(mut out, Test(attrs: take attrs, base: clone(base)))
+                }
+                list.push(mut bases, take base)
+            },
+            End(_) => {
+                let _ = list.pop(mut bases)
+            },
+            _ => {},
+        }
+    }
+    Ok(take out)
+}
+
+fn words(s: String) -> List[String] {
+    let mut out: List[String] = []
+    let b = string.as_bytes(s)
+    let mut i: u64 = 0
+    while i < list.len(b) {
+        while i < list.len(b) && std.int.is_ascii_whitespace(b[i]) {
+            i += 1
+        }
+        let start = i
+        while i < list.len(b) && !std.int.is_ascii_whitespace(b[i]) {
+            i += 1
+        }
+        if i > start {
+            list.push(mut out, string.from(string.slice(s, start, i)))
+        }
+    }
+    take out
+}
+
+fn has_word(s: String, w: String) -> bool {
+    for x in words(s) {
+        if x == w {
+            return true
+        }
+    }
+    false
+}
+
+fn select(t: Test) -> Option[String] {
+    let kind = attr_or(t, "TYPE", "")
+    let recommendation = attr_or(t, "RECOMMENDATION", "XML1.0")
+    if recommendation == "XML1.1"
+        || recommendation == "NS1.1"
+        || !has_word(attr_or(t, "VERSION", "1.0"), "1.0") {
+        return Some("XML or Namespaces 1.1 only")
+    }
+    if !has_word(attr_or(t, "EDITION", "5"), "5") {
+        return Some("earlier XML edition only")
+    }
+    if kind != "valid" && kind != "not-wf" {
+        return Some("validation-only or discretionary diagnostic")
+    }
+    if kind == "valid" && attr_or(t, "NAMESPACE", "yes") == "no" {
+        return Some("namespace processing disabled")
+    }
+    None
+}
+
+fn literal(data: Bytes) -> String {
+    let mut out = string.with_capacity(2 * list.len(data) + 3)
+    string.push(mut out, "b\"")
+    for b in data {
+        if b == 34 {
+            string.push(mut out, "\\\"")
+        } else if b == 92 {
+            string.push(mut out, "\\\\")
+        } else if b == 9 {
+            string.push(mut out, "\\t")
+        } else if b == 10 {
+            string.push(mut out, "\\n")
+        } else if b == 13 {
+            string.push(mut out, "\\r")
+        } else if b >= 32 && b < 127 {
+            string.push_char(mut out, option.unwrap(char.from_u32(int.widen(b))))
+        } else {
+            string.push(mut out, "\\x\(std.hex.encode_u64_padded(int.widen(b), 2))")
+        }
+    }
+    string.push(mut out, "\"")
+    take out
+}
+
+type Counts {
+    not_wf: u64,
+    not_wf_dtd: u64,
+    valid: u64,
+    trimmed: u64,
+    canonical: u64
+}
+
+fn prepare(
+    root: Dir,
+    suite_path: String,
+    dest_path: String,
+    err: Stderr,
+) -> Result[(), String] waits {
+    let suite = std.dir.narrow(root, suite_path) ?=> |_| "cannot open \(suite_path)"
+    let mut assertions: List[String] = []
+    let mut skips: List[String] = []
+    let mut c = Counts(not_wf: 0, not_wf_dtd: 0, valid: 0, trimmed: 0, canonical: 0)
+    for t in cases(suite)? {
+        let id = attr_or(t, "ID", "")
+        let kind = attr_or(t, "TYPE", "")
+        let uri = attr_or(t, "URI", "")
+        let data = read(suite, join(t.base, uri))?
+        if let Some(reason) = select(t) {
+            list.push(mut skips, "\(reason)\t\(id)\t\(uri)\n")
+            continue
+        }
+        if kind == "not-wf" {
+            list.push(mut assertions, "    reject(mut failures, \"\(id)\", \(literal(data)))")
+            c.not_wf += 1
+            let (probe, _, _) = markup(data)
+            if let Some(_) = doctype(probe) {
+                c.not_wf_dtd += 1
+            }
+            continue
+        }
+        let trimmed = if attr_or(t, "ENTITIES", "none") == "none" {
+            trim_dtd(data)
+        } else {
+            None
+        }
+        let Some(trimmed) = trimmed else {
+            list.push(mut skips, "DTD or external entity required\t\(id)\t\(uri)\n")
+            continue
+        }
+        if list.len(trimmed) != list.len(data) {
+            c.trimmed += 1
+        }
+        let expected = match attr(t, "OUTPUT") {
+            Some(output) => {
+                c.canonical += 1
+                "Some(\(literal(read(suite, join(t.base, output))?)))"
+            },
+            None => "None",
+        }
+        list.push(
+            mut assertions, "    accept(mut failures, \"\(id)\", \(literal(trimmed)), \(expected))",
+        )
+        c.valid += 1
+    }
+    if c.not_wf == 0 || c.valid == 0 || c.canonical == 0 {
+        return Error("catalogue supplied no negative, valid or canonical evidence")
+    }
+    let dest = std.dir.create_dir_all(root, "\(dest_path)/xml")
+        ?=> |_| "cannot create \(dest_path)/xml"
+    let top = std.dir.narrow(root, dest_path) ?=> |_| "cannot open \(dest_path)"
+    list.sort_ordered(mut skips)
+    let mut inventory = "reason\tid\turi\n"
+    for row in skips {
+        string.push(mut inventory, row)
+    }
+    std.file.replace(top, "skipped.tsv", string.as_bytes(inventory))
+        ?=> |_| "cannot write skipped.tsv"
+    std.file.replace(top, "hirsel.hdata", b"pkg_v1.Workspace(members: [\"xml\"])\n")
+        ?=> |_| "cannot write the workspace"
+    let package = std.dir.narrow(root, "packages/xml") ?=> |_| "run from the repository root"
+    let mut entries: List[std.dir.Entry] = list.new()
+    std.dir.list(package, mut entries, None) ?=> |_| "cannot list packages/xml"
+    let mut laws = ""
+    for e in entries {
+        if !string.ends_with(e.name, ".hirsel") && e.name != "hirsel.hdata" {
+            continue
+        }
+        let body = read(package, e.name)?
+        if e.name == "laws.hirsel" {
+            laws = text(body)?
+            continue
+        }
+        std.file.replace(dest, e.name, body) ?=> |_| "cannot write \(e.name)"
+    }
+    string.push(mut laws, LAW)
+    let n = list.len(assertions)
+    let mut index: u64 = 0
+    while index < n {
+        string.push(mut laws, "\nfn batch_\(index)(mut failures: String) {\n")
+        let end = if index + 24 < n {
+            index + 24
+        } else {
+            n
+        }
+        for i in index .. end {
+            if i > index {
+                string.push(mut laws, "\n")
+            }
+            string.push(mut laws, assertions[i])
+        }
+        string.push(mut laws, "\n}\n")
+        index += 24
+    }
+    string.push(
+        mut laws,
+        "\n@test\nfn xmlconf() -> Result[(), ()] {\n    let mut failures = string.new()\n",
+    )
+    index = 0
+    while index < n {
+        string.push(mut laws, "    batch_\(index)(mut failures)\n")
+        index += 24
+    }
+    string.push(
+        mut laws,
+        "    if string.byte_len(failures) != 0 {\n        fail(take failures)\n    }\n    xml_contract()\n}\n",
+    )
+    std.file.replace(dest, "laws.hirsel", string.as_bytes(laws)) ?=> |_| "cannot write laws.hirsel"
+    let total = n + list.len(skips)
+    let _ = stderr.write_line(err, "Selected \(n)/\(total) cases")
+    let _ = stderr.write_line(err, "  canonical comparisons: \(c.canonical)")
+    let _ = stderr.write_line(err, "  not-wf: \(c.not_wf)")
+    let _ = stderr.write_line(err, "  not-wf with DTD: \(c.not_wf_dtd)")
+    let _ = stderr.write_line(err, "  valid: \(c.valid)")
+    let _ = stderr.write_line(err, "  valid with declaration-only DTD removed: \(c.trimmed)")
+    Ok(())
+}
+
+pub fn main(argv: Args, root: Dir, err: Stderr) -> Result[(), Exit] waits {
+    if args.len(argv) != 2 {
+        let _ = stderr.write_line(err, "usage: xmlconf SUITE DEST")
+        return Error(Exit(status: 2))
+    }
+    let suite = clone(option.unwrap(args.get(argv, 0)))
+    let dest = clone(option.unwrap(args.get(argv, 1)))
+    if let Error(why) = prepare(root, suite, dest, err) {
+        let _ = stderr.write_line(err, why)
+        return Error(Exit(status: 1))
+    }
+    Ok(())
+}

@@ -114,6 +114,27 @@ pkg_v1.Lock(
             ),
             edges: ["hirsel.ai/csv@1", "std@1"],
         )),
+        ("local/csv_spectrum@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "tools/csv_spectrum",
+            ),
+            edges: ["std@1"],
+        )),
+        ("local/tz_data@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "tools/tz_data",
+            ),
+            edges: ["std@1"],
+        )),
+        ("local/xmlconf@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "tools/xmlconf",
+            ),
+            edges: ["hirsel.ai/xml@1", "std@1"],
+        )),
         ("std@1", LockRow(
             kind: Toolchain,
             edges: [],
