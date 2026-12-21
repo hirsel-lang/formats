@@ -1355,8 +1355,9 @@ fn write_escaped(mut w: Sink, raw: Bytes, multi: bool) {
             },
             _ => if control_byte(head) {
                 put(mut w, "\\u00")
-                put_byte(mut w, hex_digit(head / 16))
-                put_byte(mut w, hex_digit(head % 16))
+                let (hi, lo) = std.hex.encode_byte(head, true)
+                put_byte(mut w, hi)
+                put_byte(mut w, lo)
             } else {
                 put_byte(mut w, head)
             },
@@ -1370,14 +1371,6 @@ fn write_escaped(mut w: Sink, raw: Bytes, multi: bool) {
             "\""
         },
     )
-}
-
-fn hex_digit(nibble: u8) -> u8 {
-    if nibble < 10 {
-        b'0' + nibble
-    } else {
-        b'A' + nibble - 10
-    }
 }
 
 fn put_digits(mut w: Sink, n: u64) {
