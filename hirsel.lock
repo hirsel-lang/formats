@@ -3,9 +3,9 @@ pkg_v1.Lock(
     packages: [
         ("hirsel.ai/bitpack@1", LockRow(
             kind: Published(
-                version: "1.0.0",
-                root: "sha256:b3e8e586f3208ffd329324b2a2ae9ebd4b8de3484a65cecabd368f1ef94564c9",
-                source: Git(url: "https://github.com/hirsel-lang/bitpack", rev: "135422240986569669f617e3314a9e0f999c4313"),
+                version: "1.1.0",
+                root: "sha256:b6d1d3d7d874d5b52da18e06d1849a47140833cc071ba9ae295b9b292e9f1eb5",
+                source: Git(url: "https://github.com/hirsel-lang/bitpack", rev: "1812eec85a94114793b28c941685089e88cd930a"),
             ),
             edges: ["std@1"],
         )),
@@ -36,6 +36,13 @@ pkg_v1.Lock(
                 dir: "packages/fasta",
             ),
             edges: ["std@1"],
+        )),
+        ("hirsel.ai/formats_example@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "examples/consumer",
+            ),
+            edges: ["hirsel.ai/cbor@1", "hirsel.ai/dotenv@1", "hirsel.ai/fasta@1", "hirsel.ai/ids@1", "hirsel.ai/ini@1", "hirsel.ai/jsonl@1", "hirsel.ai/plist@1", "hirsel.ai/schema_codegen@1", "std@1"],
         )),
         ("hirsel.ai/ids@1", LockRow(
             kind: Member(

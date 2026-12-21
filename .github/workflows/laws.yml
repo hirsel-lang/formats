@@ -18,25 +18,10 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@bc18c7becac5a04de9eb28b0ba5f44f36de7d43b
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@11b0538f2a0a177f1e6dff9fa81c74cca3e28200
     with:
-      allow: '{"packages/tz":"Dir"}'
-      add-paths: |-
-        packages/cbor
-        packages/csv
-        packages/dotenv
-        packages/fasta
-        packages/ids
-        packages/ini
-        packages/json_value
-        packages/jsonl
-        packages/plist
-        packages/schema_codegen
-        packages/toml
-        packages/tz
-        packages/xml
-        packages/yaml
-      paths: |-
+      package-store: vendor
+      paths: |
         packages/cbor
         packages/csv
         packages/dotenv
@@ -52,7 +37,8 @@ jobs:
         packages/xml
         packages/yaml
         examples
-      tests: |-
+        examples/consumer
+      tests: |
         packages/cbor
         packages/csv
         packages/dotenv
@@ -67,4 +53,9 @@ jobs:
         packages/tz
         packages/xml
         packages/yaml
-      checks: tools/check-packed
+        examples/consumer
+      required: |
+        hirsel.ai/cbor@1/cbor_laws/cbor2_generated_rows_decode_to_oracle_shape_and_deterministic_bytes
+        hirsel.ai/cbor@1/cbor_laws/rfc8949_appendix_a_rows_decode_and_canonical_rows_roundtrip
+        hirsel.ai/cbor@1/cbor_laws/rfc8949_two_byte_simple_values_below_32_are_not_well_formed
+      floors: '{"packages/cbor": 10, "packages/csv": 16, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 4, "packages/json_value": 10, "packages/jsonl": 3, "packages/plist": 6, "packages/toml": 3, "packages/tz": 1, "packages/xml": 1, "packages/yaml": 3, "examples/consumer": 1}'

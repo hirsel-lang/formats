@@ -49,20 +49,19 @@ exposed for framing and validation callers.
 ## Verification
 
 ```sh
-for package in cbor csv dotenv fasta ids ini json_value jsonl plist schema_codegen toml tz xml yaml; do
-  hirsel test "packages/$package" --locked --rerun --test-timeout 300 || exit
+for package in packages/* examples/consumer; do
+  hirsel test "$package" --frozen --rerun --test-timeout 300 || exit
+  hirsel audit "$package" --frozen || exit
 done
-tools/check-packed
 ```
 
 The CBOR laws run every RFC 8949 Appendix A row from the pinned
 `cbor/test-vectors` corpus, a 217-row cbor2 differential corpus with
 structural fingerprints, and targeted bounds, malformed-input, tag,
-duplicate-key, map-order and preferred-float cases. `tools/check-packed` packs
-CBOR, dotenv, FASTA, ids, ini, JSON Lines, plist and schema_codegen, runs a downstream example with zero host
-grants and checks the
-recorded `hirsel audit --json` authority card. Each package verdict must remain
-`pure` and every reached export must have empty authority.
+duplicate-key, map-order and preferred-float cases. `examples/consumer`
+builds CBOR, dotenv, FASTA, ids, ini, JSON Lines, plist and schema_codegen from source as a
+downstream package with zero host grants and runs it as a law. `hirsel audit` fails if any
+of them reaches authority beyond its empty ceiling.
 
 See [CBOR fixture provenance and tallies](packages/cbor/fixtures/README.md),
 [CSV fixture provenance](packages/csv/fixtures/README.md),

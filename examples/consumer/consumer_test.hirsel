@@ -1,0 +1,7 @@
+@test
+pub fn consumer_runs_every_member_from_source() -> Result[(), String] {
+    match main() {
+        Ok(()) => Ok(()),
+        Error(Exit(status: s)) => Error("consumer exited \(s)"),
+    }
+}
