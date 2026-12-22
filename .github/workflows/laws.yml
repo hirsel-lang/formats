@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@3500792fc2e122c3dc8c1ab70f0dba36bc0d5c5f
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@de81aaf202f6e4f8bf4fd2fd3b3295b92bf8b273
     with:
       package-store: vendor
       checks: |
@@ -183,3 +183,4 @@ jobs:
         hirsel.ai/xml@1/tests/xmlconf_dtd_refusals
         hirsel.ai/xml@1/tests/xmlconf_malformed_dtd_refusals
         hirsel.ai/xml@1/tests/xmlconf_syntax_refusals
+        hirsel.ai/xml@1/tests/xml_contract
