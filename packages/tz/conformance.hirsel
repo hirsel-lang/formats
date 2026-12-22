@@ -164,3 +164,38 @@ fn tz_variable_rules_match_date() {
         }
     }
 }
+
+/// bug: Take an abbreviation or the season from the wrong type, or lose the names the rules spell out.
+/// oracle: glibc localtime with the same TZ value.
+@test
+fn local_time_matches_the_c_library() {
+    let db = result.unwrap(zone.embedded())
+    let rows: List[
+        (String, i64, i32, bool, String),
+    ] = [
+        ("Europe/Berlin", 1784109600, 7200, true, "CEST"),
+        ("Europe/Berlin", 1797950302, 3600, false, "CET"),
+        ("Europe/Berlin", -776563200, 10800, true, "CEMT"),
+        ("Europe/London", 0, 3600, false, "BST"),
+        ("Asia/Kolkata", 1700000000, 19800, false, "IST"),
+        ("Australia/Lord_Howe", 134346600, 36000, false, "AEST"),
+        ("Australia/Lord_Howe", 1775340000, 37800, false, "+1030"),
+        ("Australia/Lord_Howe", 1767225600, 39600, true, "+11"),
+        ("America/Sao_Paulo", 1797950302, -10800, false, "-03"),
+        ("America/New_York", 2000000000, -14400, true, "EDT"),
+        ("CET-1CEST,M3.5.0,M10.5.0/3", 1784109600, 7200, true, "CEST"),
+        ("NST3:30NDT,M3.2.0,M11.1.0", 1797950302, -12600, false, "NST"),
+        ("<+1030>-10:30<+11>-11,M10.1.0,M4.1.0", 1767225600, 39600, true, "+11"),
+    ]
+    for (name, seconds, east, summer, short) in rows {
+        let z = match zone.rules(name) {
+            Ok(take ruled) => take ruled,
+            Error(_) => result.unwrap(zone.lookup(db, name)),
+        }
+        let at = result.unwrap(zone.local_at(z, instant(seconds, 0)))
+        assert(
+            (clone(name), seconds, at.offset, at.daylight, clone(at.name))
+                == (clone(name), seconds, east, summer, clone(short)),
+        )
+    }
+}

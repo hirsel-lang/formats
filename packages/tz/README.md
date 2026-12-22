@@ -11,6 +11,8 @@ policy.
 
 `tz.zone.to_local(zone, utc)` returns a `std.time.Civil` and
 `tz.zone.offset_at(zone, utc)` returns the offset in seconds east of UTC.
+`tz.zone.local_at(zone, utc)` adds whether it is summer time and the abbreviation,
+such as `CEST`.
 `tz.zone.from_local(zone, civil)` returns `Unique`, `Ambiguous(early, late)`
 or `Gap`. These operations preserve nanoseconds. They return `Range` if a
 result falls outside the calendar supported by `std.time`. A file with

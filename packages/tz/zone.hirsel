@@ -2,7 +2,7 @@
 //!
 //! Loads zones from the embedded IANA `Database` (`embedded`, `lookup`, `version`),
 //! from a directory (`load`), or raw TZif bytes (`parse`), and resolves UTC
-//! offsets and local wall-clock times (`offset_at`, `to_local`, `from_local`).
+//! offsets and local wall-clock times (`offset_at`, `local_at`, `to_local`, `from_local`).
 
 pub type Error =
     Invalid(u64)
@@ -26,7 +26,19 @@ pub type Resolution: key =
 type LocalType: key {
     offset: i32,
     daylight: bool,
-    known: bool
+    known: bool,
+    // Where its abbreviation starts in the zone's `names`.
+    name: u16
+}
+
+/// What clocks show at one moment.
+pub type LocalTime {
+    /// Seconds east of UTC.
+    offset: i32,
+    /// Whether this is summer time.
+    daylight: bool,
+    /// The abbreviation, such as `CEST`.
+    name: String
 }
 
 type Transition {
@@ -37,6 +49,8 @@ type Transition {
 pub opaque type Zone: send {
     changes: List[Transition],
     types: List[LocalType],
+    // The abbreviations, each up to a zero byte.
+    names: Bytes,
     footer: Option[Footer]
 }
 
@@ -90,6 +104,23 @@ fn utc_offset(z: Zone, seconds: i64) -> Result[i32, Error] {
 /// Seconds east of UTC, including historical offsets that are not whole minutes.
 pub fn offset_at(z: Zone, utc: std.time.Timestamp) -> Result[i32, Error] {
     utc_offset(z, std.time.unix_secs(utc))
+}
+
+/// The offset, the season and the abbreviation in force at utc.
+pub fn local_at(z: Zone, utc: std.time.Timestamp) -> Result[LocalTime, Error] {
+    let found = local_type(z, std.time.unix_secs(utc))?
+    if !found.known {
+        return Error(Unspecified)
+    }
+    let start: u64 = int.widen(found.name)
+    let end = option.unwrap_or(
+        std.list.find_byte(z.names, start, list.len(z.names), 0),
+        list.len(z.names),
+    )
+    let Some(name) = string.view_utf8(list.slice(z.names, start, end)) else {
+        return Error(Invalid(start))
+    }
+    Ok(LocalTime(offset: found.offset, daylight: found.daylight, name: clone(name)))
 }
 
 /// Local civil time at utc, with the original nanoseconds. Range if the

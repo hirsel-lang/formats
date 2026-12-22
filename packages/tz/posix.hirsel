@@ -30,7 +30,8 @@ fn expect(raw: Bytes, mut at: u64, byte: u8) -> Result[(), Error] {
     Ok(())
 }
 
-fn designation(raw: Bytes, mut at: u64) -> Result[bool, Error] {
+// Whether the abbreviation names a known time, and where it starts in `names`.
+fn designation(raw: Bytes, mut at: u64, mut names: Bytes) -> Result[(bool, u16), Error] {
     let quoted = next_is(raw, at, b'<')
     if quoted {
         at += 1
@@ -48,10 +49,13 @@ fn designation(raw: Bytes, mut at: u64) -> Result[bool, Error] {
         return Error(Invalid(start))
     }
     let known = list.slice(raw, start, at) != b"-00"
+    let from: u16 = int.narrow(list.len(names))
+    list.append(mut names, list.slice(raw, start, at))
+    list.push(mut names, 0)
     if quoted {
         expect(raw, mut at, b'>')?
     }
-    Ok(known)
+    Ok((known, from))
 }
 
 fn digits(raw: Bytes, mut at: u64, high: u64) -> Result[u64, Error] {
@@ -142,7 +146,12 @@ fn read_rule(raw: Bytes, mut at: u64, extended: bool) -> Result[Rule, Error] {
     Ok(Rule(day, clock))
 }
 
-fn parse_footer(raw: Bytes, start: u64, wire_version: u8) -> Result[Option[Footer], Error] {
+fn parse_footer(
+    raw: Bytes,
+    start: u64,
+    wire_version: u8,
+    mut names: Bytes,
+) -> Result[Option[Footer], Error] {
     let end = list.len(raw)
     if end - start < 2 || raw[start] != b'\n' || raw[end - 1] != b'\n' {
         return Error(Invalid(start))
@@ -153,23 +162,28 @@ fn parse_footer(raw: Bytes, start: u64, wire_version: u8) -> Result[Option[Foote
     if end - start == 2 {
         return Ok(None)
     }
-    match parse_tz_string(list.slice(raw, start + 1, end - 1), wire_version == b'3') {
+    match parse_tz_string(list.slice(raw, start + 1, end - 1), wire_version == b'3', mut names) {
         Ok(parsed) => Ok(Some(parsed)),
         Error(Invalid(at)) => Error(Invalid(start + 1 + at)),
         Error(e) => Error(e),
     }
 }
 
-fn parse_tz_string(raw: Bytes, extended: bool) -> Result[Footer, Error] {
+fn parse_tz_string(raw: Bytes, extended: bool, mut names: Bytes) -> Result[Footer, Error] {
     let end = list.len(raw)
     let mut at = 0u64
-    let standard_known = designation(raw, mut at)?
+    let (standard_known, standard_name) = designation(raw, mut at, mut names)?
     let west = hms(raw, mut at, 24, true)?
-    let standard = LocalType(offset: int.narrow(-west), daylight: false, known: standard_known)
+    let standard = LocalType(
+        offset: int.narrow(-west),
+        daylight: false,
+        known: standard_known,
+        name: standard_name,
+    )
     if at == end {
         return Ok(Footer(standard, season: None))
     }
-    let daylight_known = designation(raw, mut at)?
+    let (daylight_known, daylight_name) = designation(raw, mut at, mut names)?
     let dst_west = if at == end || next_is(raw, at, b',') {
         west - 3600
     } else {
@@ -178,7 +192,12 @@ fn parse_tz_string(raw: Bytes, extended: bool) -> Result[Footer, Error] {
     if at == end {
         return Error(MissingRules)
     }
-    let daylight = LocalType(offset: int.narrow(-dst_west), daylight: true, known: daylight_known)
+    let daylight = LocalType(
+        offset: int.narrow(-dst_west),
+        daylight: true,
+        known: daylight_known,
+        name: daylight_name,
+    )
     expect(raw, mut at, b',')?
     let start = read_rule(raw, mut at, extended)?
     expect(raw, mut at, b',')?
