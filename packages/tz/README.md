@@ -4,7 +4,8 @@
 `Database` to look up multiple zones by name with `tz.zone.lookup(db, name)`.
 `tz.zone.version()` reports the pin. To use other data, call
 `tz.zone.parse(bytes)` or `tz.zone.load(dir, name)` with a zoneinfo directory
-capability. All conversion and parsing code is Hirsel. The optional loader
+capability. `tz.zone.rules(text)` reads the rules a `TZ` variable spells out,
+such as `CET-1CEST,M3.5.0,M10.5.0/3`. All conversion and parsing code is Hirsel. The optional loader
 uses the replayable `std.file` operations and inherits the directory's path
 policy.
 

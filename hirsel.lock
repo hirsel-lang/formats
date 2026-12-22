@@ -88,7 +88,7 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/tz@1", LockRow(
             kind: Member(
-                version: "1.0.2",
+                version: "1.1.0",
                 dir: "packages/tz",
             ),
             edges: ["std@1"],

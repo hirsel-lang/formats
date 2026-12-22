@@ -153,12 +153,13 @@ jobs:
         hirsel.ai/toml@1/conformance/toml_1_0_conformance
         hirsel.ai/toml@1/conformance/toml_output_style
         hirsel.ai/toml@1/conformance/toml_random_documents_round_trip
+        hirsel.ai/tz@1/tests/tz_variable_rules_match_date
         hirsel.ai/tz@1/tests/tzif_zoneinfo_conformance
         hirsel.ai/xml@1/tests/xml_contract
         hirsel.ai/yaml@1/laws/conformance
         hirsel.ai/yaml@1/laws/emitted_text
         hirsel.ai/yaml@1/laws/emitted_trees_read_back
-      floors: '{"packages/cbor": 11, "packages/csv": 16, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 5, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 11, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 5, "packages/plist": 6, "packages/schema_codegen": 5, "packages/toml": 3, "packages/tz": 1, "packages/xml": 1, "packages/yaml": 3}'
+      floors: '{"packages/cbor": 11, "packages/csv": 16, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 5, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 11, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 5, "packages/plist": 6, "packages/schema_codegen": 5, "packages/toml": 3, "packages/tz": 2, "packages/xml": 1, "packages/yaml": 3}'
       # The W3C archive is not vendored, so only the corpus job downloads it.
       setup: |
         if [ "$GITHUB_JOB" = laws ]; then

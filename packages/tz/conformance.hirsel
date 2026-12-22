@@ -90,3 +90,77 @@ fn tzif_zoneinfo_conformance() -> Result[(), ()] {
     }
     Ok(())
 }
+
+/// bug: Misplace a rule's change, take the offset's sign the wrong way round, or swap the seasons of a southern zone.
+/// oracle: GNU date with the same TZ value, and the TZ grammar of POSIX.1-2024.
+@test
+fn tz_variable_rules_match_date() {
+    let rows: List[
+        (String, List[(i64, i32)]),
+    ] = [
+        (
+            "CET-1CEST,M3.5.0,M10.5.0/3",
+            [(1774745999, 3600), (1774746000, 7200), (1792889999, 7200), (1792890000, 3600)],
+        ),
+        (
+            "NST3:30NDT,M3.2.0,M11.1.0",
+            [(1772947799, -12600), (1772947800, -9000), (1793507399, -9000), (1793507400, -12600)],
+        ),
+        (
+            "<+1030>-10:30<+11>-11,M10.1.0,M4.1.0",
+            [
+                (1767225600, 39600),
+                (1775314799, 39600),
+                (1775314800, 37800),
+                (1791041399, 37800),
+                (1791041400, 39600),
+            ],
+        ),
+        ("IST-5:30", [(1767225600, 19800), (1782864000, 19800)]),
+        (
+            "<-02>2<-01>,M3.5.0/-1,M10.5.0/0",
+            [(1774745999, -7200), (1774746000, -3600), (1792889999, -3600), (1792890000, -7200)],
+        ),
+        // Day 60 counted without 29 February, and day 59 counted from zero with it.
+        ("AAA3BBB,J60/0,J300/0", [(1835492399, -10800), (1835492400, -7200), (1803870000, -7200)]),
+        (
+            "AAA3BBB,59/0,300/0",
+            [(1835405999, -10800), (1835406000, -7200), (1803869999, -10800), (1803870000, -7200)],
+        ),
+    ]
+    for (text, moments) in rows {
+        let z = result.unwrap(zone.rules(text))
+        for (seconds, east) in moments {
+            assert(
+                (clone(text), seconds, result.unwrap(zone.offset_at(z, instant(seconds, 0))))
+                    == (clone(text), seconds, east),
+            )
+        }
+    }
+    let newfoundland = result.unwrap(zone.rules("NST3:30NDT,M3.2.0,M11.1.0"))
+    inverse(newfoundland, civil(2026, 3, 8, 2, 30, 0, 0), Gap)
+    inverse(
+        newfoundland,
+        civil(2026, 11, 1, 1, 30, 0, 0),
+        Ambiguous(early: instant(1793505600, 0), late: instant(1793509200, 0)),
+    )
+    assert(result.unwrap(zone.offset_at(result.unwrap(zone.rules("UTC0")), instant(0, 0))) == 0)
+    if let Error(MissingRules) = zone.rules("CET-1CEST") {} else {
+        fail("made up the dates of summer time")
+    }
+    for text in [
+        "",
+        "AB1",
+        "CET",
+        ":UTC0",
+        "Europe/Berlin",
+        "CET-25",
+        "CET-1CEST,M3.5.0",
+        "CET-1CEST,M13.5.0,M10.5.0",
+        "CET-1CEST,M3.5.0,M10.5.0/3x",
+    ] {
+        if let Error(Invalid(_)) = zone.rules(text) {} else {
+            fail("accepted a malformed TZ value")
+        }
+    }
+}

@@ -246,3 +246,15 @@ pub fn parse(raw: Bytes) -> Result[Zone, Error] {
     }
     read_block(raw, second_at + HEADER, second, 8)
 }
+
+/// Reads the rules a `TZ` variable spells out, such as `CET-1CEST,M3.5.0,M10.5.0/3`. Rule times
+/// may be signed and reach 167 hours, as POSIX.1-2024 allows. A summer time without its dates is
+/// `MissingRules`. The name of a zone file is `Invalid`: use `load` or `lookup` for those.
+pub fn rules(text: String) -> Result[Zone, Error] {
+    let raw = string.as_bytes(text)
+    if list.len(raw) > MAX_FOOTER {
+        return Error(Limit)
+    }
+    let footer = parse_tz_string(raw, true)?
+    Ok(Zone(changes: [], types: [footer.standard], footer: Some(footer)))
+}
