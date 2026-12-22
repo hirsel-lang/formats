@@ -16,6 +16,36 @@ fn renders_sorted_decoded_keys_at_every_level() -> Result[(), ()] {
     assert(json_value.stringify_pretty(a) == pretty)
     assert(json_value.stringify_pretty(b) == pretty)
     assert(json_value.equal(a, b))
+    // Seventeen is prime, so each stride visits every key once in a different order.
+    let names = "abcdefghijklmnopq"
+    for count in 0u64 .. 18 {
+        let mut sorted = string.from("{")
+        for i in 0 .. count {
+            string.push(
+                mut sorted,
+                if i == 0 {
+                    "\"k"
+                } else {
+                    ",\"k"
+                },
+            )
+            string.push(mut sorted, string.slice(names, i, i + 1))
+            string.push(mut sorted, "\":\(i)")
+        }
+        string.push(mut sorted, "}")
+        for stride in 1u64 .. 17 {
+            let mut members: Map[String, json_value.JsonValue] = map.new()
+            for step in 0u64 .. 17 {
+                let i = step * stride % 17
+                if i < count {
+                    let mut key = string.from("k")
+                    string.push(mut key, string.slice(names, i, i + 1))
+                    json_value.obj_set_u64(mut members, key, i)
+                }
+            }
+            assert(json_value.stringify_object(members) == sorted)
+        }
+    }
     Ok(())
 }
 

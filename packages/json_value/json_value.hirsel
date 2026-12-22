@@ -186,7 +186,59 @@ fn write_value(w: std.json.Writer, mut out: String, depth: u64, v: JsonValue) {
     }
 }
 
+// Ranking compares every pair of keys, so it only pays on small objects.
+// Sixteen ranks of four bits fill a u64.
+const RANKED_MEMBERS: u64 = 8
+
 fn write_object(w: std.json.Writer, mut out: String, depth: u64, m: Map[String, JsonValue]) {
+    let count = map.len(m)
+    if count > RANKED_MEMBERS {
+        return write_large_object(w, mut out, depth, m)
+    }
+    let ranks = member_ranks(m)
+    std.json.object(
+        w,
+        mut out,
+        depth,
+        fn(ow, mut sink, mut items) {
+            for rank in 0 .. count {
+                let mut rest = ranks
+                for (key, value) in m {
+                    if rest & 15 == rank {
+                        std.json.write_member(ow, mut sink, mut items, key)
+                        write_value(ow, mut sink, items.depth, value)
+                        break
+                    }
+                    rest = rest >> 4
+                }
+            }
+        },
+    )
+}
+
+// Each member's place in key order, four bits per member in iteration order.
+fn member_ranks(m: Map[String, JsonValue]) -> u64 {
+    let mut ranks: u64 = 0
+    let mut unit: u64 = 1
+    for (key, _) in m {
+        let mut other: u64 = 1
+        for (earlier, _) in m {
+            if other == unit {
+                break
+            }
+            if order.compare(earlier, key) == Less {
+                ranks += unit
+            } else {
+                ranks += other
+            }
+            other = other << 4
+        }
+        unit = unit << 4
+    }
+    ranks
+}
+
+fn write_large_object(w: std.json.Writer, mut out: String, depth: u64, m: Map[String, JsonValue]) {
     let mut keys: List[String] = list.with_capacity(map.len(m))
     for (key, _) in m {
         list.push(mut keys, string.from(key))
