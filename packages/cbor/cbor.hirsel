@@ -195,19 +195,6 @@ fn read_indefinite_string(mut r: Read, major: u8, first: u64) -> Result[Bytes, E
     }
 }
 
-fn same_span(input: Bytes, a: (u64, u64), b: (u64, u64)) -> bool {
-    list.slice(input, a.0, a.1) == list.slice(input, b.0, b.1)
-}
-
-fn duplicate_span(input: Bytes, spans: List[(u64, u64)], lo: u64, hi: u64) -> bool {
-    for span in spans {
-        if same_span(input, span, (lo, hi)) {
-            return true
-        }
-    }
-    false
-}
-
 fn take_break(input: Bytes, mut cursor: bitpack.Cursor) -> Result[bool, Error] {
     let at = bitpack.position(cursor)
     if at == list.len(input) {
@@ -286,7 +273,7 @@ fn read_value(input: Bytes, mut r: Read, depth: u64) -> Result[Value, Error] {
         },
         5 => {
             let mut entries: List[Entry] = list.new()
-            let mut spans: List[(u64, u64)] = list.new()
+            let mut keys: Map[Bytes, ()] = map.new()
             let mut remaining = argument
             loop {
                 if indefinite {
@@ -303,10 +290,11 @@ fn read_value(input: Bytes, mut r: Read, depth: u64) -> Result[Value, Error] {
                 let key_start = bitpack.position(r.cursor)
                 let key = read_value(input, mut r, inner_depth)?
                 let key_end = bitpack.position(r.cursor)
-                if duplicate_span(input, spans, key_start, key_end) {
+                let encoded = list.slice(input, key_start, key_end)
+                if map.contains(keys, encoded) {
                     return Error(DuplicateKey(at: key_start))
                 }
-                list.push(mut spans, (key_start, key_end))
+                map.insert(mut keys, clone(encoded), ())
                 let item = read_value(input, mut r, inner_depth)?
                 list.push(mut entries, Entry(key: take key, value: take item))
             }

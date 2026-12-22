@@ -72,6 +72,7 @@ jobs:
         packages/xml
         packages/yaml
       required: |
+        hirsel.ai/cbor@1/cbor_laws/a_map_of_many_keys_decodes_within_the_default_limits
         hirsel.ai/cbor@1/cbor_laws/caller_bounds_are_enforced
         hirsel.ai/cbor@1/cbor_laws/cbor2_generated_rows_decode_to_oracle_shape_and_deterministic_bytes
         hirsel.ai/cbor@1/cbor_laws/duplicate_map_keys_are_refused
@@ -118,6 +119,7 @@ jobs:
         hirsel.ai/ids@1/laws/monotonic
         hirsel.ai/ids@1/laws/spelling_and_variants
         hirsel.ai/ini@1/laws/bom_line_endings_and_strict_errors
+        hirsel.ai/ini@1/laws/many_keys_and_sections_parse_within_the_default_limits
         hirsel.ai/ini@1/laws/mutation_deterministic_formatting_and_roundtrip
         hirsel.ai/ini@1/laws/parse_sections_delimiters_comments_and_order
         hirsel.ai/ini@1/laws/typed_accessors_bool_and_int
@@ -156,7 +158,7 @@ jobs:
         hirsel.ai/yaml@1/laws/conformance
         hirsel.ai/yaml@1/laws/emitted_text
         hirsel.ai/yaml@1/laws/emitted_trees_read_back
-      floors: '{"packages/cbor": 10, "packages/csv": 16, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 4, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 11, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 5, "packages/plist": 6, "packages/schema_codegen": 5, "packages/toml": 3, "packages/tz": 1, "packages/xml": 1, "packages/yaml": 3}'
+      floors: '{"packages/cbor": 11, "packages/csv": 16, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 5, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 11, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 5, "packages/plist": 6, "packages/schema_codegen": 5, "packages/toml": 3, "packages/tz": 1, "packages/xml": 1, "packages/yaml": 3}'
       # The W3C archive is not vendored, so only the corpus job downloads it.
       setup: |
         if [ "$GITHUB_JOB" = laws ]; then

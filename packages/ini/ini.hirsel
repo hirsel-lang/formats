@@ -170,13 +170,20 @@ fn find_section_index(doc: Document, name: String) -> Option[u64] noalloc {
     None
 }
 
+/// Where the document being parsed holds each section, and each key of each section.
+type Index {
+    sections: Map[String, u64],
+    keys: List[Map[String, u64]],
+}
+
 fn ensure_section(
     mut doc: Document,
+    mut index: Index,
     name: String,
     max_sections: u64,
     line: u64,
 ) -> Result[u64, Error] {
-    if let Some(idx) = find_section_index(doc, name) {
+    if let Some(idx) = map.get(index.sections, name) {
         return Ok(idx)
     }
     if list.len(doc.sections) >= max_sections {
@@ -184,18 +191,19 @@ fn ensure_section(
     }
     let idx = list.len(doc.sections)
     list.push(mut doc.sections, Section(name: string.from(name), entries: list.new()))
+    map.insert(mut index.sections, string.from(name), idx)
+    list.push(mut index.keys, map.new())
     Ok(idx)
 }
 
-fn put_entry(mut sec: Section, take key: String, take value: String) -> bool {
+fn put_entry(mut sec: Section, take key: String, take value: String) {
     for i in 0u64 .. list.len(sec.entries) {
         if sec.entries[i].key == key {
             sec.entries[i].value = take value
-            return false
+            return
         }
     }
     list.push(mut sec.entries, Entry(key: take key, value: take value))
-    true
 }
 
 fn parse_section_header(b: Bytes, start_at: u64, line: u64) -> Result[(String, u64, u64), Error] {
@@ -389,6 +397,7 @@ pub fn parse_bytes_with(input: Bytes, limits: Limits) -> Result[Document, Error]
         return Error(Error(line: 1, reason: InvalidUtf8))
     }
     let mut doc = new()
+    let mut index = Index(sections: map.new(), keys: list.new())
     let mut current_section: Option[u64] = None
     let mut total_entries = 0u64
     let mut at = 0u64
@@ -416,7 +425,7 @@ pub fn parse_bytes_with(input: Bytes, limits: Limits) -> Result[Document, Error]
         }
         if input[at] == b'[' {
             let (name, next_at, next_line) = parse_section_header(input, at, line)?
-            let idx = ensure_section(mut doc, name, limits.max_sections, line)?
+            let idx = ensure_section(mut doc, mut index, name, limits.max_sections, line)?
             current_section = Some(idx)
             at = next_at
             line = next_line
@@ -468,7 +477,7 @@ pub fn parse_bytes_with(input: Bytes, limits: Limits) -> Result[Document, Error]
         let sec_idx = match current_section {
             Some(idx) => idx,
             None => {
-                let idx = ensure_section(mut doc, "", limits.max_sections, start_line)?
+                let idx = ensure_section(mut doc, mut index, "", limits.max_sections, start_line)?
                 current_section = Some(idx)
                 idx
             },
@@ -476,8 +485,12 @@ pub fn parse_bytes_with(input: Bytes, limits: Limits) -> Result[Document, Error]
         if total_entries >= limits.max_entries {
             return Error(Error(line: start_line, reason: EntryLimit))
         }
-        let added = put_entry(mut doc.sections[sec_idx], take key, take value)
-        if added {
+        if let Some(i) = map.get(index.keys[sec_idx], key) {
+            doc.sections[sec_idx].entries[i].value = take value
+        } else {
+            let i = list.len(doc.sections[sec_idx].entries)
+            map.insert(mut index.keys[sec_idx], clone(key), i)
+            list.push(mut doc.sections[sec_idx].entries, Entry(key: take key, value: take value))
             total_entries += 1
         }
         at = next_at
@@ -616,7 +629,7 @@ pub fn set(mut doc: Document, section_name: String, key: String, value: String) 
             i
         },
     }
-    let _ = put_entry(mut doc.sections[idx], string.from(key), string.from(value))
+    put_entry(mut doc.sections[idx], string.from(key), string.from(value))
 }
 
 /// Removes `(section, key)` if present and returns whether a key was removed.

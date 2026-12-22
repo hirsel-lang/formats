@@ -170,3 +170,32 @@ fn mutation_deterministic_formatting_and_roundtrip() -> Result[(), ()] {
     assert(ini.format(bad_key) == Error(ini.Error(line: 2, reason: InvalidKey)))
     Ok(())
 }
+
+// The default limits admit both documents, so finding a repeated key or section must not scan
+// every earlier one.
+@test
+fn many_keys_and_sections_parse_within_the_default_limits() -> Result[(), ()] {
+    let mut keys = string.new()
+    for i in 0u64 .. 65535 {
+        string.push(mut keys, "k\(i)=1\n")
+    }
+    string.push(mut keys, "k65534=2\nk65535=1\n")
+    let doc = result.unwrap(ini.parse(keys))
+    let entries = option.unwrap(ini.section(doc, "")).entries
+    assert(list.len(entries) == 65536)
+    assert(entries[0].value == "1" && entries[65534].value == "2")
+    string.push(mut keys, "k65536=1\n")
+    assert(ini.parse(keys) == Error(ini.Error(line: 65538, reason: EntryLimit)))
+    let mut sections = string.new()
+    for i in 0u64 .. 4096 {
+        string.push(mut sections, "[s\(i)]\n")
+    }
+    for _ in 0u64 .. 100000 {
+        string.push(mut sections, "[s4095]\n")
+    }
+    string.push(mut sections, "k=1\n")
+    let nested = result.unwrap(ini.parse(sections))
+    assert(ini.get(nested, "s4095", "k") == Some("1"))
+    assert(list.len(ini.sections(nested)) == 4096)
+    Ok(())
+}

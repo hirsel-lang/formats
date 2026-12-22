@@ -8,6 +8,29 @@ fn duplicate_map_keys_are_refused() -> Result[(), String] {
     }
 }
 
+// The default limits admit this map, so its key check must not compare every pair of keys.
+@test
+fn a_map_of_many_keys_decodes_within_the_default_limits() -> Result[(), String] {
+    let count: u32 = 174000
+    let mut input: Bytes = [0xba]
+    list.put_word_be(mut input, count)
+    for i in 0u32 .. count {
+        list.push(mut input, 0x1a)
+        list.put_word_be(mut input, i + 65536)
+        list.push(mut input, 0)
+    }
+    assert(cbor.well_formed(input, cbor.limits()), "distinct keys were refused")?
+    let last = list.len(input) - 6
+    for i in 0u64 .. 5 {
+        input[last + i] = input[5 + i]
+    }
+    if let Error(DuplicateKey(at)) = cbor.decode(input, cbor.limits()) {
+        assert(at == last, "the repeated key was reported at the wrong offset")
+    } else {
+        Error(string.from("a repeated key after many keys was accepted"))
+    }
+}
+
 @test
 fn rfc8949_appendix_a_rows_decode_and_canonical_rows_roundtrip() -> Result[(), String] {
     let mut refused = 0u64
