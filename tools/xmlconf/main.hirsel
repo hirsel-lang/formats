@@ -3,7 +3,7 @@
 // the repository:
 //   hirsel run tools/xmlconf --frozen -- SUITE DEST
 //   hirsel lock DEST
-//   hirsel test DEST/xml --all --exact hirsel.ai/xml@1/tests/xmlconf --test-timeout 300 --backend direct
+//   hirsel test DEST/xml --all --exact hirsel.ai/xml@1/tests/xmlconf --test-timeout 300
 // DEST/skipped.tsv lists each skipped test with its reason.
 
 const LAW: String =

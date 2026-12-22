@@ -36,7 +36,7 @@ repository root stage and run the generated law:
 ```sh
 hirsel run tools/xmlconf --frozen -- .xmlconf/xmlconf .xmlconf/stage
 hirsel lock .xmlconf/stage
-hirsel test .xmlconf/stage/xml --all --exact hirsel.ai/xml@1/tests/xmlconf --test-timeout 300 --backend direct
+hirsel test .xmlconf/stage/xml --all --exact hirsel.ai/xml@1/tests/xmlconf --test-timeout 300
 ```
 
 `tools/xmlconf` copies this package into the stage, appends the generated law and
