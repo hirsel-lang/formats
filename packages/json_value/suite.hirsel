@@ -1,0 +1,63 @@
+// JSONTestSuite (nst/JSONTestSuite 1ef36fa01286573e846ac449e8683f8833c5b26a, MIT) read from the
+// vendored files at test time. fixtures/json_test_suite/README.md defines expected.tsv.
+
+/// Every upstream file has one expected row, and every row has its file.
+@test
+fn json_test_suite(suite: Dir) -> Result[(), String] waits {
+    let mut table = string.new()
+    std.file.read_string_bounded(suite, mut table, "expected.tsv", 65536)
+        ?=> |_| "expected.tsv: unreadable"
+    let mut left: Map[String, bool] = map.new()
+    let mut entries: List[std.dir.Entry] = list.new()
+    std.dir.list(suite, mut entries, Some("test_parsing")) ?=> |_| "test_parsing: unlistable"
+    for e in entries {
+        map.put(mut left, clone(e.name), true)
+    }
+    let mut at = 0u64
+    while let Some((line, next)) = std.string.next_line(table, at) {
+        at = next
+        let Some((name, rest)) = std.string.split_once(line, "\t") else {
+            return Error("expected.tsv: \(line)")
+        }
+        let Some((outcome, canonical)) = std.string.split_once(rest, "\t") else {
+            return Error("expected.tsv: \(line)")
+        }
+        let file = "\(name).json"
+        if map.remove(mut left, file) == None {
+            return Error("\(name): not in test_parsing")
+        }
+        let mut raw: Bytes = list.new()
+        std.file.read_bounded(suite, mut raw, "test_parsing/\(file)", 262144)
+            ?=> |_| "\(name): unreadable"
+        let Ok(source) = string.from_utf8(take raw) else {
+            if outcome != "utf8" {
+                return Error("\(name): not UTF-8")
+            }
+            continue
+        }
+        let got = match json_value.parse(source) {
+            Ok(value) => {
+                let text = json_value.stringify(value)
+                if outcome == "ok" && text != canonical {
+                    return Error("\(name): rendered \(text)")
+                }
+                "ok"
+            },
+            Error(Syntax(at)) => if at <= string.byte_len(source) {
+                "syntax"
+            } else {
+                "an offset past the input"
+            },
+            Error(NotFinite(_)) => "range",
+            Error(Depth) => "depth",
+            Error(_) => "a resource refusal",
+        }
+        if got != outcome {
+            return Error("\(name): expected \(outcome), got \(got)")
+        }
+    }
+    for (name, _) in left {
+        return Error("\(name): no expected row")
+    }
+    Ok(())
+}

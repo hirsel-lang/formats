@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -60,8 +63,8 @@ jobs:
         packages/fasta
         packages/ids
         packages/ini
-        packages/json_value
-        packages/jsonl
+        packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite
+        packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite
         packages/plist
         packages/schema_codegen
         packages/toml
@@ -69,7 +72,112 @@ jobs:
         packages/xml
         packages/yaml
       required: |
+        hirsel.ai/cbor@1/cbor_laws/caller_bounds_are_enforced
         hirsel.ai/cbor@1/cbor_laws/cbor2_generated_rows_decode_to_oracle_shape_and_deterministic_bytes
+        hirsel.ai/cbor@1/cbor_laws/duplicate_map_keys_are_refused
+        hirsel.ai/cbor@1/cbor_laws/known_tag_accessors_never_interpret_unknown_tags
+        hirsel.ai/cbor@1/cbor_laws/malformed_inputs_have_typed_errors
+        hirsel.ai/cbor@1/cbor_laws/map_keys_sort_by_encoded_bytes_and_duplicate_construction_is_refused
+        hirsel.ai/cbor@1/cbor_laws/preferred_float_encoding_narrows_only_exact_values
         hirsel.ai/cbor@1/cbor_laws/rfc8949_appendix_a_rows_decode_and_canonical_rows_roundtrip
         hirsel.ai/cbor@1/cbor_laws/rfc8949_two_byte_simple_values_below_32_are_not_well_formed
-      floors: '{"packages/cbor": 10, "packages/csv": 16, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 4, "packages/json_value": 10, "packages/jsonl": 3, "packages/plist": 6, "packages/toml": 3, "packages/tz": 1, "packages/xml": 1, "packages/yaml": 3}'
+        hirsel.ai/cbor@1/cbor_laws/text_string_chunks_must_each_be_valid_utf8
+        hirsel.ai/csv@1/csv_laws/bad_read_cr
+        hirsel.ai/csv@1/csv_laws/bad_read_lf
+        hirsel.ai/csv@1/csv_laws/bad_read_non_ascii
+        hirsel.ai/csv@1/csv_laws/bad_read_quote
+        hirsel.ai/csv@1/csv_laws/bad_write_delimiter
+        hirsel.ai/csv@1/csv_laws/binary_field
+        hirsel.ai/csv@1/csv_laws/csv_spectrum
+        hirsel.ai/csv@1/csv_laws/every_split
+        hirsel.ai/csv@1/csv_laws/field_markers_cross_blocks
+        hirsel.ai/csv@1/csv_laws/go_reader
+        hirsel.ai/csv@1/csv_laws/go_writer
+        hirsel.ai/csv@1/csv_laws/invalid_utf8_is_atomic
+        hirsel.ai/csv@1/csv_laws/python_reader
+        hirsel.ai/csv@1/csv_laws/python_writer
+        hirsel.ai/csv@1/csv_laws/raw_quoted_span
+        hirsel.ai/csv@1/csv_laws/writer_round_trip
+        hirsel.ai/dotenv@1/laws/deterministic_formatting_and_roundtrip
+        hirsel.ai/dotenv@1/laws/dotenvy_vectors_and_escapes
+        hirsel.ai/dotenv@1/laws/motdotla_dotenv_vectors
+        hirsel.ai/dotenv@1/laws/motdotla_multiline_bom_and_line_endings
+        hirsel.ai/dotenv@1/laws/pure_expansion_and_cycle_detection
+        hirsel.ai/dotenv@1/laws/strict_parse_errors_and_line_numbers
+        hirsel.ai/fasta@1/laws/default_sixty_columns_and_final_fragment
+        hirsel.ai/fasta@1/laws/eof_and_empty_streams
+        hirsel.ai/fasta@1/laws/every_split_and_single_bytes
+        hirsel.ai/fasta@1/laws/limit_counts_payload_across_lines_and_resets_at_each_header
+        hirsel.ai/fasta@1/laws/refuse_unframed_data_and_bare_cr
+        hirsel.ai/fasta@1/laws/wrap_across_buffers_and_records
+        hirsel.ai/fasta@1/laws/writer_refusals_are_atomic
+        hirsel.ai/ids@1/laws/appendix_a
+        hirsel.ai/ids@1/laws/canonical
+        hirsel.ai/ids@1/laws/crockford
+        hirsel.ai/ids@1/laws/generation
+        hirsel.ai/ids@1/laws/monotonic
+        hirsel.ai/ids@1/laws/spelling_and_variants
+        hirsel.ai/ini@1/laws/bom_line_endings_and_strict_errors
+        hirsel.ai/ini@1/laws/mutation_deterministic_formatting_and_roundtrip
+        hirsel.ai/ini@1/laws/parse_sections_delimiters_comments_and_order
+        hirsel.ai/ini@1/laws/typed_accessors_bool_and_int
+        hirsel.ai/json_value@1/laws/allocation_refusals_return_capacity_and_no_partial_tree
+        hirsel.ai/json_value@1/laws/clone_keeps_nested_values_independent
+        hirsel.ai/json_value@1/laws/depth_counts_containers_and_refuses_the_next
+        hirsel.ai/json_value@1/laws/duplicate_decoded_keys_keep_the_last_value
+        hirsel.ai/json_value@1/laws/equality_compares_number_spellings_without_rounding
+        hirsel.ai/json_value@1/laws/escapes_controls_and_decodes_surrogate_pairs
+        hirsel.ai/json_value@1/laws/json_test_suite
+        hirsel.ai/json_value@1/laws/malformed_inputs_are_refused_with_offsets
+        hirsel.ai/json_value@1/laws/number_builders_validate_and_preserve_spelling
+        hirsel.ai/json_value@1/laws/parsed_numbers_keep_the_original_token
+        hirsel.ai/json_value@1/laws/renders_sorted_decoded_keys_at_every_level
+        hirsel.ai/jsonl@1/laws/boundaries_and_atomic_records
+        hirsel.ai/jsonl@1/laws/every_chunk_boundary
+        hirsel.ai/jsonl@1/laws/json_test_suite_at_every_split
+        hirsel.ai/jsonl@1/laws/json_test_suite_records_share_a_stream
+        hirsel.ai/jsonl@1/laws/physical_lines_and_blank_policy
+        hirsel.ai/plist@1/laws/archive_and_unicode
+        hirsel.ai/plist@1/laws/corrupt_tables_and_payloads
+        hirsel.ai/plist@1/laws/external_documents
+        hirsel.ai/plist@1/laws/scalar_wire_encodings
+        hirsel.ai/plist@1/laws/wider_tables_and_shared_objects
+        hirsel.ai/plist@1/laws/xml_structure_and_escaping
+        hirsel.ai/schema_codegen@1/laws/identifiers_lowering_keywords_and_collisions
+        hirsel.ai/schema_codegen@1/laws/schema_evolution_merging_and_qualification
+        hirsel.ai/schema_codegen@1/laws/source_declarations_and_types
+        hirsel.ai/schema_codegen@1/laws/source_errors_generic_clash_and_empty
+        hirsel.ai/schema_codegen@1/laws/tokens_generation_and_escaping
+        hirsel.ai/toml@1/conformance/toml_1_0_conformance
+        hirsel.ai/toml@1/conformance/toml_output_style
+        hirsel.ai/toml@1/conformance/toml_random_documents_round_trip
+        hirsel.ai/tz@1/tests/tzif_zoneinfo_conformance
+        hirsel.ai/xml@1/tests/xml_contract
+        hirsel.ai/yaml@1/laws/conformance
+        hirsel.ai/yaml@1/laws/emitted_text
+        hirsel.ai/yaml@1/laws/emitted_trees_read_back
+      floors: '{"packages/cbor": 10, "packages/csv": 16, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 4, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 11, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 5, "packages/plist": 6, "packages/schema_codegen": 5, "packages/toml": 3, "packages/tz": 1, "packages/xml": 1, "packages/yaml": 3}'
+      # The W3C archive is not vendored, so only the corpus job downloads it.
+      setup: |
+        if [ "$GITHUB_JOB" = laws ]; then
+          exit 0
+        fi
+        archive="$RUNNER_TEMP/xmlts20130923.tar.gz"
+        curl --fail --silent --show-error --location --retry 3 -o "$archive" https://www.w3.org/XML/Test/xmlts20130923.tar.gz
+        echo "9b61db9f5dbffa545f4b8d78422167083a8568c59bd1129f94138f936cf6fc1f  $archive" | sha256sum --check --strict
+        mkdir .xmlconf
+        tar -xzf "$archive" -C .xmlconf --no-same-owner
+        hirsel run tools/xmlconf --frozen --package-store vendor -- .xmlconf/xmlconf .xmlconf/stage 2> .xmlconf/counts.txt
+        {
+          cat .xmlconf/counts.txt
+          echo "Skipped:"
+          tail -n +2 .xmlconf/stage/skipped.tsv | cut -f1 | sort | uniq -c
+        } | sed 's/^/    /' | tee -a "$GITHUB_STEP_SUMMARY"
+        hirsel lock .xmlconf/stage
+      corpus: .xmlconf/stage/xml
+      corpus-timeout: 300
+      corpus-required: |
+        hirsel.ai/xml@1/tests/xmlconf_canonical_output
+        hirsel.ai/xml@1/tests/xmlconf_dtd_refusals
+        hirsel.ai/xml@1/tests/xmlconf_malformed_dtd_refusals
+        hirsel.ai/xml@1/tests/xmlconf_syntax_refusals

@@ -1,0 +1,174 @@
+// The JSONTestSuite inputs and expected.tsv vendored by json_value, read as JSON Lines. See
+// ../json_value/fixtures/json_test_suite/README.md.
+
+type Case {
+    name: String,
+    input: Bytes,
+    outcome: String,
+    canonical: String,
+}
+
+fn load(suite: Dir) -> Result[List[Case], String] waits {
+    let mut table = string.new()
+    std.file.read_string_bounded(suite, mut table, "expected.tsv", 65536)
+        ?=> |_| "expected.tsv: unreadable"
+    let mut out: List[Case] = list.new()
+    let mut at = 0u64
+    while let Some((line, next)) = std.string.next_line(table, at) {
+        at = next
+        let Some((name, rest)) = std.string.split_once(line, "\t") else {
+            return Error("expected.tsv: \(line)")
+        }
+        let Some((outcome, canonical)) = std.string.split_once(rest, "\t") else {
+            return Error("expected.tsv: \(line)")
+        }
+        let mut input: Bytes = list.new()
+        std.file.read_bounded(suite, mut input, "test_parsing/\(name).json", 262144)
+            ?=> |_| "\(name): unreadable"
+        list.push(
+            mut out,
+            Case(
+                name: string.from(name),
+                input: take input,
+                outcome: string.from(outcome),
+                canonical: string.from(canonical),
+            ),
+        )
+    }
+    if list.is_empty(out) {
+        return Error("expected.tsv: empty")
+    }
+    Ok(take out)
+}
+
+/// What the framing rules make of a case. An LF inside the text ends a record early, so
+/// the first line of those inputs is an incomplete value; a final LF only ends the record.
+fn framed(c: Case) -> String {
+    let n = list.len(c.input)
+    if n == 0 {
+        return "empty"
+    }
+    for i in 0u64 .. n - 1 {
+        if c.input[i] == b'\n' {
+            return "syntax"
+        }
+    }
+    let mut blank = true
+    for b in c.input {
+        blank = blank && (b == b' ' || b == b'\t' || b == b'\n')
+    }
+    if blank {
+        "blank"
+    } else {
+        clone(c.outcome)
+    }
+}
+
+fn read_split(c: Case, cuts: List[u64], options: jsonl.Options) -> Result[(), String] {
+    let mut d = jsonl.decoder(options)
+    let mut values: List[json_value.JsonValue] = list.new()
+    let mut start = 0u64
+    let mut outcome: Result[(), jsonl.Error] = Ok(())
+    for cut in cuts {
+        if result.is_ok(outcome) {
+            outcome = jsonl.feed(mut d, list.slice(c.input, start, cut), mut values)
+        }
+        start = cut
+    }
+    if result.is_ok(outcome) {
+        outcome = jsonl.finish(mut d, mut values)
+    }
+    let got = match outcome {
+        Ok(_) => if list.is_empty(values) {
+            "empty"
+        } else {
+            "ok"
+        },
+        Error(e) => {
+            if e.line != 1 || !list.is_empty(values) {
+                return Error("\(c.name): refused on line \(e.line)")
+            }
+            match e.reason {
+                Blank => "blank",
+                LineLimit => "line limit",
+                DepthLimit => "depth",
+                InvalidUtf8 => "utf8",
+                BareCr => "bare CR",
+                Json(Syntax(_)) => "syntax",
+                Json(NotFinite(_)) => "range",
+                Json(_) => "another JSON refusal",
+                Closed => "closed",
+            }
+        },
+    }
+    let want = framed(c)
+    if got != want {
+        return Error("\(c.name): expected \(want), got \(got)")
+    }
+    if got == "ok" && (list.len(values) != 1 || json_value.stringify(values[0]) != c.canonical) {
+        return Error("\(c.name): wrong value")
+    }
+    Ok(())
+}
+
+/// Every two-chunk split of each input, and one byte at a time. The inputs of 100000 bytes
+/// and more get one split.
+@test
+fn json_test_suite_at_every_split(suite: Dir) -> Result[(), String] waits {
+    for c in load(suite)? {
+        let n = list.len(c.input)
+        if n >= 100000 {
+            read_split(c, [n / 2, n], jsonl.defaults())?
+            continue
+        }
+        let mut each: List[u64] = list.new()
+        for cut in 0u64 .. n + 1 {
+            read_split(c, [cut, n], jsonl.defaults())?
+            list.push(mut each, cut)
+        }
+        read_split(c, each, jsonl.defaults())?
+    }
+    Ok(())
+}
+
+/// Each accepted single-line input as one record of a stream, at its exact byte limit.
+@test
+fn json_test_suite_records_share_a_stream(suite: Dir) -> Result[(), String] waits {
+    let mut stream: Bytes = list.new()
+    let mut expected: Bytes = list.new()
+    let mut widest = 0u64
+    for c in load(suite)? {
+        if framed(c) != "ok" {
+            continue
+        }
+        let n = if c.input[list.len(c.input) - 1] == b'\n' {
+            list.len(c.input) - 1
+        } else {
+            list.len(c.input)
+        }
+        let mut options = jsonl.defaults()
+        options.line_bytes = n
+        read_split(c, [list.len(c.input)], options)?
+        options.line_bytes = n - 1
+        let Error(jsonl.Error(line: 1, reason: LineLimit)) = jsonl.decode(c.input, options) else {
+            return Error("\(c.name): read past line_bytes")
+        }
+        widest = std.order.max(widest, n)
+        list.append(mut stream, list.slice(c.input, 0, n))
+        list.append(mut stream, b"\r\n")
+        list.append(mut expected, string.as_bytes(c.canonical))
+        list.push(mut expected, b'\n')
+    }
+    let mut options = jsonl.defaults()
+    options.line_bytes = widest
+    let Ok(values) = jsonl.decode(stream, options) else {
+        return Error("the joined records were refused")
+    }
+    let Ok(written) = jsonl.encode(values, jsonl.defaults()) else {
+        return Error("the joined records were not written")
+    }
+    if written != expected {
+        return Error("the joined records differ")
+    }
+    Ok(())
+}

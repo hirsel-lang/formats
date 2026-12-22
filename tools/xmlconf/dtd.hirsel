@@ -207,7 +207,7 @@ pub fn markup(data: Bytes) -> (Bytes, u64, u64) {
     (part(data, 0, n), 1, 0)
 }
 
-/// The first `<!DOCTYPE` outside comments and processing instructions.
+/// The first `<!DOCTYPE` outside comments, processing instructions and CDATA sections.
 pub fn doctype(data: Bytes) -> Option[u64] {
     let n = list.len(data)
     let mut i: u64 = 0
@@ -220,6 +220,11 @@ pub fn doctype(data: Bytes) -> Option[u64] {
         } else if at_bytes(data, i, b"<?") {
             if let Some(end) = find_bytes(data, i + 2, b"?>") {
                 i = end + 2
+                continue
+            }
+        } else if at_bytes(data, i, b"<![CDATA[") {
+            if let Some(end) = find_bytes(data, i + 9, b"]]>") {
+                i = end + 3
                 continue
             }
         } else if at_bytes(data, i, b"<!DOCTYPE") {

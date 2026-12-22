@@ -147,31 +147,158 @@ fn push_fingerprint(mut out: String, value: cbor.Value) {
     }
 }
 
+// fixtures/README.md maps these rows to upstream. The widest limits make every declared length
+// reach the reader instead of a limit.
 @test
 fn malformed_inputs_have_typed_errors() -> Result[(), String] {
-    if let Error(Truncated(..)) = cbor.decode(unhex("18"), cbor.limits()) {} else {
-        return Error(string.from("truncation did not return Truncated"))
+    let widest = cbor.Limits(
+        input_bytes: 18446744073709551615,
+        depth: 128,
+        items: 18446744073709551615,
+        string_bytes: 18446744073709551615,
+    )
+    for hex in [
+        "",
+        "c0",
+        "7f61",
+        "18",
+        "19",
+        "1a",
+        "1b",
+        "1901",
+        "1a0102",
+        "1b01020304050607",
+        "38",
+        "58",
+        "78",
+        "98",
+        "9a01ff00",
+        "b8",
+        "d8",
+        "f8",
+        "f900",
+        "fa0000",
+        "fb000000",
+        "41",
+        "61",
+        "5affffffff00",
+        "5bffffffffffffffff010203",
+        "7affffffff00",
+        "7b7fffffffffffffff010203",
+        "81",
+        "818181818181818181",
+        "8200",
+        "a1",
+        "a20102",
+        "a100",
+        "5f4100",
+        "7f6100",
+        "9f",
+        "9f0102",
+        "bf",
+        "819f",
+        "9f8000",
+        "9f9f9f9f9fffffffff",
+        "9f819f819f9fffffff",
+        "9b0000303030303030",
+        "9b000081313132323333",
+        "5bcf30303030303030cfd697829782",
+        "bbcf30303030303030cfd697829782",
+    ] {
+        let input = unhex(hex)
+        if let Error(Truncated(..)) = cbor.decode(input, widest) {} else {
+            return Error("\(hex) is not Truncated")
+        }
+        assert(!cbor.well_formed(input, widest), hex)?
     }
-    if let Error(ReservedAdditionalInfo(..)) = cbor.decode(unhex("1c"), cbor.limits()) {} else {
-        return Error(string.from("reserved additional information accepted"))
+    for hex in [
+        "1c",
+        "d864dc1a514b67b0",
+        "3e",
+        "5c",
+        "5d",
+        "5e",
+        "7c",
+        "7d",
+        "7e",
+        "9c",
+        "9d",
+        "9e",
+        "bc",
+        "bd",
+        "be",
+        "dc",
+        "dd",
+        "de",
+        "fc",
+        "fd",
+        "fe",
+    ] {
+        let input = unhex(hex)
+        if let Error(ReservedAdditionalInfo(..)) = cbor.decode(input, widest) {} else {
+            return Error("\(hex) is not ReservedAdditionalInfo")
+        }
+        assert(!cbor.well_formed(input, widest), hex)?
     }
-    if let Error(InvalidBreak(..)) = cbor.decode(unhex("ff"), cbor.limits()) {} else {
-        return Error(string.from("lone break accepted"))
+    for hex in [
+        "ff",
+        "81ff",
+        "8200ff",
+        "a1ff",
+        "a1ff00",
+        "a100ff",
+        "a20000ff",
+        "9f81ff",
+        "9f829f819f9fffffffff",
+        "bf00ff",
+        "bf6161ff",
+        "bf6161016162ff",
+    ] {
+        let input = unhex(hex)
+        if let Error(InvalidBreak(..)) = cbor.decode(input, widest) {} else {
+            return Error("\(hex) is not InvalidBreak")
+        }
+        assert(!cbor.well_formed(input, widest), hex)?
     }
-    if let Error(InvalidIndefinite(..)) = cbor.decode(unhex("1f"), cbor.limits()) {} else {
-        return Error(string.from("indefinite integer accepted"))
+    for hex in ["1f", "3f", "df", "5f5fff", "5f5f4100ffff", "7f7f6100ffff"] {
+        let input = unhex(hex)
+        if let Error(InvalidIndefinite(..)) = cbor.decode(input, widest) {} else {
+            return Error("\(hex) is not InvalidIndefinite")
+        }
+        assert(!cbor.well_formed(input, widest), hex)?
     }
-    if let Error(BadUtf8(at: 1)) = cbor.decode(unhex("61ff"), cbor.limits()) {} else {
+    for hex in [
+        "5fc64401020304ff",
+        "7fc06161ff",
+        "5f00ff",
+        "5f21ff",
+        "5f6100ff",
+        "5f80ff",
+        "5fa0ff",
+        "5fc000ff",
+        "5fe0ff",
+        "7f4100ff",
+    ] {
+        let input = unhex(hex)
+        if let Error(Malformed(..)) = cbor.decode(input, widest) {} else {
+            return Error("\(hex) is not Malformed")
+        }
+        assert(!cbor.well_formed(input, widest), hex)?
+    }
+    for (hex, end) in [("0000", 1u64), ("0001", 1u64), ("830102038104", 4u64), ("00830102", 1u64)] {
+        if let Error(Trailing(at)) = cbor.decode(unhex(hex), widest) {
+            assert(at == end, hex)?
+        } else {
+            return Error("\(hex) is not Trailing")
+        }
+    }
+    for hex in ["a2000000", "bf01020102", "bf000000ff"] {
+        if let Error(DuplicateKey(at: 3)) = cbor.decode(unhex(hex), widest) {} else {
+            return Error("\(hex) is not DuplicateKey")
+        }
+    }
+    if let Error(BadUtf8(at: 1)) = cbor.decode(unhex("61ff"), widest) {} else {
         return Error(string.from("bad UTF-8 did not carry the offending byte offset"))
-    }
-    if let Error(Trailing(..)) = cbor.decode(unhex("0000"), cbor.limits()) {} else {
-        return Error(string.from("trailing bytes accepted"))
-    }
-    if let Error(Malformed(..)) = cbor.decode(unhex("5f6100ff"), cbor.limits()) {} else {
-        return Error(string.from("mixed indefinite string chunks accepted"))
-    }
-    if let Error(InvalidIndefinite(..)) = cbor.decode(unhex("5f5fff"), cbor.limits()) {} else {
-        return Error(string.from("nested indefinite string accepted"))
     }
     Ok(())
 }

@@ -1,13 +1,19 @@
-// Stage the XML package's conformance law from the extracted W3C xmlconf 20130923 suite.
+// Stage the XML package's conformance laws from the extracted W3C xmlconf 20130923 suite.
 // From the repository root, with the suite extracted under SUITE and DEST a new directory under
 // the repository:
 //   hirsel run tools/xmlconf --frozen -- SUITE DEST
 //   hirsel lock DEST
-//   hirsel test DEST/xml --all --exact hirsel.ai/xml@1/tests/xmlconf --test-timeout 300
+//   hirsel test DEST/xml --all --test-timeout 300
+// Four laws keep parser evidence apart from the package's refusal of every DTD:
+// - xmlconf_syntax_refusals: malformed documents without a DTD, never refused as DtdForbidden;
+// - xmlconf_canonical_output: well-formed documents, a declaration-only DTD removed first;
+// - xmlconf_dtd_refusals: well-formed documents as published, each exactly DtdForbidden;
+// - xmlconf_malformed_dtd_refusals: malformed documents with a DTD, which show only a refusal.
+// DEST/dtd_refused.tsv lists the cases of the last two laws.
 // DEST/skipped.tsv lists each skipped test with its reason.
 
 const LAW: String =
-    "\nfn record_failure(mut failures: String, id: String, complaint: String) {\n    string.push(mut failures, id)\n    string.push(mut failures, \" \")\n    string.push(mut failures, complaint)\n    string.push(mut failures, \"\\n\")\n}\n\nfn reject(mut failures: String, id: String, take input: Bytes) {\n    match xml.parse(take input, xml.defaults()) {\n        Error(Syntax) => {},\n        Error(BadNamespace) => {},\n        Error(BadCharacter) => {},\n        Error(BadEncoding) => {},\n        Error(UnsupportedEncoding) => {},\n        Error(UnknownEntity) => {},\n        Error(DtdForbidden) => {},\n        Error(_) => record_failure(mut failures, id, \"resource limit\"),\n        Ok(_) => record_failure(mut failures, id, \"accepted malformed document\"),\n    }\n}\n\nfn accept(mut failures: String, id: String, take input: Bytes, expected: Option[Bytes]) {\n    match xml.parse(take input, xml.defaults()) {\n        Ok(take doc) => {\n            if let Some(want) = expected {\n                match xml.canonical(doc, xml.defaults()) {\n                    Ok(actual) => {\n                        if actual != want {\n                            record_failure(mut failures, id, \"canonical output mismatch\")\n                        }\n                    },\n                    Error(_) => record_failure(mut failures, id, \"writer error\"),\n                }\n            }\n        },\n        Error(BadEncoding) => record_failure(mut failures, id, \"bad encoding\"),\n        Error(UnsupportedEncoding) => record_failure(mut failures, id, \"unsupported encoding\"),\n        Error(BadNamespace) => record_failure(mut failures, id, \"bad namespace\"),\n        Error(DtdForbidden) => record_failure(mut failures, id, \"DTD refused\"),\n        Error(_) => record_failure(mut failures, id, \"valid input refused\"),\n    }\n}\n"
+    "\nfn record_failure(mut failures: String, id: String, complaint: String) {\n    string.push(mut failures, id)\n    string.push(mut failures, \" \")\n    string.push(mut failures, complaint)\n    string.push(mut failures, \"\\n\")\n}\n\nfn refuse(mut failures: String, id: String, take input: Bytes, dtd: bool) {\n    match xml.parse(take input, xml.defaults()) {\n        Error(Syntax) => {},\n        Error(BadNamespace) => {},\n        Error(BadCharacter) => {},\n        Error(BadEncoding) => {},\n        Error(UnsupportedEncoding) => {},\n        Error(UnknownEntity) => {},\n        Error(DtdForbidden) => {\n            if !dtd {\n                record_failure(mut failures, id, \"DTD refusal without a DTD\")\n            }\n        },\n        Error(_) => record_failure(mut failures, id, \"resource limit\"),\n        Ok(_) => record_failure(mut failures, id, \"accepted malformed document\"),\n    }\n}\n\nfn forbid(mut failures: String, id: String, take input: Bytes) {\n    match xml.parse(take input, xml.defaults()) {\n        Error(DtdForbidden) => {},\n        Error(_) => record_failure(mut failures, id, \"refused for something other than its DTD\"),\n        Ok(_) => record_failure(mut failures, id, \"accepted a DTD\"),\n    }\n}\n\nfn accept(mut failures: String, id: String, take input: Bytes, expected: Option[Bytes]) {\n    match xml.parse(take input, xml.defaults()) {\n        Ok(take doc) => {\n            if let Some(want) = expected {\n                match xml.canonical(doc, xml.defaults()) {\n                    Ok(actual) => {\n                        if actual != want {\n                            record_failure(mut failures, id, \"canonical output mismatch\")\n                        }\n                    },\n                    Error(_) => record_failure(mut failures, id, \"writer error\"),\n                }\n            }\n        },\n        Error(BadEncoding) => record_failure(mut failures, id, \"bad encoding\"),\n        Error(UnsupportedEncoding) => record_failure(mut failures, id, \"unsupported encoding\"),\n        Error(BadNamespace) => record_failure(mut failures, id, \"bad namespace\"),\n        Error(DtdForbidden) => record_failure(mut failures, id, \"DTD refused\"),\n        Error(_) => record_failure(mut failures, id, \"valid input refused\"),\n    }\n}\n"
 
 type Test {
     attrs: List[(String, String)],
@@ -158,10 +164,10 @@ fn select(t: Test) -> Option[String] {
     if !has_word(attr_or(t, "EDITION", "5"), "5") {
         return Some("earlier XML edition only")
     }
-    if kind != "valid" && kind != "not-wf" {
-        return Some("validation-only or discretionary diagnostic")
+    if kind == "error" {
+        return Some("discretionary error")
     }
-    if kind == "valid" && attr_or(t, "NAMESPACE", "yes") == "no" {
+    if kind != "not-wf" && attr_or(t, "NAMESPACE", "yes") == "no" {
         return Some("namespace processing disabled")
     }
     None
@@ -191,12 +197,43 @@ fn literal(data: Bytes) -> String {
     take out
 }
 
-type Counts {
-    not_wf: u64,
-    not_wf_dtd: u64,
-    valid: u64,
-    trimmed: u64,
-    canonical: u64
+type Family {
+    law: String,
+    what: String,
+    calls: List[String]
+}
+
+fn family(law: String, what: String) -> Family {
+    Family(law: string.from(law), what: string.from(what), calls: list.new())
+}
+
+fn write_family(mut laws: String, f: Family) {
+    let n = list.len(f.calls)
+    let mut entry = "\n@test\nfn \(f.law)() -> Result[(), ()] {\n    let mut failures = string.new()\n"
+    let mut index: u64 = 0
+    while index < n {
+        string.push(mut laws, "\nfn \(f.law)_\(index)(mut failures: String) {\n")
+        for i in index .. std.order.min(index + 24, n) {
+            string.push(mut laws, f.calls[i])
+        }
+        string.push(mut laws, "}\n")
+        string.push(mut entry, "    \(f.law)_\(index)(mut failures)\n")
+        index += 24
+    }
+    string.push(mut laws, entry)
+    string.push(
+        mut laws,
+        "    if string.byte_len(failures) != 0 {\n        fail(take failures)\n    }\n    Ok(())\n}\n",
+    )
+}
+
+fn table(mut rows: List[String], header: String) -> String {
+    list.sort_ordered(mut rows)
+    let mut out = string.from(header)
+    for row in rows {
+        string.push(mut out, row)
+    }
+    take out
 }
 
 fn prepare(
@@ -206,10 +243,15 @@ fn prepare(
     err: Stderr,
 ) -> Result[(), String] waits {
     let suite = std.dir.narrow(root, suite_path) ?=> |_| "cannot open \(suite_path)"
-    let mut assertions: List[String] = []
+    let mut syntax = family("xmlconf_syntax_refusals", "malformed without a DTD, refused")
+    let mut output = family("xmlconf_canonical_output", "well-formed, parsed")
+    let mut policy = family("xmlconf_dtd_refusals", "well-formed with a DTD, DtdForbidden")
+    let mut malformed = family("xmlconf_malformed_dtd_refusals", "malformed with a DTD, refused")
     let mut skips: List[String] = []
-    let mut c = Counts(not_wf: 0, not_wf_dtd: 0, valid: 0, trimmed: 0, canonical: 0)
-    for t in cases(suite)? {
+    let mut refused: List[String] = []
+    let mut canonical: u64 = 0
+    let tests = cases(suite)?
+    for t in tests {
         let id = attr_or(t, "ID", "")
         let kind = attr_or(t, "TYPE", "")
         let uri = attr_or(t, "URI", "")
@@ -218,52 +260,57 @@ fn prepare(
             list.push(mut skips, "\(reason)\t\(id)\t\(uri)\n")
             continue
         }
+        let (probe, _, _) = markup(data)
+        let has_dtd = option.is_some(doctype(probe))
+        if has_dtd {
+            list.push(mut refused, "\(kind)\t\(id)\t\(uri)\n")
+        }
         if kind == "not-wf" {
-            list.push(mut assertions, "    reject(mut failures, \"\(id)\", \(literal(data)))")
-            c.not_wf += 1
-            let (probe, _, _) = markup(data)
-            if let Some(_) = doctype(probe) {
-                c.not_wf_dtd += 1
+            let call = "    refuse(mut failures, \"\(id)\", \(literal(data)), \(has_dtd))\n"
+            if has_dtd {
+                list.push(mut malformed.calls, take call)
+            } else {
+                list.push(mut syntax.calls, take call)
             }
             continue
         }
-        let trimmed = if attr_or(t, "ENTITIES", "none") == "none" {
-            trim_dtd(data)
-        } else {
-            None
+        if has_dtd {
+            list.push(mut policy.calls, "    forbid(mut failures, \"\(id)\", \(literal(data)))\n")
         }
-        let Some(trimmed) = trimmed else {
-            list.push(mut skips, "DTD or external entity required\t\(id)\t\(uri)\n")
+        if has_dtd && attr_or(t, "ENTITIES", "none") != "none" {
             continue
         }
-        if list.len(trimmed) != list.len(data) {
-            c.trimmed += 1
+        let Some(trimmed) = trim_dtd(data) else {
+            continue
         }
         let expected = match attr(t, "OUTPUT") {
-            Some(output) => {
-                c.canonical += 1
-                "Some(\(literal(read(suite, join(t.base, output))?)))"
+            Some(path) => {
+                canonical += 1
+                "Some(\(literal(read(suite, join(t.base, path))?)))"
             },
             None => "None",
         }
         list.push(
-            mut assertions, "    accept(mut failures, \"\(id)\", \(literal(trimmed)), \(expected))",
+            mut output
+                .calls, "    accept(mut failures, \"\(id)\", \(literal(trimmed)), \(expected))\n",
         )
-        c.valid += 1
     }
-    if c.not_wf == 0 || c.valid == 0 || c.canonical == 0 {
-        return Error("catalogue supplied no negative, valid or canonical evidence")
+    if canonical == 0 {
+        return Error("catalogue supplied no canonical evidence")
+    }
+    let families = [take syntax, take output, take policy, take malformed]
+    for f in families {
+        if list.is_empty(f.calls) {
+            return Error("catalogue supplied no case for \(f.law)")
+        }
     }
     let dest = std.dir.create_dir_all(root, "\(dest_path)/xml")
         ?=> |_| "cannot create \(dest_path)/xml"
     let top = std.dir.narrow(root, dest_path) ?=> |_| "cannot open \(dest_path)"
-    list.sort_ordered(mut skips)
-    let mut inventory = "reason\tid\turi\n"
-    for row in skips {
-        string.push(mut inventory, row)
-    }
-    std.file.replace(top, "skipped.tsv", string.as_bytes(inventory))
+    std.file.replace(top, "skipped.tsv", string.as_bytes(table(mut skips, "reason\tid\turi\n")))
         ?=> |_| "cannot write skipped.tsv"
+    std.file.replace(top, "dtd_refused.tsv", string.as_bytes(table(mut refused, "type\tid\turi\n")))
+        ?=> |_| "cannot write dtd_refused.tsv"
     std.file.replace(top, "hirsel.hdata", b"pkg_v1.Workspace(members: [\"xml\"])\n")
         ?=> |_| "cannot write the workspace"
     let package = std.dir.narrow(root, "packages/xml") ?=> |_| "run from the repository root"
@@ -282,45 +329,15 @@ fn prepare(
         std.file.replace(dest, e.name, body) ?=> |_| "cannot write \(e.name)"
     }
     string.push(mut laws, LAW)
-    let n = list.len(assertions)
-    let mut index: u64 = 0
-    while index < n {
-        string.push(mut laws, "\nfn batch_\(index)(mut failures: String) {\n")
-        let end = if index + 24 < n {
-            index + 24
-        } else {
-            n
-        }
-        for i in index .. end {
-            if i > index {
-                string.push(mut laws, "\n")
-            }
-            string.push(mut laws, assertions[i])
-        }
-        string.push(mut laws, "\n}\n")
-        index += 24
+    for f in families {
+        write_family(mut laws, f)
     }
-    string.push(
-        mut laws,
-        "\n@test\nfn xmlconf() -> Result[(), ()] {\n    let mut failures = string.new()\n",
-    )
-    index = 0
-    while index < n {
-        string.push(mut laws, "    batch_\(index)(mut failures)\n")
-        index += 24
-    }
-    string.push(
-        mut laws,
-        "    if string.byte_len(failures) != 0 {\n        fail(take failures)\n    }\n    xml_contract()\n}\n",
-    )
     std.file.replace(dest, "laws.hirsel", string.as_bytes(laws)) ?=> |_| "cannot write laws.hirsel"
-    let total = n + list.len(skips)
-    let _ = stderr.write_line(err, "Selected \(n)/\(total) cases")
-    let _ = stderr.write_line(err, "  canonical comparisons: \(c.canonical)")
-    let _ = stderr.write_line(err, "  not-wf: \(c.not_wf)")
-    let _ = stderr.write_line(err, "  not-wf with DTD: \(c.not_wf_dtd)")
-    let _ = stderr.write_line(err, "  valid: \(c.valid)")
-    let _ = stderr.write_line(err, "  valid with declaration-only DTD removed: \(c.trimmed)")
+    let _ = stderr.write_line(err, "\(list.len(tests)) cases, \(list.len(skips)) skipped")
+    for f in families {
+        let _ = stderr.write_line(err, "  \(list.len(f.calls)) \(f.what) (\(f.law))")
+    }
+    let _ = stderr.write_line(err, "  \(canonical) canonical comparisons")
     Ok(())
 }
 

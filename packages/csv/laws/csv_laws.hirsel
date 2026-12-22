@@ -470,6 +470,14 @@ fn go_reader_holds() -> bool {
     if !invalid_at(b"a,b\rc,d\r\n", 3) {
         return false
     }
+    // RFC4180test.
+    if !read_is(
+        b"#field1,field2,field3\n\"aaa\",\"bb\nb\",\"ccc\"\n\"a,a\",\"b\"\"bb\",\"ccc\"\nzzz,yyy,xxx\n",
+        dialect(44, false),
+        fixture_rows("#field1␟field2␟field3␟␞aaa␟bb\nb␟ccc␟␞a,a␟b\"bb␟ccc␟␞zzz␟yyy␟xxx␟␞"),
+    ) {
+        return false
+    }
     // NoEOLTest.
     if !read_is(b"a,b,c", dialect(44, false), fixture_rows("a␟b␟c␟␞")) {
         return false

@@ -19,6 +19,11 @@ under `/tmp` as required by the build brief; cbor2 itself is not vendored.
 | --- | --- | --- | --- |
 | `packages/csv/fixtures/csvs/`, `packages/csv/fixtures/json/` and the generated `packages/csv/fixtures/spectrum_rows.hirsel` | [`maxogden/csv-spectrum`](https://github.com/maxogden/csv-spectrum) 2.0.0 | `d30e80f8b99d2eecb3778f1d7b9ed1cb425502ec` | BSD-2-Clause, see `packages/csv/fixtures/LICENSE-csv-spectrum`. |
 
+`packages/json_value/fixtures/json_test_suite/test_parsing/` is copied from
+[nst/JSONTestSuite](https://github.com/nst/JSONTestSuite) at
+`1ef36fa01286573e846ac449e8683f8833c5b26a`. Copyright (c) 2016 Nicolas Seriot, MIT license;
+see `packages/json_value/fixtures/json_test_suite/LICENSE`.
+
 The `go_reader` and `go_writer` laws restate rows of Go's `encoding/csv` reader and
 writer tests with this package's answers. The `python_reader` and `python_writer`
 rows are CPython 3.12 `csv` output printed by `packages/csv/tools/csv_reference.py`;

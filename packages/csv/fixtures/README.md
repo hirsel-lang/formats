@@ -14,3 +14,23 @@ fixture also differs from the CSV input's phone number.
 `hirsel run tools/csv_spectrum --frozen`, then
 `hirsel fmt packages/csv/fixtures/spectrum_rows.hirsel`. The CPython rows pasted into
 `laws/csv_laws.hirsel` come from `python3 -I tools/csv_reference.py`.
+
+## Go encoding/csv rows
+
+`go_reader` and `go_writer` restate Go 1.25.0 `reader_test.go` and `writer_test.go`. Rows not
+restated:
+
+- `TrimSpace`, `TrimQuote`, `TrailingCommaSpaceEOF`, `TrailingCommaSpaceEOL`,
+  `TrailingCommaLine3` and `TrailingCommaIneffective1` set `TrimLeadingSpace`.
+- `LazyQuotes`, `BareQuotes`, `BareDoubleQuotes`, `LazyQuoteWithTrailingCRLF` and
+  `LazyOddQuotes` set `LazyQuotes`.
+- `Comment`, `HugeLines`, `BadComment1` to `BadComment3`, `BadCommaComment`,
+  `NonASCIICommaAndComment`, `NonASCIICommaAndCommentWithQuotes` and
+  `NonASCIICommentConfusion` set `Comment`.
+- `NonASCIICommaConfusion` sets a delimiter that is not one byte.
+- `BlankLineFieldCount`, `BadFieldCount`, `BadFieldCountMultiple` and `BadFieldCount1` set
+  `FieldsPerRecord`.
+- `ReadAllReuseRecord` tests Go's buffer reuse.
+- `BinaryBlobField` and `BadComma1` to `BadComma4` have their own laws, `binary_field` and
+  `bad_read_*`.
+- Two writer rows hold text that is not UTF-8.

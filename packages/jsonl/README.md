@@ -15,3 +15,12 @@ arrays and objects up to the JSON parser ceiling of 128. Zero permits scalars.
 `jsonl.write(mut out, value, options, line)` appends a single compact record
 and LF to a byte buffer. `jsonl.encode(values, options)` writes a list.
 Values use [json_value](../json_value/) and preserve numeric spelling.
+
+## Laws
+
+`suite.hirsel` reads the [JSONTestSuite](../json_value/fixtures/json_test_suite/README.md) inputs
+as records at every chunk split. From the repository root:
+
+```sh
+hirsel test packages/jsonl --all --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite
+```

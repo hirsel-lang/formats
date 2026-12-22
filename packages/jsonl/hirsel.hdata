@@ -11,9 +11,9 @@ pkg_v1.Package(
         ("json_value", Path(package: "hirsel.ai/json_value", major: 1, path: "../json_value", authority: [])),
     ],
     tests: Some(Tests(
-        sources: [("laws.hirsel", "laws")],
+        sources: [("laws.hirsel", "laws"), ("suite.hirsel", "laws")],
         root_limit: Some(67108864),
-        grants: [],
+        grants: [ReadOnlyDir("suite")],
         runs: [],
     )),
 )

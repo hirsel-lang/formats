@@ -47,6 +47,15 @@ divergence. These are harness oracle rulings, not skipped rows.
 
 ## fxamacker/cbor well-formedness rows
 
+`malformed_inputs_have_typed_errors` holds all 100 rows of `invalidCBORUnmarshalTestCases`
+and the inputs of `TestLengthOverflowsInt`, `TestOutOfMem1` and `TestOutOfMem2` from
+`decode_test.go` at `6cb148d7b87687034ea9381ef6af3d67effd299b`. Each row must return this
+package's error of the same class with every size limit at 2^64-1, so a declared length up to
+that size must not wrap or allocate. Three rows repeat a map key before the upstream defect
+(`a2000000`, `bf01020102`, `bf000000ff`). The package reads keys first and returns
+`DuplicateKey` for them. The other tests of that file cover Go struct decoding, decoder
+options and diagnostic notation, which the package does not have.
+
 `rfc8949_two_byte_simple_values_below_32_are_not_well_formed` and
 `text_string_chunks_must_each_be_valid_utf8` restate rows of `decode_test.go`
 (`f800`, `f801`, `f818`, `f81f`; `7f62e6b061b4ff` and the invalid second chunk)

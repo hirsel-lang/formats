@@ -47,7 +47,12 @@ jobs:
           HDATA
           printf 'XDG_CONFIG_HOME=%s\n' "$XDG_CONFIG_HOME" >> "$GITHUB_ENV"
       - name: Run the package tests
-        run: hirsel test "packages/$PACKAGE" --all --frozen --package-store vendor --rerun --test-timeout 300 -j 2
+        run: |
+          fixture=()
+          case "$PACKAGE" in
+            json_value | jsonl) fixture=(--grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite) ;;
+          esac
+          hirsel test "packages/$PACKAGE" --all --frozen --package-store vendor "${fixture[@]}" --rerun --test-timeout 300 -j 2
         env:
           PACKAGE: ${{ inputs.package }}
       - id: oidc

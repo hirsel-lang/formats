@@ -27,3 +27,12 @@ Use Hirsel's `clone(value)` to copy a tree. `equal` compares objects by their
 members regardless of insertion order, arrays by element order and numeric
 values by their exact spelling. Use `as_*` to borrow subtrees and `obj_get_*`
 and `obj_set_*` to access object members.
+
+## Laws
+
+`json_test_suite` checks every [JSONTestSuite](fixtures/json_test_suite/README.md) input. From
+the repository root:
+
+```sh
+hirsel test packages/json_value --all --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite
+```
