@@ -172,8 +172,29 @@ fn inclusive_limits_and_absolute_byte_offsets() -> Result[(), ()] {
     Ok(())
 }
 
+fn check_prefilter(patterns: List[Bytes], misses: Bytes) {
+    let set = result.unwrap(scan.compile(clone(patterns), 8, 64))
+    for pos in 0u64 .. 66 {
+        for p in patterns {
+            let mut input = clone(misses)
+            list.fill(mut input, pos, 46u8)
+            let start = list.len(input)
+            list.append(mut input, p)
+            compare(set, patterns, input, 0)
+            compare(set, patterns, input, start + 1)
+            list.fill(mut input, 34, 46u8)
+            compare(set, patterns, input, 1)
+        }
+    }
+}
+
 @test
 fn prefilter_keeps_crossing_and_final_starts() -> Result[(), ()] {
+    check_prefilter([b"abcde", b"bcd"], b"axcbxdabcx")
+    check_prefilter([b"axc", b"bycde", b"czcf"], b"..caxdbxc")
+    check_prefilter([b"a", b"bc"], b"bb")
+    check_prefilter([b"ab", b"abc"], b"ax")
+
     let mut patterns: List[Bytes] = [b"abc", b"bcd", b"ab", [0xff], [0, 0x80], b"abc"]
     for i in 0u64 .. 32 {
         list.push(mut patterns, [int.narrow(i + 128), int.narrow(i)])

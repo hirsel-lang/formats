@@ -21,7 +21,15 @@ type Node {
     pattern: u64,
 }
 
-type Filter {
+type Prefix {
+    a: u8,
+    b: u8,
+    c: u8,
+}
+
+type Filter = Unfiltered | Shared(u8, u64) | Pair(Prefix, Prefix) | Nibbles(Tables)
+
+type Tables {
     lo: Inline[u8, 16],
     hi: Inline[u8, 16],
     second_lo: Inline[u8, 16],
@@ -133,7 +141,7 @@ fn suffixes(mut set: Literals) {
 
 // Every matching prefix leaves its bit in all four tables. Collisions
 // only admit extra candidates. A one-byte prefix allows every successor.
-fn include(mut f: Filter, p: Bytes, bit: u8) noalloc {
+fn include(mut f: Tables, p: Bytes, bit: u8) noalloc {
     let a: u64 = int.widen(p[0])
     f.lo[a & 15] |= bit
     f.hi[a >> 4] |= bit
@@ -147,6 +155,42 @@ fn include(mut f: Filter, p: Bytes, bit: u8) noalloc {
             f.second_hi[j] |= bit
         }
     }
+}
+
+fn prefix(p: Bytes) -> Prefix noalloc {
+    Prefix(a: p[0], b: p[1], c: p[2])
+}
+
+fn filter(patterns: List[Bytes]) -> Filter noalloc {
+    if list.len(patterns) < 2 {
+        return Unfiltered
+    }
+    let mut size = list.len(patterns[0])
+    for p in patterns {
+        size = order.min(size, list.len(p))
+    }
+    if size == 0 {
+        return Unfiltered
+    }
+    // A shared byte at the same offset preserves start order even for unequal lengths.
+    for i in 0u64 .. size {
+        let byte = patterns[0][i]
+        let mut id = 1u64
+        while id < list.len(patterns) && patterns[id][i] == byte {
+            id += 1
+        }
+        if id == list.len(patterns) {
+            return Shared(byte, i)
+        }
+    }
+    if list.len(patterns) == 2 && size >= 3 {
+        return Pair(prefix(patterns[0]), prefix(patterns[1]))
+    }
+    let mut f = Tables(lo: [0; 16], hi: [0; 16], second_lo: [0; 16], second_hi: [0; 16])
+    for id in 0u64 .. list.len(patterns) {
+        include(mut f, patterns[id], int.narrow(1u64 << (id & 7)))
+    }
+    Nibbles(f)
 }
 
 /// Limits count entries and their combined byte length, including duplicates.
@@ -178,7 +222,7 @@ pub fn compile(
         nodes: [],
         rows: [],
         duplicate: [],
-        filter: Filter(lo: [0; 16], hi: [0; 16], second_lo: [0; 16], second_hi: [0; 16]),
+        filter: filter(patterns),
     )
     if count == 1 {
         let mut one = take patterns
@@ -198,39 +242,82 @@ pub fn compile(
             }
             set.duplicate[id] = set.nodes[state].pattern
             set.nodes[state].pattern = id
-            if state != 0 {
-                include(mut set.filter, patterns[id], int.narrow(1u64 << (id & 7)))
-            }
         }
         suffixes(mut set)
     }
     Ok(take set)
 }
 
+fn pair_candidate(left: Prefix, right: Prefix, input: Bytes, initial: u64) -> u64 noalloc {
+    let n = list.len(input)
+    let a: Simd[u8, 32] = simd.splat(left.a)
+    let b: Simd[u8, 32] = simd.splat(left.b)
+    let c: Simd[u8, 32] = simd.splat(left.c)
+    let x: Simd[u8, 32] = simd.splat(right.a)
+    let y: Simd[u8, 32] = simd.splat(right.b)
+    let z: Simd[u8, 32] = simd.splat(right.c)
+    let mut at = initial
+    while n - at >= 34 {
+        let p: Simd[u8, 32] = list.lanes(input, at)
+        let r: Simd[u8, 32] = list.lanes(input, at + 2)
+        let first = simd.eq(p, a) & simd.eq(r, c)
+        let second = simd.eq(p, x) & simd.eq(r, z)
+        if simd.bitmask(first | second) != 0 {
+            let q: Simd[u8, 32] = list.lanes(input, at + 1)
+            let marks = simd.bitmask((first & simd.eq(q, b)) | (second & simd.eq(q, y)))
+            if marks != 0 {
+                return at + int.widen(int.trailing_zeros(marks))
+            }
+        }
+        at += 32
+    }
+    while n - at >= 3 {
+        if input[at] == left.a && input[at + 1] == left.b && input[at + 2] == left.c
+            || input[at] == right.a && input[at + 1] == right.b && input[at + 2] == right.c {
+            return at
+        }
+        at += 1
+    }
+    n
+}
+
 fn candidate(set: Literals, input: Bytes, initial: u64) -> u64 noalloc {
+    let n = list.len(input)
+    match set.filter {
+        Unfiltered => initial,
+        Shared(byte, offset) => {
+            let mut at = initial
+            while offset < n - at {
+                let Some(pos) = std.list.find_byte(input, at + offset, n, byte) else {
+                    return n
+                }
+                at = pos - offset
+                if offset == 0 || set.rows[int.widen(input[at])] != 0 {
+                    return at
+                }
+                at += 1
+            }
+            n
+        },
+        Pair(left, right) => pair_candidate(left, right, input, initial),
+        Nibbles(f) => table_candidate(set, f, input, initial),
+    }
+}
+
+fn table_candidate(set: Literals, f: Tables, input: Bytes, initial: u64) -> u64 noalloc {
     let mut at = initial
     let n = list.len(input)
-    let child = set.nodes[0].child
-    if child == 0 {
-        return n
-    }
-    if set.nodes[child].sibling == 0 {
-        return match std.list.find_byte(input, at, n, set.nodes[child].byte) {
-            Some(pos) => pos,
-            None => n,
-        }
-    }
     let mask: Simd[u8, 32] = simd.splat(15)
     let zero: Simd[u8, 32] = simd.splat(0)
-    let lo = simd.from(set.filter.lo)
-    let hi = simd.from(set.filter.hi)
-    let second_lo = simd.from(set.filter.second_lo)
-    let second_hi = simd.from(set.filter.second_hi)
+    let lo = simd.from(f.lo)
+    let hi = simd.from(f.hi)
+    let second_lo = simd.from(f.second_lo)
+    let second_hi = simd.from(f.second_hi)
     while n - at >= 33 {
         let a: Simd[u8, 32] = list.lanes(input, at)
         let b: Simd[u8, 32] = list.lanes(input, at + 1)
-        let first = simd.swizzle(lo, a & mask) & simd.swizzle(hi, a >> 4)
-        let second = simd.swizzle(second_lo, b & mask) & simd.swizzle(second_hi, b >> 4)
+        let first = simd.swizzle(lo, a & mask) & simd.swizzle(hi, (a >> 4) & mask)
+        let second = simd.swizzle(second_lo, b & mask) & simd.swizzle(second_hi, (b >> 4) & mask)
         let rejected = simd.bitmask(simd.eq(first & second, zero))
         if rejected != 0xffffffff {
             return at + int.widen(int.trailing_ones(rejected))

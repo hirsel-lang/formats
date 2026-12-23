@@ -29,10 +29,12 @@ would exceed `max_hits`, `all` returns `Error(HitLimit)` with no partial list.
 
 For several literals, compilation builds a byte trie with failure links.
 The search follows shared prefixes once, then resumes at the longest viable
-suffix on a mismatch. At the root, a block filter checks possible starts
-using the first two bytes. A one-byte literal permits any successor, and
-the last byte is checked separately. Neither filtering nor suffix traversal
-discards a possible earlier start.
+suffix on a mismatch. At the root, the search can skip ahead to a byte
+shared by every literal at the same offset. Without a shared byte, two
+literals of at least three bytes use a three-byte prefix check. Other sets
+use a block filter on the first two bytes, allowing any successor for a
+one-byte literal. Empty literals disable skipping. The trie verifies each
+candidate and resolves ties.
 
 `first` scans in linear time for a set of two or more literals. It stops
 when no active prefix can improve the result. Resume at the next record
