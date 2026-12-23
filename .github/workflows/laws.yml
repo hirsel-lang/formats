@@ -206,6 +206,7 @@ jobs:
         hirsel.ai/xml@1/tests/stream_refusals
         hirsel.ai/xml@1/tests/stream_shape_limits
         hirsel.ai/xml@1/tests/stream_tags_do_not_depend_on_pieces
+        hirsel.ai/xml@1/tests/stream_text_does_not_depend_on_pieces_or_position
         hirsel.ai/xml@1/tests/xml_contract
         hirsel.ai/yaml@1/laws/conformance
         hirsel.ai/yaml@1/laws/emitted_text
