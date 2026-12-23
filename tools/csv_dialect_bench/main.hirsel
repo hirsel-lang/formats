@@ -1,0 +1,165 @@
+fn hash_cells(mut h: std.sha256.Sha256, rows: List[csv.Row]) -> (u64, u64) {
+    let mut rc = 0u64
+    let mut cc = 0u64
+    for r in rows {
+        rc += 1
+        for c in r.cells {
+            cc += 1
+            let vb = string.as_bytes(c.value)
+            std.sha256.add(mut h, vb, 0, list.len(vb))
+            std.sha256.add_byte(mut h, 31u8)
+        }
+        std.sha256.add_byte(mut h, 30u8)
+    }
+    (rc, cc)
+}
+
+fn stream_csv(
+    raw: Bytes,
+    d: csv.Dialect,
+    caps: csv.Limits,
+    step: u64,
+) -> Result[(u64, u64, String), Exit] {
+    let mut r = csv.reader(d, caps)
+    let mut out: List[csv.Row] = list.new()
+    let mut h = std.sha256.start()
+    let mut total_rows = 0u64
+    let mut total_cells = 0u64
+    let n = list.len(raw)
+    let mut i = 0u64
+    while i < n {
+        let stop = if i + step > n {
+            n
+        } else {
+            i + step
+        }
+        csv.feed(mut r, list.slice(raw, i, stop), mut out) ?=> |_| Exit(status: 1u8)
+        let (rc, cc) = hash_cells(mut h, out)
+        total_rows += rc
+        total_cells += cc
+        list.clear(mut out)
+        i = stop
+    }
+    csv.finish(mut r, mut out) ?=> |_| Exit(status: 1u8)
+    let (rc, cc) = hash_cells(mut h, out)
+    total_rows += rc
+    total_cells += cc
+    list.clear(mut out)
+    Ok((total_rows, total_cells, std.sha256.hex_of(std.sha256.finish(h))))
+}
+
+fn build_large_csv(rows_n: u64) -> Bytes {
+    let mut text = string.with_capacity(rows_n * 56)
+    string.push(mut text, "sku,label,note,amount\r\n")
+    for i in 0u64 .. rows_n {
+        if i % 4 == 0 {
+            string.push(
+                mut text, "00\(i),\"Caf\u{00e9} \"\"#\(i)\"\"\",\"line1, a; b | c\r\nline2\",12.40\r\n",
+            )
+        } else {
+            string.push(mut text, "00\(i),part-\(i),plain-\u{20ac}\(i),0.50\r\n")
+        }
+    }
+    let mut out: Bytes = list.with_capacity(string.byte_len(text))
+    list.append(mut out, string.as_bytes(text))
+    take out
+}
+
+pub fn main(out: Stdout, err: Stderr, clock: Clock) -> Result[(), Exit] waits {
+    let samples: List[
+        (String, Bytes, u8),
+    ] = [
+        ("comma", b"a,b,c\n1,\"x;y|z\t\",12.40\n2,plain,0.50\n", 44u8),
+        ("tab", b"a\tb\tc\r\n1\t\"x,y;z\"\t12.40\r\n2\tplain\t0.50\r\n", 9u8),
+        ("semi", b"a;b;c\n1;\"x,y\r\nz\";12.40\n2;plain;0.50\n", 59u8),
+        ("pipe", b"a|b|c\r\n1|\"x,y;z\"|12.40\r\n2|plain|0.50\r\n", 124u8),
+    ]
+    let ties: List[Bytes] = [b"a,b;c\nd,e;f\n", b"a,b\tc\r\n1,2\t3\r\n", b"a,b\nc;d\ne,f\ng;h\n"]
+    let undet: List[Bytes] = [b"", b"alpha\nbeta\ngamma\n"]
+
+    let large = build_large_csv(30000)
+
+    let start = core.host.mono_ns(clock)
+    let mut detected_ok = 0u64
+    let mut false_detect = 0u64
+    let mut tie_ok = 0u64
+    let mut undet_ok = 0u64
+    let mut visited = 0u64
+
+    for item in samples {
+        let (_, raw, want_delim) = item
+        visited += list.len(raw)
+        match csv.detect(raw) {
+            Detected(d) => {
+                if d.delimiter == want_delim {
+                    detected_ok += 1
+                } else {
+                    false_detect += 1
+                }
+            },
+            _ => {
+                false_detect += 1
+            },
+        }
+    }
+    for raw in ties {
+        visited += list.len(raw)
+        match csv.detect(raw) {
+            Tie(_) => {
+                tie_ok += 1
+            },
+            _ => {
+                false_detect += 1
+            },
+        }
+    }
+    for raw in undet {
+        visited += list.len(raw)
+        match csv.detect(raw) {
+            Undetermined => {
+                undet_ok += 1
+            },
+            _ => {
+                false_detect += 1
+            },
+        }
+    }
+    let first_ns = core.host.mono_ns(clock) - start
+
+    let detected_large = match csv.detect(large) {
+        Detected(d) => d,
+        _ => return Error(Exit(status: 2u8)),
+    }
+    visited += if list.len(large) < 65536 {
+        list.len(large)
+    } else {
+        65536
+    }
+
+    let caps = csv.Limits(
+        max_rows: 40000,
+        max_columns: 8,
+        max_field_bytes: 256,
+        max_total_bytes: 4194304,
+    )
+    let explicit = csv.Dialect(delimiter: 44u8, crlf: true)
+    let (w_rows, w_cells, w_hash) = stream_csv(large, explicit, caps, list.len(large))?
+    let (c4_rows, c4_cells, c4_hash) = stream_csv(large, detected_large, caps, 4096)?
+    let (c64_rows, c64_cells, c64_hash) = stream_csv(large, detected_large, caps, 65536)?
+    visited += list.len(large) * 3
+
+    let mut report = string.new()
+    string.push(
+        mut report, "detect ok=\(detected_ok) tie=\(tie_ok) undet=\(undet_ok) false=\(false_detect) large_delim=\(detected_large.delimiter)\n",
+    )
+    string.push(mut report, "explicit-whole \(w_rows) \(w_cells) \(w_hash)\n")
+    string.push(mut report, "detected-4096 \(c4_rows) \(c4_cells) \(c4_hash)\n")
+    string.push(mut report, "detected-65536 \(c64_rows) \(c64_cells) \(c64_hash)\n")
+    let returned = list.len(string.as_bytes(report))
+    stdout.write(out, report) ?=> |_| Exit(status: 3u8)
+    stderr.write(
+        err, "hirsel-perf {\"helpers\":[],\"cache_hit\":false,\"prior_ops\":0,\"visited_bytes\":\(visited),\"returned_bytes\":\(returned),\"first_ns\":\(first_ns)}\n",
+    )
+        ?=> |_| Exit(status: 3u8)
+    Ok(())
+}

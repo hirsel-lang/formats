@@ -1178,3 +1178,239 @@ fn rows_limits_and_fail_closed_reader() -> Result[(), ()] {
     holds(csv.finish(mut r3, mut out3) == Error(Finished), "second finish returns Finished")?
     Ok(())
 }
+
+@test
+fn cpython_sniffer_cases() -> Result[(), ()] {
+    // CPython test_csv.py TestSniffer.test_sniff_quoted_rows_among_unquoted
+    let quoted_among =
+        "Surname;First Name;Year of birth\n\"\t\";\"\t\";1971\n\"Le Trec\";\"Mary Ann\";1486\n"
+    holds(
+        csv.detect(string.as_bytes(quoted_among)) == Detected(dialect(59, false)),
+        "semicolon beats tabs inside quoted fields",
+    )?
+
+    // CPython test_csv.py TestSniffer.test_sniff_embedded_lists (gh-119123)
+    let embedded_lists =
+        "id;is_sort;cost;group;merge\n1;True;62.25;['345'];UNKNOWN\n2;True;54.00;['235'];UNKNOWN\n3;True;237.00;['567', '568'];UNKNOWN\n4;True;46.50;['112', '112'];UNKNOWN\n"
+    holds(
+        csv.detect(string.as_bytes(embedded_lists)) == Detected(dialect(59, false)),
+        "semicolon beats commas inside bracketed lists",
+    )?
+
+    // CPython test_csv.py TestSniffer.test_sniff_space_adjacent_to_quotes (gh-88843)
+    let space_quotes = "a|b\nc| 'd\ne|' f"
+    holds(
+        csv.detect(string.as_bytes(space_quotes)) == Detected(dialect(124, false)),
+        "pipe detected despite stray single quotes and spaces",
+    )?
+
+    // CPython test_csv.py TestSniffer.test_sniff_crlf_lineterminator (gh-103925)
+    let crlf_quote_end =
+        "Timestamp,URL,Title\r\n2020-10-01 17:17:37+08:00,https://example.org/welcome/,\"Notes, updates, and more\"\r\n"
+    holds(
+        csv.detect(string.as_bytes(crlf_quote_end)) == Detected(dialect(44, true)),
+        "quote at end of CRLF line detects comma and CRLF",
+    )?
+
+    // CPython test_csv.py TestSniffer.test_sniff_lineterminator (majority & quoted LF)
+    holds(
+        csv.detect(string.as_bytes("a,b,c\nd,e,f\r\ng,h,i\n")) == Detected(dialect(44, false)),
+        "majority LF wins over single CRLF",
+    )?
+    holds(
+        csv.detect(string.as_bytes("a,b,c\r\nd,e,f\ng,h,i\r\n")) == Detected(dialect(44, true)),
+        "majority CRLF wins over single LF",
+    )?
+    holds(
+        csv.detect(string.as_bytes("a,\"x\ny\",c\r\nd,e,f\r\ng,h,i\r\n"))
+            == Detected(dialect(44, true)),
+        "LF inside quoted field does not override CRLF record endings",
+    )?
+
+    // CPython test_csv.py TestSniffer.test_sniff_excel_tab_with_quotes (gh-62029)
+    let tab_quoted = "foo\tbar\t\"baz \"\"quoted\"\" here\"\tspam eggs\nham\teggs\tx y\tz w\n"
+    holds(
+        csv.detect(string.as_bytes(tab_quoted)) == Detected(dialect(9, false)),
+        "tab-delimited with doubled quotes and spaces",
+    )?
+
+    // CPython test_csv.py TestSniffer.test_sniff_truncated_sample (cut off mid-row)
+    holds(
+        csv.detect(string.as_bytes("a,b,c\nd,e,f\ng,h,i\nj,k")) == Detected(dialect(44, false)),
+        "cut off in middle of last row still detects comma",
+    )?
+
+    // CPython test_csv.py TestSniffer.test_guess_delimiter_crlf_not_chosen
+    holds(
+        csv.detect(string.as_bytes("a|b\r\nc|d\r\ne|f\r\n")) == Detected(dialect(124, true)),
+        "pipe detected over CRLF",
+    )?
+
+    // CPython test_csv.py TestSniffer.test_zero_mode_tie_order_independence
+    let zero_mode = "a,b;c\nd,e\nf,g;c\nh,i\n"
+    holds(
+        csv.detect(string.as_bytes(zero_mode)) == Detected(dialect(44, false)),
+        "consistent comma beats alternating semicolon",
+    )?
+
+    // Alternating comma and semicolon across rows is an exact tie.
+    let alt_tie = "a,b\nc;d\ne,f\ng;h\n"
+    holds(
+        csv.detect(string.as_bytes(alt_tie)) == Tie([dialect(44, false), dialect(59, false)]),
+        "alternating comma and semicolon reports a tie",
+    )?
+
+    // CPython test_csv.py TestSniffer.test_sniff_regex_backtracking (gh-109638)
+    let mut heavy = string.with_capacity(600)
+    for _ in 0u64 .. 40 {
+        string.push(mut heavy, "\"\",")
+    }
+    string.push(mut heavy, "end\n")
+    for _ in 0u64 .. 40 {
+        string.push(mut heavy, "\"\",")
+    }
+    string.push(mut heavy, "end2\n")
+    holds(
+        csv.detect(string.as_bytes(heavy)) == Detected(dialect(44, false)),
+        "many empty quoted fields detect comma in linear time",
+    )?
+    Ok(())
+}
+
+fn hash_row(mut h: std.sha256.Sha256, r: csv.Row) {
+    let header = "\(r.row):\(list.len(r.cells))\n"
+    let hb = string.as_bytes(header)
+    std.sha256.add(mut h, hb, 0, list.len(hb))
+    for c in r.cells {
+        let q = if c.quoted {
+            "1"
+        } else {
+            "0"
+        }
+        let meta = "\(c.row),\(c.column),\(q),\(c.span.start),\(c.span.end),"
+        let mb = string.as_bytes(meta)
+        std.sha256.add(mut h, mb, 0, list.len(mb))
+        let vb = string.as_bytes(c.value)
+        std.sha256.add(mut h, vb, 0, list.len(vb))
+        std.sha256.add_byte(mut h, 10u8)
+    }
+}
+
+fn stream_hash_bounded(
+    raw: Bytes,
+    d: csv.Dialect,
+    caps: csv.Limits,
+    step: u64,
+) -> Result[(u64, u64, u64, String), csv.ReadError] {
+    let mut r = csv.reader(d, caps)
+    let mut out: List[csv.Row] = list.new()
+    let mut h = std.sha256.start()
+    let mut row_count = 0u64
+    let mut cell_count = 0u64
+    let mut max_batch = 0u64
+    let n = list.len(raw)
+    let mut i = 0u64
+    while i < n {
+        let stop = if i + step > n {
+            n
+        } else {
+            i + step
+        }
+        csv.feed(mut r, list.slice(raw, i, stop), mut out)?
+        let batch = list.len(out)
+        if batch > max_batch {
+            max_batch = batch
+        }
+        for row in out {
+            row_count += 1
+            cell_count += list.len(row.cells)
+            hash_row(mut h, row)
+        }
+        list.clear(mut out)
+        i = stop
+    }
+    csv.finish(mut r, mut out)?
+    let tail_batch = list.len(out)
+    if tail_batch > max_batch {
+        max_batch = tail_batch
+    }
+    for row in out {
+        row_count += 1
+        cell_count += list.len(row.cells)
+        hash_row(mut h, row)
+    }
+    list.clear(mut out)
+    Ok((row_count, cell_count, max_batch, std.sha256.hex_of(std.sha256.finish(h))))
+}
+
+@test
+fn large_csv_streaming_parity_and_bounded_memory() -> Result[(), ()] {
+    // Build a ~500 KiB CSV with quoted multiline fields, doubled quotes, embedded
+    // delimiters, leading/trailing zeroes and UTF-8.
+    let mut text = string.with_capacity(600000)
+    string.push(mut text, "sku,label,note,amount\r\n")
+    let row_count_target = 10000u64
+    for i in 0u64 .. row_count_target {
+        if i % 4 == 0 {
+            string.push(
+                mut text, "00\(i),\"Caf\u{00e9} \"\"#\(i)\"\"\",\"line1, a; b | c\r\nline2\",12.40\r\n",
+            )
+        } else {
+            string.push(mut text, "00\(i),part-\(i),plain-\u{20ac}\(i),0.50\r\n")
+        }
+    }
+    let raw = string.as_bytes(text)
+    holds(list.len(raw) > 350000, "large CSV exceeds 350 KiB")?
+
+    // Detection stays bounded to the default 64 KiB sample window.
+    holds(csv.detect(raw) == Detected(dialect(44, true)), "detect finds comma + CRLF on large CSV")?
+
+    let d = dialect(44, true)
+    let caps = csv.Limits(
+        max_rows: 12000,
+        max_columns: 8,
+        max_field_bytes: 256,
+        max_total_bytes: 1048576,
+    )
+    let whole_rows = result.unwrap(csv.rows(raw, d, caps))
+    let mut whole_hash = std.sha256.start()
+    let mut whole_cells = 0u64
+    for row in whole_rows {
+        whole_cells += list.len(row.cells)
+        hash_row(mut whole_hash, row)
+    }
+    let want_rows = list.len(whole_rows)
+    let want_digest = std.sha256.hex_of(std.sha256.finish(whole_hash))
+    holds(want_rows == row_count_target + 1, "expected header + 6000 rows")?
+    holds(whole_cells == (row_count_target + 1) * 4, "expected 4 cells per row")?
+
+    // Feed the large CSV in pieces of several sizes (including prime 509 splitting UTF-8/quotes/CRLF)
+    // and verify exact row/coordinate/span/value parity and bounded per-chunk retained rows.
+    for step in [64u64, 509u64, 4096u64, 65536u64] {
+        let (
+            got_rows,
+            got_cells,
+            max_batch,
+            got_digest,
+        ) = result.unwrap(stream_hash_bounded(raw, d, caps, step))
+        holds(got_rows == want_rows, "chunked row count matches whole")?
+        holds(got_cells == whole_cells, "chunked cell count matches whole")?
+        holds(got_digest == want_digest, "chunked rows/spans/values match whole")?
+        if step <= 4096 {
+            holds(max_batch <= 128, "per-chunk emitted rows stay strictly bounded")?
+        }
+    }
+
+    // Tight field limit refuses an oversized field even when streamed in small chunks.
+    let tight = csv.Limits(
+        max_rows: 10000,
+        max_columns: 8,
+        max_field_bytes: 16,
+        max_total_bytes: 1048576,
+    )
+    holds(
+        stream_hash_bounded(raw, d, tight, 64) == Error(FieldBytesLimit(16)),
+        "bounded field limit refuses oversized field during chunked streaming",
+    )?
+    Ok(())
+}

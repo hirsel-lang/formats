@@ -27,7 +27,14 @@ see `packages/json_value/fixtures/json_test_suite/LICENSE`.
 The `go_reader` and `go_writer` laws restate rows of Go's `encoding/csv` reader and
 writer tests with this package's answers. The `python_reader` and `python_writer`
 rows are CPython 3.12 `csv` output printed by `packages/csv/tools/csv_reference.py`;
-CPython is not vendored.
+CPython is not vendored. The `cpython_sniffer_cases` law adapts delimiter-detection
+cases from CPython's
+[`Lib/test/test_csv.py`](https://github.com/python/cpython/blob/667fcdc06b82bf6e776abe9ff3788a3216b389c4/Lib/test/test_csv.py)
+at commit `667fcdc06b82bf6e776abe9ff3788a3216b389c4`
+(SHA-256 `4c09a4946f0d16771c4afc5e05c548b6c58cfa52c9e177bf907edbce0bed4406`),
+distributed under the Python Software Foundation License Version 2
+(Copyright (c) 2001 Python Software Foundation; All Rights Reserved;
+`https://docs.python.org/3/license.html`).
 
 The code in `examples/csv.hirsel` includes portions copyright (c) 2026
 Konstantin Makarchev, distributed under the [MIT license](LICENSE).

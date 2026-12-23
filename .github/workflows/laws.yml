@@ -101,6 +101,7 @@ jobs:
         hirsel.ai/csv@1/csv_laws/bad_read_quote
         hirsel.ai/csv@1/csv_laws/bad_write_delimiter
         hirsel.ai/csv@1/csv_laws/binary_field
+        hirsel.ai/csv@1/csv_laws/cpython_sniffer_cases
         hirsel.ai/csv@1/csv_laws/csv_spectrum
         hirsel.ai/csv@1/csv_laws/detect_all_four_delimiters_and_multiline_quotes
         hirsel.ai/csv@1/csv_laws/detect_bounded_sample_ignores_truncated_tail
@@ -110,6 +111,7 @@ jobs:
         hirsel.ai/csv@1/csv_laws/go_reader
         hirsel.ai/csv@1/csv_laws/go_writer
         hirsel.ai/csv@1/csv_laws/invalid_utf8_is_atomic
+        hirsel.ai/csv@1/csv_laws/large_csv_streaming_parity_and_bounded_memory
         hirsel.ai/csv@1/csv_laws/python_reader
         hirsel.ai/csv@1/csv_laws/python_writer
         hirsel.ai/csv@1/csv_laws/raw_quoted_span
@@ -194,7 +196,7 @@ jobs:
         hirsel.ai/yaml@1/laws/conformance
         hirsel.ai/yaml@1/laws/emitted_text
         hirsel.ai/yaml@1/laws/emitted_trees_read_back
-      floors: '{"packages/cbor": 11, "packages/csv": 21, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 5, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 11, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 5, "packages/plist": 6, "packages/scan": 5, "packages/scan_files": 4, "packages/schema_codegen": 5, "packages/toml": 3, "packages/tz": 3, "packages/xml": 5, "packages/yaml": 3}'
+      floors: '{"packages/cbor": 11, "packages/csv": 23, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 5, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 11, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 5, "packages/plist": 6, "packages/scan": 5, "packages/scan_files": 4, "packages/schema_codegen": 5, "packages/toml": 3, "packages/tz": 3, "packages/xml": 5, "packages/yaml": 3}'
       # The W3C archive is not vendored, so only the corpus job downloads it.
       setup: |
         if [ "$GITHUB_JOB" = laws ]; then
