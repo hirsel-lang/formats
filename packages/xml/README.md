@@ -45,9 +45,16 @@ applies the byte limit to emitted bytes. Both APIs return typed limits.
 ## Event workload
 
 From the repository root, run `hirsel run tools/xml_events --frozen -- stream < input.xml`.
-The `stream` and `split` modes request 64 KiB and 257 bytes per read respectively.
+The `stream`, `page` and `split` modes request 64 KiB, 4 KiB and 257 bytes per read.
+For a shared string table, feed each mode the same UTF-8 bytes as `pull`.
+Use `<sst xmlns="urn:labels">` followed by 1,024 or 32,768 elements of the form
+`<si><t>item 00000000 &amp; café</t></si>`, numbered from zero in eight
+decimal digits, and `</sst>`. Put no whitespace between tags.
+
 The `pull` mode uses the whole buffer. Each accepts up to 64 MiB with a step
 budget of 1,073,741,824. Compare stdout byte for byte after a successful exit.
+Each process reports cold state to `hirsel-perf` on stderr. Visited bytes
+count input bytes and returned bytes count the complete event transcript.
 
 Text passes through as UTF-8. A NUL byte introduces each other event, followed
 by S, E, C or P for start, end, comment or processing instruction. Every field
@@ -68,7 +75,11 @@ hirsel test .xmlconf/stage/xml --all --test-timeout 300
 ```
 
 `tools/xmlconf` copies this package into the stage and appends four laws. CI runs them nightly
-and on manual dispatch.
+and on manual dispatch. Every row now also runs through `feed` in 17-byte
+pieces and `finish` on success. For accepted documents, compare the event
+transcript with the pull reader, joining adjacent text. For refusals, check
+the same allowed error categories independently on both paths. The canonical
+comparison uses the whole document. No DTD is loaded.
 
 | Law | Cases | Each case must |
 | --- | ---: | --- |

@@ -12,7 +12,7 @@ fn name(mut buf: Bytes, n: xml.Name) {
     field(mut buf, n.namespace_uri)
 }
 
-fn emit(mut buf: Bytes, e: xml.Event, out: Stdout) -> Result[(), Exit] waits {
+fn emit(mut buf: Bytes, e: xml.Event, out: Stdout, mut sent: u64) -> Result[(), Exit] waits {
     match e {
         Start(tag) => {
             list.append(mut buf, b"\x00S")
@@ -40,18 +40,22 @@ fn emit(mut buf: Bytes, e: xml.Event, out: Stdout) -> Result[(), Exit] waits {
     }
     if list.len(buf) >= 65536 {
         stdout.write_bytes(out, buf) ?=> |_| Exit(status: 4)
+        sent += list.len(buf)
         list.clear(mut buf)
     }
     Ok(())
 }
 
-pub fn main(argv: Args, input: Stdin, out: Stdout) -> Result[(), Exit] waits {
+pub fn main(argv: Args, input: Stdin, out: Stdout, err: Stderr) -> Result[(), Exit] waits {
     let Some(mode) = args.get(argv, 0) else {
         return Error(Exit(status: 1))
     }
-    if args.len(argv) != 1 || (mode != "pull" && mode != "stream" && mode != "split") {
+    if args.len(argv) != 1
+        || (mode != "pull" && mode != "stream" && mode != "split" && mode != "page") {
         return Error(Exit(status: 1))
     }
+    let mut sent = 0u64
+    let mut consumed = 0u64
     let mut caps = xml.defaults()
     caps.max_bytes = 67108864
     caps.max_steps = 1073741824
@@ -61,6 +65,8 @@ pub fn main(argv: Args, input: Stdin, out: Stdout) -> Result[(), Exit] waits {
     let mut chunk: Bytes = list.with_capacity(
         if mode == "split" {
             257
+        } else if mode == "page" {
+            4096
         } else {
             65536
         },
@@ -71,6 +77,7 @@ pub fn main(argv: Args, input: Stdin, out: Stdout) -> Result[(), Exit] waits {
         if n == 0 {
             break
         }
+        consumed += n
         if mode == "pull" {
             if n > caps.max_bytes - list.len(whole) {
                 return Error(Exit(status: 3))
@@ -79,21 +86,26 @@ pub fn main(argv: Args, input: Stdin, out: Stdout) -> Result[(), Exit] waits {
         } else {
             let events = xml.feed(mut s, chunk) ?=> |_| Exit(status: 3)
             for e in events {
-                emit(mut buf, e, out)?
+                emit(mut buf, e, out, mut sent)?
             }
         }
     }
     if mode == "pull" {
         let mut p = xml.reader(take whole, caps) ?=> |_| Exit(status: 3)
         while let Some(take e) = xml.next(mut p) ?=> |_| Exit(status: 3) {
-            emit(mut buf, e, out)?
+            emit(mut buf, e, out, mut sent)?
         }
     } else {
         let events = xml.finish(mut s) ?=> |_| Exit(status: 3)
         for e in events {
-            emit(mut buf, e, out)?
+            emit(mut buf, e, out, mut sent)?
         }
     }
     stdout.write_bytes(out, buf) ?=> |_| Exit(status: 4)
+    sent += list.len(buf)
+    stderr.write_line(
+        err, "hirsel-perf {\"prior_ops\":0,\"cache_hit\":false,\"helpers\":[],\"visited_bytes\":\(consumed),\"returned_bytes\":\(sent)}",
+    )
+        ?=> |_| Exit(status: 4)
     Ok(())
 }

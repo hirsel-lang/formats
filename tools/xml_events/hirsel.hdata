@@ -8,6 +8,6 @@ pkg_v1.Package(
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         ("xml", Path(package: "hirsel.ai/xml", major: 1, path: "../../packages/xml", authority: [])),
     ],
-    program: Some(Program(module: Some("main"), grants: Some([Stdin, Stdout]))),
+    program: Some(Program(module: Some("main"), grants: Some([Stdin, Stdout, Stderr]))),
     build: Some(Build(root_limit: Some(536870912))),
 )

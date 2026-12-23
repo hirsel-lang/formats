@@ -52,7 +52,9 @@ fn close_input(mut s: Stream) -> Result[List[Event], Error] {
     }
     let mut out: List[Event] = list.new()
     while let Some(take event) = pull(mut s.core)? {
-        reserve(mut out, 1)?
+        if list.len(out) == list.capacity(out) {
+            reserve(mut out, 1)?
+        }
         list.push(mut out, take event)
     }
     Ok(take out)
@@ -79,7 +81,19 @@ fn supply(mut s: Stream, chunk: Bytes) -> Result[List[Event], Error] {
         s.detected = true
     }
     while let Some(take event) = available(mut s)? {
-        reserve(mut out, 1)?
+        // Large batches otherwise copy the event vector repeatedly. Use
+        // the first 32 events as a density sample. The hint is bounded
+        // independently of the input limit and never required to succeed.
+        if list.len(out) == 31 && size >= 4096 && s.core.at > 0 {
+            let estimate = order.min(size, 65536u64) * 40 / s.core.at
+            let target = order.min(estimate, 8192u64)
+            if target > list.capacity(out) {
+                let _ = list.try_reserve(mut out, target - 31)
+            }
+        }
+        if list.len(out) == list.capacity(out) {
+            reserve(mut out, 1)?
+        }
         list.push(mut out, take event)
     }
     let pending = size - s.core.at
@@ -129,6 +143,19 @@ fn available(mut s: Stream) -> Result[Option[Event], Error] {
             if s.core.at != before {
                 continue
             }
+        }
+        // The delimiter scan has already established that a complete tag
+        // is available. Dispatch ordinary tags without testing the comment,
+        // instruction, DTD and CDATA prefixes again.
+        let kind = unit(s.core.input, s.core.enc, s.core.at + width)
+        if kind == 47 {
+            if let InRoot = s.core.phase {
+                advance(mut s.core, 2 * width)?
+                return Ok(Some(end_tag(mut s.core, false)?))
+            }
+        } else if kind != 33 && kind != 63 {
+            advance(mut s.core, width)?
+            return Ok(Some(start_tag(mut s.core)?))
         }
         return pull(mut s.core)
     }
@@ -211,6 +238,14 @@ fn text_end(p: Parser, mut cursor: u64) -> u64 {
     let size = list.len(p.input)
     let w = unit_width(p.enc)
     let mut i = p.at
+    // A following tag ends the text unambiguously, even after a CR,
+    // a partial scalar or a reference. Bound speculative lookahead so a
+    // reference spanning many feeds never causes repeated long searches.
+    if w == 1 && cursor == 0 {
+        if let Some(at) = list.find_byte(p.input, i, i + order.min(size - i, 64u64), 60) {
+            return at
+        }
+    }
     while size - i >= w {
         let cp = unit(p.input, p.enc, i)
         if cp == 60 {

@@ -261,3 +261,82 @@ fn stream_limits() {
         fail("name")
     }
 }
+
+fn streamed(data: Bytes, caps: xml.Limits) -> Result[String, xml.Error] {
+    let mut s = xml.stream(caps)
+    let mut out = ""
+    let mut at = 0u64
+    while at < list.len(data) {
+        let end = if list.len(data) - at > 17 {
+            at + 17
+        } else {
+            list.len(data)
+        }
+        record(mut out, xml.feed(mut s, list.slice(data, at, end))?)
+        at = end
+    }
+    record(mut out, xml.finish(mut s)?)
+    Ok(take out)
+}
+
+fn pulled(data: Bytes) -> Result[String, xml.Error] {
+    let mut p = xml.reader(clone(data), xml.defaults())?
+    let mut out = ""
+    while let Some(take e) = xml.next(mut p)? {
+        record(mut out, [take e])
+    }
+    Ok(take out)
+}
+
+@test
+fn stream_shape_limits() {
+    let caps = xml.defaults()
+    let mut deep = ""
+    for _ in 0u64 .. caps.max_depth {
+        string.push(mut deep, "<r>")
+    }
+    let mut legal = clone(deep)
+    for _ in 0u64 .. caps.max_depth {
+        string.push(mut legal, "</r>")
+    }
+    assert(
+        result.unwrap(streamed(string.as_bytes(legal), caps))
+            == result.unwrap(pulled(string.as_bytes(legal))),
+    )
+    for _ in 0u64 .. 4096 {
+        string.push(mut deep, "<r>")
+    }
+    if let Error(DepthLimit) = streamed(string.as_bytes(deep), caps) {} else {
+        fail("excess nesting")
+    }
+    for ns in [true, false] {
+        let mut wide = "<r"
+        for i in 0u64 .. 2048 {
+            if i == caps.max_attributes {
+                let tag = if ns {
+                    "\(wide)><p127:x/></r>"
+                } else {
+                    "\(wide)/>"
+                }
+                let actual = result.unwrap(streamed(string.as_bytes(tag), caps))
+                assert(actual == result.unwrap(pulled(string.as_bytes(tag))))
+                if ns {
+                    assert(string.contains(actual, "<{u127}p127:x>"))
+                }
+            }
+            if ns {
+                string.push(mut wide, " xmlns:p\(i)='u\(i)'")
+            } else {
+                string.push(mut wide, " a\(i)='v'")
+            }
+        }
+        string.push(mut wide, "/>")
+        if let Error(AttributeLimit) = streamed(string.as_bytes(wide), caps) {} else {
+            fail("excess attributes")
+        }
+    }
+    let source = b"<r xmlns:p='u'><p:x a='&amp;'>\xf0\x9f\x8d\x80<![CDATA[&]]></p:x></r>"
+    for cut in 0u64 .. list.len(source) {
+        let _ = split_error(list.slice(source, 0, cut), cut / 2, caps)
+    }
+}
