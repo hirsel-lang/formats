@@ -28,7 +28,7 @@ jobs:
         mkdir "$work"
         git clone --quiet "$GITHUB_WORKSPACE" "$work/source"
         git clone --quiet https://github.com/hirsel-lang/testing "$work/ci-testing"
-        git -C "$work/ci-testing" checkout --quiet aee3a2ef86b6752100828dd75ea9f419d7f3a213
+        git -C "$work/ci-testing" checkout --quiet 516edd8ed74a8e92c295a4a7864a60cb02273264
         cd "$work"
         hirsel run ci-testing/tools/consumer --frozen --dir . -- init source/examples/consumer
         for p in cbor dotenv fasta ids ini jsonl plist schema_codegen; do
