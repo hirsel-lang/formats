@@ -44,6 +44,14 @@ pub fn main(root: Dir, tasks: Tasks, cores: Cores) -> Result[(), Exit] waits {
     let Error(Denied) = scan_files.open_regular(d, "link/b") else {
         fail("opened a link to a parent")
     }
+    for path in ["a", "a/../a/b", "/a/b", "a//b"] {
+        let Error(Denied) = scan_files.open_regular(d, path) else {
+            fail("accepted a directory or invalid path")
+        }
+    }
+    let Error(NotFound) = scan_files.open_regular(d, "missing/b") else {
+        fail("missing parent")
+    }
     result.unwrap(std.dir.create_dir(d, "a/sub"))
     result.unwrap(std.file.write(d, "a/sub/c", b"deep"))
     let Error(Denied) = scan_files.open_regular(d, "link/sub/c") else {
@@ -78,7 +86,13 @@ fn deep(d: Dir) waits {
     }
     string.push(mut path, "leaf")
     result.unwrap(std.file.write(d, path, b"deep"))
-    result.unwrap(std.file.close(result.unwrap(scan_files.open_regular(d, path))))
+    let mut data: Bytes = list.with_capacity(4)
+    for _ in 0u64 .. 64 {
+        let mut f = result.unwrap(scan_files.open_regular(d, path))
+        list.clear(mut data)
+        assert(result.unwrap(std.file.read_into(mut f, mut data)) == 4 && data == b"deep")
+        result.unwrap(std.file.close(take f))
+    }
 }
 
 fn check_skip(mut d: scan_files.Discovery) waits {

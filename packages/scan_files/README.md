@@ -32,20 +32,11 @@ directory handles at each depth.
 in walk order. Skipping a directory also suppresses its recorded listing
 error. A sibling with the same name prefix remains visible.
 
-`open_regular(root, path)` pins each parent in turn and opens a regular
-leaf for reading. A link substituted at any depth is refused. The caller
-owns the returned file and can use `std.file.close` to observe close errors.
-
-**Descriptor limit.** `run` is not ready for large nested trees until the
-runtime provides `open_regular_at`. Each call to `dir.narrow_component`
-retains a descriptor until process exit, even for a previously visited
-parent. For files under `a/b/c/`, that costs three descriptors per file,
-in addition to the temporary descriptor for the leaf. With one worker,
-standard input, output and error, one root Dir and a 1,024-descriptor
-limit, **339 files succeed and file 340 fails**. Opening leaf number
-`n` needs `4 + 3 × n + 1` descriptors. The three parents of file 340
-alone bring the total to 1,024. Other open descriptors and concurrent
-reads can cause earlier failures. `open_files` limits regular files only.
+`open_regular(root, path)` opens a regular file for reading below the root.
+Only the returned file stays open, regardless of depth. Use `std.file.close`
+to observe close errors. A link at any level, an invalid relative path, a
+directory or a special file gives `Denied`. A missing component gives
+`NotFound`. Paths of 4096 bytes or more give `Other(36)`.
 
 ## Parallel literal search
 

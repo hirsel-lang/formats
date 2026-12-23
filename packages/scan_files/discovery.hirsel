@@ -78,17 +78,7 @@ pub fn skip(mut d: Discovery) {
     }
 }
 
-/// Pin each parent without following links and open only a regular leaf.
+/// Open a regular leaf without following links or retaining parent directories.
 pub fn open_regular(root: Dir, path: String) -> Result[HostFile, IoError] waits {
-    let mut parent = root
-    let mut at = 0u64
-    while let Some((name, end)) = std.string.next_split(path, at, "/") {
-        let c = std.dir.component(clone(string.as_bytes(name))) ?=> |_| Denied
-        if end > string.byte_len(path) {
-            return std.dir.open_regular(parent, c)
-        }
-        parent = std.dir.narrow_component(parent, c)?
-        at = end
-    }
-    Error(Denied)
+    std.dir.open_regular_at(root, string.as_bytes(path))
 }

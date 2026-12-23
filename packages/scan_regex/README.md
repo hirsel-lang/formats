@@ -57,8 +57,8 @@ BOM and recognizes CRLF. Only matching lines consume `records` and
 ## Files and replay
 
 `run` uses [scan_files](../scan_files/) discovery, no-follow opening,
-rolling admission, reservations, walk order and cancellation. The same
-nested-directory descriptor limitation applies. Workers read raw files
+rolling admission, reservations, walk order and cancellation. Opening a
+file retains no parent directories. Workers read raw files
 in chunks. Each worker needs space for its chunk, pattern cache, record
 scratch, path and hits. The smaller of the two input limits applies per
 file. Each hit has pattern index zero and absolute file offsets.
