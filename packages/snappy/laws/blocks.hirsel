@@ -1,0 +1,154 @@
+@test
+pub fn raw_blocks() -> Result[(), String] {
+    let mut ramp: Bytes = list.new()
+    let mut literal: Bytes = [40, 156]
+    for i in 0u64 .. 40 {
+        list.push(mut ramp, int.narrow(i))
+    }
+    list.append(mut literal, ramp)
+    let valid: List[
+        (Bytes, Bytes),
+    ] = [
+        ([0], []),
+        ([3, 8, 255, 255, 255], [255, 255, 255]),
+        (literal, ramp),
+        ([3, 240, 2, 255, 255, 255], [255, 255, 255]),
+        ([3, 244, 2, 0, 255, 255, 255], [255, 255, 255]),
+        ([3, 248, 2, 0, 0, 255, 255, 255], [255, 255, 255]),
+        ([3, 252, 2, 0, 0, 0, 255, 255, 255], [255, 255, 255]),
+        ([4, 12, 97, 98, 99, 100], [97, 98, 99, 100]),
+        ([13, 12, 97, 98, 99, 100, 21, 4], [97, 98, 99, 100, 97, 98, 99, 100, 97, 98, 99, 100, 97]),
+        ([8, 12, 97, 98, 99, 100, 1, 4], [97, 98, 99, 100, 97, 98, 99, 100]),
+        ([8, 12, 97, 98, 99, 100, 1, 2], [97, 98, 99, 100, 99, 100, 99, 100]),
+        ([8, 12, 97, 98, 99, 100, 1, 1], [97, 98, 99, 100, 100, 100, 100, 100]),
+        ([6, 12, 97, 98, 99, 100, 6, 3, 0], [97, 98, 99, 100, 98, 99]),
+        ([6, 12, 97, 98, 99, 100, 7, 3, 0, 0, 0], [97, 98, 99, 100, 98, 99]),
+    ]
+    for (block, want) in valid {
+        let got = snappy.decode(block, 100) ?=> |_| "valid block refused"
+        if got != want {
+            return Error("wrong bytes")
+        }
+        for end in 0u64 .. list.len(block) {
+            if let Ok(_) = snappy.decode(list.slice(block, 0, end), 100) {
+                return Error("accepted a proper prefix")
+            }
+        }
+    }
+    let invalid: List[
+        Bytes,
+    ] = [
+        [2, 8, 255, 255, 255],
+        [3, 8, 255, 255],
+        [1, 240],
+        [1, 244, 0],
+        [1, 248, 0, 0],
+        [1, 252, 0, 0, 0],
+        [1, 252, 2, 0, 0, 0, 255, 255, 255],
+        [4, 252, 2, 0, 0, 0, 255],
+        [4, 1],
+        [4, 2, 0],
+        [4, 3, 0, 0, 0],
+        [8, 12, 97, 98, 99, 100, 1, 0],
+        [9, 12, 97, 98, 99, 100, 1, 4],
+        [8, 12, 97, 98, 99, 100, 1, 5],
+        [7, 12, 97, 98, 99, 100, 1, 4],
+        [0, 252, 48, 48, 48, 147],
+    ]
+    for block in invalid {
+        if let Ok(_) = snappy.decode(block, 100) {
+            return Error("accepted damaged block")
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn length_and_limits() -> Result[(), String] {
+    let bad: List[
+        (Bytes, snappy.Fault),
+    ] = [
+        ([255], Truncated),
+        ([255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0], LengthOverflow),
+        ([128, 128, 128, 128, 16], LengthOverflow),
+        ([128, 128, 128, 128, 128, 0], LengthOverflow),
+    ]
+    for (block, reason) in bad {
+        if snappy.declared_length(block) != Error(reason)
+            || snappy.decode(block, 0) != Error(reason) {
+            return Error("size prefix")
+        }
+    }
+    let huge: Bytes = [255, 255, 255, 255, 15]
+    if snappy.declared_length(huge) != Ok(4294967295u64)
+        || snappy.decode(huge, 64) != Error(OutputLimit) {
+        return Error("maximum length must hit the limit before allocation")
+    }
+    let block: Bytes = [12, 8, 97, 98, 99, 21, 3]
+    if snappy.decode(block, 11) != Error(OutputLimit)
+        || snappy.decode(block, 13) != Ok(clone(string.as_bytes("abcabcabcabc"))) {
+        return Error("limit is inclusive and may exceed the block size")
+    }
+    if snappy.decode([0, 0, 1], 1) != Error(LengthMismatch)
+        || snappy.decode([1], 1) != Error(LengthMismatch) {
+        return Error("incorrect output size")
+    }
+    if snappy.decode([1, 3, 1, 0, 0, 0], 1) != Error(InvalidOffset) {
+        return Error("copy before first byte")
+    }
+    Ok(())
+}
+
+@test
+pub fn wide_offset() -> Result[(), String] {
+    let mut far: Bytes = [133, 2, 240, 255]
+    for i in 0u64 .. 256 {
+        list.push(mut far, int.narrow(i))
+    }
+    list.append(mut far, [0u8, 0, 33, 1])
+    let mut expected = clone(list.slice(far, 4, 260))
+    list.append(mut expected, [0u8, 0, 1, 2, 3])
+    if snappy.decode(far, 261) ?=> |_| "copy-1" != expected {
+        return Error("copy-1 high offset bits")
+    }
+    let mut block: Bytes = [137, 128, 4, 12, 112, 113, 114, 115, 244, 255, 255]
+    list.fill(mut block, 65536, b'.')
+    list.append(mut block, [19u8, 4, 0, 1, 0])
+    let mut want: Bytes = [112, 113, 114, 115]
+    list.fill(mut want, 65536, b'.')
+    list.append(mut want, string.as_bytes("pqrs."))
+    if snappy.decode(block, 65545) ?=> |_| "wide offset" != want {
+        return Error("offset lost its high bits")
+    }
+    Ok(())
+}
+
+@test
+pub fn overlapping_copy_before_literal() -> Result[(), String] {
+    let prefix = string.as_bytes("abcdefghijklmnopqr")
+    let suffix = string.as_bytes("ABCDEFGHIJKLMNOPQR")
+    for n in 1u64 .. 19 {
+        for offset in 1u64 .. 19 {
+            for tail in 0u64 .. 19 {
+                let mut block: Bytes = [int.narrow(18 + n + tail), 68]
+                list.append(mut block, prefix)
+                list.push(mut block, int.narrow(2 + 4 * (n - 1)))
+                list.push(mut block, int.narrow(offset))
+                list.push(mut block, 0)
+                if tail != 0 {
+                    list.push(mut block, int.narrow(4 * (tail - 1)))
+                    list.append(mut block, list.slice(suffix, 0, tail))
+                }
+                let mut want = clone(prefix)
+                for i in 0u64 .. n {
+                    list.push(mut want, prefix[18 - offset + i % offset])
+                }
+                list.append(mut want, list.slice(suffix, 0, tail))
+                if snappy.decode(block, 54) ?=> |_| "copy refused" != want {
+                    return Error("copy pattern or following literal")
+                }
+            }
+        }
+    }
+    Ok(())
+}

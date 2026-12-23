@@ -48,3 +48,8 @@ The dotenv laws adapt parsing and expansion test vectors from
 Scott Motte) and [allan2/dotenvy](https://github.com/allan2/dotenvy) at
 `cf125ddeb263c234ad83a46e5d4115b53888f24f` (MIT, Copyright (c) 2014 Santiago
 Lapresta and contributors). See [packages/dotenv/LICENSE-vectors](packages/dotenv/LICENSE-vectors).
+
+The raw block laws in `packages/snappy/laws/blocks.hirsel` adapt decoder cases from
+[golang/snappy](https://github.com/golang/snappy/blob/43d5d4cd4e0e3390b0b645d5c3ef1187642403d8/snappy_test.go).
+Copyright (c) 2011 The Snappy-Go Authors. All rights reserved.
+See [the BSD license](packages/snappy/LICENSE-snappy-go).

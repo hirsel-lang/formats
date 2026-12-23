@@ -14,6 +14,7 @@ Public Hirsel format packages. Each member is its own registry package.
 | [hirsel.ai/jsonl](packages/jsonl/) | Streaming JSON Lines with physical line numbers and bounded records |
 | [hirsel.ai/plist](packages/plist/) | Apple XML and binary property lists |
 | [hirsel.ai/schema_codegen](packages/schema_codegen/) | Hirsel declaration and `desk@1` token generator from `std.codec.Schema` descriptions |
+| [hirsel.ai/snappy](packages/snappy/) | Bounded raw Snappy block decoder |
 | [hirsel.ai/toml](packages/toml/) | TOML 1.0 parser and writer |
 | [hirsel.ai/tz](packages/tz/) | IANA time zone data, TZif parsing and instant/local-time conversion |
 | [hirsel.ai/xml](packages/xml/) | Streaming and tree XML 1.0 parser and UTF-8 serializer |

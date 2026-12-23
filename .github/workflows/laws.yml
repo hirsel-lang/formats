@@ -50,12 +50,14 @@ jobs:
         packages/jsonl
         packages/plist
         packages/schema_codegen
+        packages/snappy
         packages/toml
         packages/tz
         packages/xml
         packages/yaml
         examples
         tools/csv_spectrum
+        tools/snappy_decode
         tools/tz_data
         tools/xmlconf
       tests: |
@@ -69,6 +71,7 @@ jobs:
         packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite
         packages/plist
         packages/schema_codegen
+        packages/snappy
         packages/toml
         packages/tz
         packages/xml
@@ -152,6 +155,10 @@ jobs:
         hirsel.ai/schema_codegen@1/laws/source_declarations_and_types
         hirsel.ai/schema_codegen@1/laws/source_errors_generic_clash_and_empty
         hirsel.ai/schema_codegen@1/laws/tokens_generation_and_escaping
+        hirsel.ai/snappy@1/blocks/length_and_limits
+        hirsel.ai/snappy@1/blocks/overlapping_copy_before_literal
+        hirsel.ai/snappy@1/blocks/raw_blocks
+        hirsel.ai/snappy@1/blocks/wide_offset
         hirsel.ai/toml@1/conformance/toml_1_0_conformance
         hirsel.ai/toml@1/conformance/toml_output_style
         hirsel.ai/toml@1/conformance/toml_random_documents_round_trip

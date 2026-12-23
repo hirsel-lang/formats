@@ -1,0 +1,18 @@
+pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
+    let mut block: Bytes = list.new()
+    let mut buf: Bytes = list.with_capacity(65536)
+    loop {
+        list.clear(mut buf)
+        let n = stdin.read(input, mut buf, Never) ?=> |_| Exit(status: 1)
+        if n == 0 {
+            break
+        }
+        if n > 33554432 - list.len(block) {
+            return Error(Exit(status: 2))
+        }
+        list.append(mut block, buf)
+    }
+    let plain = snappy.decode(block, 67108864) ?=> |_| Exit(status: 3)
+    stdout.write_bytes(out, plain) ?=> |_| Exit(status: 4)
+    Ok(())
+}

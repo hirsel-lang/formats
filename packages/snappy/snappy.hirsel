@@ -1,0 +1,121 @@
+//! Bounded decoding of a single raw Snappy block.
+
+pub type Fault: key = Truncated | LengthOverflow | OutputLimit | InvalidOffset | LengthMismatch
+
+/// Reads only the unsigned 32-bit size prefix, without allocating output.
+pub fn declared_length(data: Bytes) -> Result[u64, Fault] {
+    let mut at = 0u64
+    read_length(data, mut at)
+}
+
+fn read_length(b: Bytes, mut at: u64) -> Result[u64, Fault] {
+    let mut value = 0u64
+    let mut shift = 0u64
+    loop {
+        if at >= list.len(b) {
+            return Error(Truncated)
+        }
+        let x = b[at]
+        at += 1
+        if shift == 28 && x > 0x0f {
+            return Error(LengthOverflow)
+        }
+        value |= int.widen(x & 0x7f) << shift
+        if x & 0x80 == 0 {
+            return Ok(value)
+        }
+        shift += 7
+    }
+}
+
+fn word(b: Bytes, at: u64, size: u64) -> Result[u64, Fault] {
+    if size > list.len(b) - at {
+        return Error(Truncated)
+    }
+    let mut n = 0u64
+    for i in 0u64 .. size {
+        n |= int.widen(b[at + i]) << (8 * i)
+    }
+    Ok(n)
+}
+
+/// Decodes one raw Snappy block whose declared length is at most `max_output`.
+pub fn decode(data: Bytes, max_output: u64) -> Result[Bytes, Fault] {
+    let mut at = 0u64
+    let length = read_length(data, mut at)?
+    if length > max_output {
+        return Error(OutputLimit)
+    }
+    let mut out: Bytes = list.with_capacity(length)
+    let end = list.len(data)
+    while at < end {
+        let tag = data[at]
+        at += 1
+        let (is_copy, size, offset) = match tag & 3 {
+            0 => {
+                let short: u64 = int.widen(tag >> 2)
+                let n = if short < 60 {
+                    short + 1
+                } else {
+                    let extra = short - 59
+                    let n = word(data, at, extra)? + 1
+                    at += extra
+                    n
+                }
+                if n > end - at {
+                    return Error(Truncated)
+                }
+                if n > length - list.len(out) {
+                    return Error(LengthMismatch)
+                }
+                list.append(mut out, list.slice(data, at, at + n))
+                at += n
+                (false, 0u64, 0u64)
+            },
+            1 => {
+                let high: u64 = int.widen(tag >> 5)
+                let low = word(data, at, 1)?
+                at += 1
+                (true, 4 + int.widen((tag >> 2) & 7), (high << 8) | low)
+            },
+            2 => {
+                let offset = word(data, at, 2)?
+                at += 2
+                (true, 1 + int.widen(tag >> 2), offset)
+            },
+            _ => {
+                let offset = word(data, at, 4)?
+                at += 4
+                (true, 1 + int.widen(tag >> 2), offset)
+            },
+        }
+        if is_copy {
+            let produced = list.len(out)
+            if offset == 0 || offset > produced {
+                return Error(InvalidOffset)
+            }
+            if size > length - produced {
+                return Error(LengthMismatch)
+            }
+            let from = produced - offset
+            if offset == 1 {
+                let byte = out[from]
+                list.fill(mut out, size, byte)
+            } else {
+                list.fill(mut out, size, 0)
+                // An overlapping copy repeats its initial pattern. Each step
+                // can also read the complete repetitions written so far.
+                let mut done = 0u64
+                while done < size {
+                    let n = order.min(offset + done, size - done)
+                    list.copy_within(mut out, from, produced + done, n)
+                    done += n
+                }
+            }
+        }
+    }
+    if list.len(out) != length {
+        return Error(LengthMismatch)
+    }
+    Ok(take out)
+}

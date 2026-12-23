@@ -79,6 +79,13 @@ pkg_v1.Lock(
             ),
             edges: ["std@1"],
         )),
+        ("hirsel.ai/snappy@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "packages/snappy",
+            ),
+            edges: ["std@1"],
+        )),
         ("hirsel.ai/toml@1", LockRow(
             kind: Member(
                 version: "1.0.2",
@@ -120,6 +127,13 @@ pkg_v1.Lock(
                 dir: "tools/csv_spectrum",
             ),
             edges: ["std@1"],
+        )),
+        ("local/snappy_decode@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "tools/snappy_decode",
+            ),
+            edges: ["hirsel.ai/snappy@1", "std@1"],
         )),
         ("local/tz_data@1", LockRow(
             kind: Member(
