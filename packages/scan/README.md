@@ -13,9 +13,34 @@ assert(hits[0].pattern == 1 && hits[1].pattern == 2 && hits[2].pattern == 0)
 
 Pattern IDs are zero-based input indices. A hit covers the half-open byte
 range `[start, end)` in the input, even when searching from a nonzero offset.
-Both operations order hits by start, then pattern ID. `first` returns the
+Every operation orders hits by start, then pattern ID. `first` returns the
 first such hit without allocation. `all` returns the entire ordered list,
 including overlapping occurrences and distinct IDs for identical literals.
+
+`first_where` also takes a function that accepts or refuses a hit, and
+returns the first accepted one without allocation. After a refusal it offers
+the next pattern at the same start, and the next start only when every
+pattern there is refused:
+
+```hirsel
+let words = result.unwrap(scan.compile([b"foo", b"foobar"], 2, 9))
+let line = b"a foobar"
+let word = scan.first_where(
+    words,
+    line,
+    0,
+    8,
+    scoped fn(hit: scan.Hit) -> bool {
+        hit.end == list.len(line) || line[hit.end] == b' '
+    },
+)
+assert(word == Ok(Some(scan.Hit(pattern: 1, start: 2, end: 8))))
+```
+
+Each start and pattern is offered at most once, and identical literals only
+under their first ID. Accepting everything gives the result of `first`. To
+filter hits, prefer it to calling `first` again after each refusal, which
+offers one pattern per start and reads long near matches again.
 
 An empty list never matches. Each empty literal matches once at every byte
 boundary from `from` through the input length inclusive, even on empty input.
@@ -23,7 +48,7 @@ A start past the end yields no matches. To advance past an empty hit, resume
 at its start plus one. No encoding or character boundary rules apply.
 
 Limits are inclusive. Compilation checks the pattern count and the sum of
-their lengths, counting duplicates separately. Both searches check the
+their lengths, counting duplicates separately. Every search checks the
 entire suffix length against `max_input_bytes` before matching. If another hit
 would exceed `max_hits`, `all` returns `Error(HitLimit)` with no partial list.
 
@@ -39,9 +64,10 @@ literals disable the filter.
 Each start that passes is verified, by comparison for one literal and in a
 byte trie for several, which also resolves ties. If near matches make that
 cost more than a fixed multiple of the bytes passed, the rest of the search
-reads each byte once and follows the trie's failure links. Both searches
-are therefore linear in the input for a compiled set, besides the hits
-`all` returns.
+reads each byte once. A compiled set knows which literals stand inside a near
+match that breaks off, so nothing is read again for them. Every search is
+therefore linear in the input, besides a fixed amount for each hit that
+`first_where` offers or `all` returns.
 
 `first` stops when no active prefix can improve the result. Resume at the
 next record to search successive lines without scanning the suffix once per

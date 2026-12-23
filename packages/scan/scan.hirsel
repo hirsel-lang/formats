@@ -17,7 +17,11 @@ type Node {
     sibling: u64,
     row: u64,
     fail: u64,
-    output: u64,
+    // Where the literal that made this node begins in inside.
+    text: u64,
+    // Where no literal ends, the nearest node before this one where one does. Where one
+    // ends, the place in nested of all that end here or before, if there are others.
+    above: u64,
     pattern: u64,
 }
 
@@ -92,11 +96,26 @@ pub opaque type Literals: shareable + cross {
     nodes: List[Node],
     rows: List[u64],
     duplicate: List[u64],
+    // For each byte of each literal: when a match of that literal breaks off, the
+    // longest literal that began at this byte and ended before the break.
+    inside: List[u64],
+    // Lists of nodes in order of their literals, each after its length.
+    nested: List[u64],
     filter: Filter,
 }
 
-fn node(byte: u8, depth: u64, sibling: u64, count: u64) -> Node noalloc {
-    Node(byte, depth, child: 0, sibling, row: 0, fail: 0, output: 0, pattern: count)
+fn node(byte: u8, depth: u64, sibling: u64, text: u64, count: u64) -> Node noalloc {
+    Node(byte, depth, child: 0, sibling, row: 0, fail: 0, text, above: NOWHERE, pattern: count)
+}
+
+// The longest literal that ends at state or before it.
+fn top(set: Literals, state: u64) -> u64 noalloc {
+    let here = view set.nodes[state]
+    if here.pattern < set.count {
+        state
+    } else {
+        here.above
+    }
 }
 
 fn edge(set: Literals, state: u64, byte: u8) -> u64 noalloc {
@@ -111,13 +130,13 @@ fn edge(set: Literals, state: u64, byte: u8) -> u64 noalloc {
     child
 }
 
-fn insert(mut set: Literals, state: u64, byte: u8) -> u64 {
+fn insert(mut set: Literals, state: u64, byte: u8, text: u64) -> u64 {
     let found = edge(set, state, byte)
     if found != 0 {
         return found
     }
     let id = list.len(set.nodes)
-    let next = node(byte, set.nodes[state].depth + 1, set.nodes[state].child, set.count)
+    let next = node(byte, set.nodes[state].depth + 1, set.nodes[state].child, text, set.count)
     list.push(mut set.nodes, next)
     set.nodes[state].child = id
     let row = set.nodes[state].row
@@ -144,24 +163,68 @@ fn insert(mut set: Literals, state: u64, byte: u8) -> u64 {
     id
 }
 
-fn extend(set: Literals, initial: u64, byte: u8) -> u64 noalloc {
-    let mut state = initial
-    while state != 0 {
-        let here = view set.nodes[state]
-        let mut next = here.child
-        if here.row != 0 {
-            next = set.rows[int.wrapping_add(here.row - 1, int.widen(byte))]
-        } else {
-            while next != 0 && set.nodes[next].byte != byte {
-                next = set.nodes[next].sibling
-            }
+// Links child to its longest proper suffix and notes what stands at the starts before it.
+fn link(mut set: Literals, parent: u64, child: u64) {
+    let byte = set.nodes[child].byte
+    let text = set.nodes[child].text
+    let known = set.nodes[parent].text
+    let mut state = set.nodes[parent].fail
+    let mut i = set.nodes[parent].depth - set.nodes[state].depth
+    if text != known {
+        for j in 1u64 .. i {
+            set.inside[text + j] = set.inside[known + j]
         }
-        if next != 0 {
-            return next
-        }
-        state = here.fail
     }
-    0
+    loop {
+        let next = edge(set, state, byte)
+        if next != 0 {
+            set.nodes[child].fail = next
+            return
+        }
+        set.inside[text + i] = top(set, state)
+        i += 1
+        if state == 0 {
+            return
+        }
+        let from = set.nodes[state].text
+        let shorter = set.nodes[state].fail
+        for j in 1u64 .. set.nodes[state].depth - set.nodes[shorter].depth {
+            set.inside[text + i] = set.inside[from + j]
+            i += 1
+        }
+        state = shorter
+    }
+}
+
+// The list of last, or last alone, with node put in by its literal. A literal has at
+// most as many others at its start as it has bytes.
+fn nest(mut set: Literals, last: u64, node: u64) -> u64 {
+    let base = list.len(set.nested)
+    let id = set.nodes[node].pattern
+    let from = set.nodes[last].above
+    let count = if from == NOWHERE {
+        1
+    } else {
+        set.nested[from]
+    }
+    list.push(mut set.nested, count + 1)
+    let mut placed = false
+    for i in 1u64 .. count + 1 {
+        let one = if from == NOWHERE {
+            last
+        } else {
+            set.nested[from + i]
+        }
+        if !placed && id < set.nodes[one].pattern {
+            list.push(mut set.nested, node)
+            placed = true
+        }
+        list.push(mut set.nested, one)
+    }
+    if !placed {
+        list.push(mut set.nested, node)
+    }
+    base
 }
 
 // Breadth first so every proper suffix already has its own links.
@@ -170,20 +233,17 @@ fn suffixes(mut set: Literals) {
     let mut i = 0u64
     while i < list.len(queue) {
         let parent = queue[i]
+        let above = top(set, parent)
         let mut child = set.nodes[parent].child
         while child != 0 {
+            let nested = if above != NOWHERE && set.nodes[child].pattern < set.count {
+                nest(mut set, above, child)
+            } else {
+                above
+            }
+            set.nodes[child].above = nested
             if parent != 0 {
-                let byte = set.nodes[child].byte
-                let mut fail = extend(set, set.nodes[parent].fail, byte)
-                if fail == 0 {
-                    fail = set.rows[int.widen(byte)]
-                }
-                set.nodes[child].fail = fail
-                set.nodes[child].output = if set.nodes[fail].pattern < set.count {
-                    fail
-                } else {
-                    set.nodes[fail].output
-                }
+                link(mut set, parent, child)
             }
             list.push(mut queue, child)
             child = set.nodes[child].sibling
@@ -451,21 +511,26 @@ pub fn compile(
         nodes: [],
         rows: [],
         duplicate: [],
+        inside: [],
+        nested: [],
         filter: take filter,
     )
     if count > 0 {
-        list.push(mut set.nodes, node(0, 0, 0, count))
+        list.push(mut set.nodes, node(0, 0, 0, 0, count))
         set.nodes[0].row = 1
         list.fill(mut set.rows, 256, 0u64)
         set.duplicate = std.list.filled(count, count)
+        list.fill(mut set.inside, max_pattern_bytes - remaining, NOWHERE)
         let mut id = count
+        let mut text = 0u64
         while id > 0 {
             id -= 1
             let mut state = 0u64
             for j in 0u64 .. list.len(patterns[id]) {
                 let byte = patterns[id][j]
-                state = insert(mut set, state, byte)
+                state = insert(mut set, state, byte, text)
             }
+            text += list.len(patterns[id])
             set.duplicate[id] = set.nodes[state].pattern
             set.nodes[state].pattern = id
         }
@@ -770,27 +835,18 @@ fn block(set: Literals, input: Bytes, initial: u64) -> Block noalloc {
     Block(at: n, marks: 0, next: n)
 }
 
-type Found {
-    pattern: u64,
+type Match {
+    state: u64,
     end: u64,
 }
 
-// The first literal by index that starts at from, whose first byte leads to child.
-fn stands(set: Literals, input: Bytes, from: u64, child: u64) -> Found noalloc {
-    let mut out = Found(pattern: set.count, end: from + 1)
-    let mut state = child
-    let mut end = from + 1
-    loop {
-        let here = view set.nodes[state]
-        if here.pattern < out.pattern {
-            out.pattern = here.pattern
-            out.end = end
-        }
-        if end == list.len(input) {
-            break
-        }
-        let byte = input[end]
-        state = here.child
+// The longest beginning of a literal that goes on from state.
+fn longest(set: Literals, input: Bytes, initial: u64, from: u64) -> Match noalloc {
+    let mut out = Match(state: initial, end: from)
+    while out.end < list.len(input) {
+        let byte = input[out.end]
+        let here = view set.nodes[out.state]
+        let mut state = here.child
         if here.row != 0 {
             state = set.rows[int.wrapping_add(here.row - 1, int.widen(byte))]
         } else {
@@ -801,40 +857,166 @@ fn stands(set: Literals, input: Bytes, from: u64, child: u64) -> Found noalloc {
         if state == 0 {
             break
         }
-        end += 1
-    }
-    if out.pattern == set.count {
-        out.end = end
+        out.state = state
+        out.end += 1
     }
     out
 }
 
-type Cursor {
-    end: u64,
-    state: u64,
+// Offers every start and pattern at or after from in order until accept takes one.
+fn search(
+    set: Literals,
+    input: Bytes,
+    from: u64,
+    accept: scoped fn(Hit) -> bool noalloc,
+) -> Option[Hit] noalloc {
+    let n = list.len(input)
+    if set.count == 0 || from > n {
+        return None
+    }
+    if set.nodes[0].pattern < set.count {
+        return flow(set, input, from, accept)
+    }
+    let size = list.len(set.needle)
+    let mut at = from
+    while size == 1 {
+        let start = std.list.find_byte(input, at, n, set.needle[0])?
+        at = start + 1
+        let hit = Hit(pattern: 0, start, end: at)
+        if accept(hit) {
+            return Some(hit)
+        }
+    }
+    let mut spent = 0u64
+    loop {
+        let places = block(set, input, at)
+        let mut marks = places.marks
+        if marks == 0 {
+            return None
+        }
+        while marks != 0 {
+            let start = places.at + int.widen(int.trailing_zeros(marks))
+            if set.count == 1 {
+                if size <= n - start && list.slice(input, start, start + size) == set.needle {
+                    let hit = Hit(pattern: 0, start, end: start + size)
+                    if accept(hit) {
+                        return Some(hit)
+                    }
+                }
+                spent += 1 + (size >> 5)
+            } else {
+                let child = set.rows[int.widen(input[start])]
+                if child != 0 {
+                    let found = longest(set, input, child, start + 1)
+                    let node = top(set, found.state)
+                    if node != NOWHERE {
+                        let last = view set.nodes[node]
+                        if last.above == NOWHERE {
+                            let hit = Hit(pattern: last.pattern, start, end: start + last.depth)
+                            if accept(hit) {
+                                return Some(hit)
+                            }
+                        } else if let Some(hit) = offer(set, start, node, accept) {
+                            return Some(hit)
+                        }
+                    }
+                    spent += found.end - start
+                }
+                spent += 1
+            }
+            marks &= marks - 1
+        }
+        at = places.next
+        // Too many near matches: from here on read each byte once.
+        if spent > 64 + 4 * (at - from) {
+            return flow(set, input, at, accept)
+        }
+    }
 }
 
-fn step(set: Literals, input: Bytes, mut c: Cursor, allow_start: bool) -> bool noalloc {
-    if c.end == list.len(input) {
-        return false
-    }
-    c.state = extend(set, c.state, input[c.end])
-    if c.state == 0 {
-        if !allow_start {
-            return false
-        }
-        if set.nodes[0].pattern == set.count && set.rows[int.widen(input[c.end])] == 0 {
-            let found = block(set, input, c.end)
-            if found.marks == 0 {
-                c.end = list.len(input)
-                return false
+// The same, reading each byte once. When the longest beginning of a literal breaks off,
+// inside knows what stood at the starts within it, and its longest suffix goes on.
+fn flow(
+    set: Literals,
+    input: Bytes,
+    from: u64,
+    accept: scoped fn(Hit) -> bool noalloc,
+) -> Option[Hit] noalloc {
+    let n = list.len(input)
+    let empty = set.nodes[0].pattern < set.count
+    let mut state = 0u64
+    let mut end = from
+    loop {
+        if state == 0 && !empty {
+            if end < n && set.rows[int.widen(input[end])] == 0 {
+                let found = block(set, input, end)
+                end = if found.marks == 0 {
+                    n
+                } else {
+                    found.at + int.widen(int.trailing_zeros(found.marks))
+                }
             }
-            c.end = found.at + int.widen(int.trailing_zeros(found.marks))
+            if end == n {
+                return None
+            }
         }
-        c.state = set.rows[int.widen(input[c.end])]
+        let found = longest(set, input, state, end)
+        state = found.state
+        end = found.end
+        let here = view set.nodes[state]
+        let start = end - here.depth
+        let node = top(set, state)
+        if node != NOWHERE {
+            if let Some(hit) = offer(set, start, node, accept) {
+                return Some(hit)
+            }
+        }
+        if state == 0 {
+            if end == n {
+                return None
+            }
+            end += 1
+            continue
+        }
+        for i in 1u64 .. here.depth - set.nodes[here.fail].depth {
+            let node = set.inside[here.text + i]
+            if node != NOWHERE {
+                if let Some(hit) = offer(set, start + i, node, accept) {
+                    return Some(hit)
+                }
+            }
+        }
+        state = here.fail
     }
-    c.end += 1
-    true
+}
+
+// The literals at start by index. node ends the longest of them.
+fn offer(
+    set: Literals,
+    start: u64,
+    node: u64,
+    accept: scoped fn(Hit) -> bool noalloc,
+) -> Option[Hit] noalloc {
+    let base = set.nodes[node].above
+    let count = if base == NOWHERE {
+        1
+    } else {
+        set.nested[base]
+    }
+    for i in 1u64 .. count + 1 {
+        let here = view set.nodes[
+            if base == NOWHERE {
+                node
+            } else {
+                set.nested[base + i]
+            }
+        ]
+        let hit = Hit(pattern: here.pattern, start, end: start + here.depth)
+        if accept(hit) {
+            return Some(hit)
+        }
+    }
+    None
 }
 
 fn check(input: Bytes, from: u64, max_input_bytes: u64) -> Result[(), Error] noalloc {
@@ -858,95 +1040,37 @@ pub fn first(
 
 fn first_hit(set: Literals, input: Bytes, from: u64) -> Option[Hit] noalloc {
     let n = list.len(input)
-    if set.count == 0 || from > n {
-        return None
-    }
-    if set.nodes[0].pattern < set.count {
-        let mut hit = Hit(pattern: set.nodes[0].pattern, start: from, end: from)
-        if hit.pattern > 0 && from < n {
-            let child = set.rows[int.widen(input[from])]
-            if child != 0 {
-                let found = stands(set, input, from, child)
-                if found.pattern < hit.pattern {
-                    hit = Hit(pattern: found.pattern, start: from, end: found.end)
-                }
-            }
-        }
-        return Some(hit)
-    }
-    if set.count == 1 && list.len(set.needle) == 1 {
+    if list.len(set.needle) == 1 && from <= n {
         let start = std.list.find_byte(input, from, n, set.needle[0])?
         return Some(Hit(pattern: 0, start, end: start + 1))
     }
-    let size = list.len(set.needle)
-    let mut at = from
-    let mut spent = 0u64
-    loop {
-        let places = block(set, input, at)
-        let mut marks = places.marks
-        if marks == 0 {
-            return None
-        }
-        while marks != 0 {
-            let start = places.at + int.widen(int.trailing_zeros(marks))
-            if set.count == 1 {
-                if size <= n - start && list.slice(input, start, start + size) == set.needle {
-                    return Some(Hit(pattern: 0, start, end: start + size))
-                }
-                spent += 1 + (size >> 5)
-            } else {
-                let child = set.rows[int.widen(input[start])]
-                if child != 0 {
-                    let found = stands(set, input, start, child)
-                    if found.pattern < set.count {
-                        return Some(Hit(pattern: found.pattern, start, end: found.end))
-                    }
-                    spent += found.end - start
-                }
-                spent += 1
-            }
-            marks &= marks - 1
-        }
-        at = places.next
-        // Too many near matches: from here on read each byte once.
-        if spent > 64 + 4 * (at - from) {
-            return flow(set, input, at)
-        }
-    }
+    search(
+        set,
+        input,
+        from,
+        fn(_: Hit) -> bool {
+            true
+        },
+    )
 }
 
-fn flow(set: Literals, input: Bytes, from: u64) -> Option[Hit] noalloc {
-    let count = set.count
-    let mut c = Cursor(end: from, state: 0)
-    let mut best: Option[Hit] = None
-    while step(set, input, mut c, best == None) {
-        let here = view set.nodes[c.state]
-        let mut id = here.pattern
-        let mut depth = here.depth
-        if id == count && here.output != 0 {
-            let suffix = view set.nodes[here.output]
-            id = suffix.pattern
-            depth = suffix.depth
-        }
-        if id < count {
-            let hit = Hit(pattern: id, start: c.end - depth, end: c.end)
-            if let Some(old) = best {
-                if hit_order(hit, old) == Less {
-                    best = Some(hit)
-                }
-            } else {
-                best = Some(hit)
-            }
-        }
-        // Only a live prefix starting no later than best can still win.
-        if let Some(hit) = best {
-            let earliest = c.end - here.depth
-            if earliest > hit.start || (earliest == hit.start && here.child == 0) {
-                break
-            }
-        }
-    }
-    best
+/// The first hit that accept takes. Hits are offered by start and, at one start, by
+/// pattern index. After a refusal comes the next pattern at the same start, and the next
+/// start only when every pattern there is refused: a caller that wants whole words
+/// refuses foo at the start of foobar and is still offered foobar. Each start and pattern
+/// is offered at most once. A literal listed twice counts by its first index, as in first,
+/// and an accept that takes everything gives the result of first.
+/// Same suffix limit as first. If everything is refused, the work is still at most a fixed
+/// amount for each byte and for each offer, whatever the literals.
+pub fn first_where(
+    set: Literals,
+    input: Bytes,
+    from: u64,
+    max_input_bytes: u64,
+    accept: scoped fn(Hit) -> bool noalloc,
+) -> Result[Option[Hit], Error] noalloc {
+    check(input, from, max_input_bytes)?
+    Ok(search(set, input, from, accept))
 }
 
 fn hit_order(a: Hit, b: Hit) -> Order noalloc {
@@ -974,7 +1098,7 @@ pub fn all(
     if let Some(at) = sparse(set, input, from, mut hits, max_hits)? {
         dense(set, input, at, mut hits, max_hits)?
     }
-    // The filter gives starts in order, which leaves little to sort or nothing.
+    // Starts come in order, so only literals at one start can need sorting.
     for i in 1u64 .. order.max(list.len(hits), 1) {
         if hit_order(hits[i - 1], hits[i]) == Greater {
             list.sort(mut hits, hit_order)
@@ -1056,21 +1180,42 @@ fn dense(
     mut hits: List[Hit],
     max_hits: u64,
 ) -> Result[(), Error] {
-    let mut c = Cursor(end: from, state: 0)
+    let mut at = from
+    let mut over = false
     loop {
-        let mut state = c.state
-        loop {
-            let here = view set.nodes[state]
-            if here.pattern < set.count {
-                add(set, here.pattern, c.end - here.depth, c.end, mut hits, max_hits)?
-            }
-            if state == 0 {
-                break
-            }
-            state = here.output
+        let full = flow(
+            set,
+            input,
+            at,
+            scoped fn(hit: Hit) -> bool {
+                let mut id = hit.pattern
+                while id < set.count {
+                    over = list.len(hits) == max_hits
+                    if over
+                        || !list.push_within(
+                            mut hits,
+                            Hit(pattern: id, start: hit.start, end: hit.end),
+                        ) {
+                        return true
+                    }
+                    id = set.duplicate[id]
+                }
+                false
+            },
+        )
+        if over {
+            return Error(HitLimit)
         }
-        if !step(set, input, mut c, true) {
+        let Some(hit) = full else {
             return Ok(())
         }
+        // A full list grows to twice its size and gets every hit at this start again.
+        at = hit.start
+        let mut kept = list.len(hits)
+        while kept > 0 && hits[kept - 1].start == at {
+            kept -= 1
+        }
+        list.truncate(mut hits, kept)
+        list.reserve(mut hits, 2 * list.capacity(hits) + 16 - kept)
     }
 }

@@ -32,6 +32,49 @@ fn compare(set: scan.Literals, patterns: List[Bytes], input: Bytes, from: u64) {
     if limit > 0 {
         assert(scan.all(set, input, from, size, limit - 1) == Error(HitLimit))
     }
+    let offers = offered(patterns, want)
+    let count = list.len(offers)
+    for refusals in [0u64, 1u64, count / 2, count] {
+        refuse(set, input, from, offers, refusals)
+    }
+}
+
+// Every (start, pattern) once: a literal listed twice counts by its first index.
+fn offered(patterns: List[Bytes], hits: List[scan.Hit]) -> List[scan.Hit] {
+    let mut out: List[scan.Hit] = []
+    for hit in hits {
+        let mut again = false
+        for id in 0u64 .. hit.pattern {
+            again = again || patterns[id] == patterns[hit.pattern]
+        }
+        if !again {
+            list.push(mut out, hit)
+        }
+    }
+    take out
+}
+
+// Refuses that many hits, then takes one.
+fn refuse(set: scan.Literals, input: Bytes, from: u64, offers: List[scan.Hit], refusals: u64) {
+    let mut seen = 0u64
+    let mut same = true
+    let found = scan.first_where(
+        set,
+        input,
+        from,
+        list.len(input),
+        scoped fn(hit: scan.Hit) -> bool noalloc {
+            same = same && seen < list.len(offers) && offers[seen] == hit
+            seen += 1
+            seen > refusals
+        },
+    )
+    assert(same)
+    if refusals < list.len(offers) {
+        assert(found == Ok(Some(offers[refusals])))
+    } else {
+        assert(found == Ok(None) && seen == list.len(offers))
+    }
 }
 
 fn binary(code: u64) -> Bytes {
@@ -303,7 +346,12 @@ fn repeated_shared_prefix_recovers_on_last_byte() -> Result[(), ()] {
         list.push(mut longer, b'?')
         let sets: List[
             List[Bytes],
-        ] = [[clone(word)], [clone(word), b"q?"], [clone(longer), clone(word), b"q!"]]
+        ] = [
+            [clone(word)],
+            [clone(word), b"q?"],
+            [clone(longer), clone(word), b"q!"],
+            [clone(word), b"q", b"zq"],
+        ]
         for one in sets {
             let few = result.unwrap(scan.compile(clone(one), 3, 1000))
             for lead in 0u64 .. 70 {
