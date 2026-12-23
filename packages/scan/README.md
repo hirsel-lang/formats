@@ -26,3 +26,16 @@ Limits are inclusive. Compilation checks the pattern count and the sum of
 their lengths, counting duplicates separately. Both searches check the
 entire suffix length against `max_input_bytes` before matching. If another hit
 would exceed `max_hits`, `all` returns `Error(HitLimit)` with no partial list.
+
+For several literals, compilation builds a byte trie with failure links.
+The search follows shared prefixes once, then resumes at the longest viable
+suffix on a mismatch. At the root, a block filter checks possible starts
+using the first two bytes. A one-byte literal permits any successor, and
+the last byte is checked separately. Neither filtering nor suffix traversal
+discards a possible earlier start.
+
+`first` scans in linear time for a set of two or more literals. It stops
+when no active prefix can improve the result. Resume at the next record
+boundary to search successive lines without scanning the suffix once per
+literal. `all` follows terminal suffixes and duplicate IDs, then sorts the
+bounded result by start and pattern ID.

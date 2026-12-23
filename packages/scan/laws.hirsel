@@ -171,3 +171,67 @@ fn inclusive_limits_and_absolute_byte_offsets() -> Result[(), ()] {
     assert(scan.all(set, input, 2, 2, 0) == Ok([]))
     Ok(())
 }
+
+@test
+fn prefilter_keeps_crossing_and_final_starts() -> Result[(), ()] {
+    let mut patterns: List[Bytes] = [b"abc", b"bcd", b"ab", [0xff], [0, 0x80], b"abc"]
+    for i in 0u64 .. 32 {
+        list.push(mut patterns, [int.narrow(i + 128), int.narrow(i)])
+    }
+    let set = result.unwrap(scan.compile(clone(patterns), 38, 80))
+    for pos in 0u64 .. 66 {
+        let mut input = std.list.filled(pos, 46u8)
+        list.append(mut input, b"abcd")
+        list.append(mut input, [0x9f, 31, 0, 0x80])
+        list.fill(mut input, 33, 46u8)
+        list.push(mut input, 0xff)
+        compare(set, patterns, input, 0)
+        compare(set, patterns, input, pos + 1)
+        compare(set, patterns, input, pos + 9)
+    }
+    Ok(())
+}
+
+@test
+fn dense_suffixes_and_line_resumption() -> Result[(), ()] {
+    let patterns: List[Bytes] = [b"aaaaab", b"aa", b"a", b"aaa", b"aa", b"ba", b"ab", b"baaa"]
+    let set = result.unwrap(scan.compile(clone(patterns), 8, 24))
+    let mut input: Bytes = []
+    for _ in 0u64 .. 64 {
+        list.append(mut input, b"baaaaabaaaaa\n")
+    }
+    compare(set, patterns, input, 0)
+    for line in 0u64 .. 64 {
+        let start = line * 13
+        assert(
+            scan.first(set, input, start, list.len(input))
+                == Ok(Some(scan.Hit(pattern: 5, start, end: start + 2))),
+        )
+        let inner = start + 1
+        assert(
+            scan.first(set, input, inner, list.len(input))
+                == Ok(Some(scan.Hit(pattern: 0, start: inner, end: inner + 6))),
+        )
+    }
+    Ok(())
+}
+
+@test
+fn repeated_shared_prefix_recovers_on_last_byte() -> Result[(), ()] {
+    let mut patterns: List[Bytes] = []
+    for id in 0u64 .. 128 {
+        let mut p = std.list.filled(64, 0xffu8)
+        list.push(mut p, int.narrow(id))
+        list.push(mut patterns, take p)
+    }
+    let set = result.unwrap(scan.compile(clone(patterns), 128, 128 * 65))
+    let mut input = std.list.filled(65536, 0xffu8)
+    assert(scan.first(set, input, 0, 65536) == Ok(None))
+    assert(scan.all(set, input, 0, 65536, 0) == Ok([]))
+    list.push(mut input, 73)
+    let hit = scan.Hit(pattern: 73, start: 65536 - 64, end: 65537)
+    assert(scan.first(set, input, 0, 65537) == Ok(Some(hit)))
+    assert(scan.all(set, input, 0, 65537, 1) == Ok([hit]))
+    compare(set, patterns, input, 65536 - 96)
+    Ok(())
+}

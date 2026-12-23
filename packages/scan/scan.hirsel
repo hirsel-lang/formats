@@ -10,13 +10,142 @@ pub type Hit: key {
 
 pub type Error: key = PatternLimit | PatternByteLimit | InputLimit | HitLimit
 
-pub opaque type Literals {
-    patterns: List[Bytes],
-    heads: List[u64],
-    links: List[u64],
+type Node {
+    byte: u8,
+    depth: u64,
+    child: u64,
+    sibling: u64,
+    row: u64,
+    fail: u64,
+    output: u64,
+    pattern: u64,
 }
 
-const EMPTY: u64 = 256
+type Filter {
+    lo: Inline[u8, 16],
+    hi: Inline[u8, 16],
+    second_lo: Inline[u8, 16],
+    second_hi: Inline[u8, 16],
+}
+
+pub opaque type Literals {
+    count: u64,
+    needle: Bytes,
+    nodes: List[Node],
+    rows: List[u64],
+    duplicate: List[u64],
+    filter: Filter,
+}
+
+fn node(byte: u8, depth: u64, sibling: u64, count: u64) -> Node noalloc {
+    Node(byte, depth, child: 0, sibling, row: 0, fail: 0, output: 0, pattern: count)
+}
+
+fn edge(set: Literals, state: u64, byte: u8) -> u64 noalloc {
+    let row = set.nodes[state].row
+    if row != 0 {
+        return set.rows[row - 1 + int.widen(byte)]
+    }
+    let mut child = set.nodes[state].child
+    while child != 0 {
+        if set.nodes[child].byte == byte {
+            return child
+        }
+        child = set.nodes[child].sibling
+    }
+    0
+}
+
+fn insert(mut set: Literals, state: u64, byte: u8) -> u64 {
+    let found = edge(set, state, byte)
+    if found != 0 {
+        return found
+    }
+    let id = list.len(set.nodes)
+    let next = node(byte, set.nodes[state].depth + 1, set.nodes[state].child, set.count)
+    list.push(mut set.nodes, next)
+    set.nodes[state].child = id
+    let row = set.nodes[state].row
+    if row != 0 {
+        set.rows[row - 1 + int.widen(byte)] = id
+    } else {
+        let mut at = id
+        let mut degree = 0u64
+        while at != 0 {
+            degree += 1
+            at = set.nodes[at].sibling
+        }
+        if state == 0 || degree == 5 {
+            let base = list.len(set.rows)
+            set.nodes[state].row = base + 1
+            list.fill(mut set.rows, 256, 0u64)
+            at = id
+            while at != 0 {
+                set.rows[base + int.widen(set.nodes[at].byte)] = at
+                at = set.nodes[at].sibling
+            }
+        }
+    }
+    id
+}
+
+fn extend(set: Literals, initial: u64, byte: u8) -> u64 noalloc {
+    let mut state = initial
+    while state != 0 {
+        let target = edge(set, state, byte)
+        if target != 0 {
+            return target
+        }
+        state = set.nodes[state].fail
+    }
+    0
+}
+
+// Breadth first so every proper suffix already has its own links.
+fn suffixes(mut set: Literals) {
+    let mut queue: List[u64] = [0u64]
+    let mut i = 0u64
+    while i < list.len(queue) {
+        let parent = queue[i]
+        let mut child = set.nodes[parent].child
+        while child != 0 {
+            if parent != 0 {
+                let byte = set.nodes[child].byte
+                let mut fail = extend(set, set.nodes[parent].fail, byte)
+                if fail == 0 {
+                    fail = edge(set, 0, byte)
+                }
+                set.nodes[child].fail = fail
+                set.nodes[child].output = if set.nodes[fail].pattern < set.count {
+                    fail
+                } else {
+                    set.nodes[fail].output
+                }
+            }
+            list.push(mut queue, child)
+            child = set.nodes[child].sibling
+        }
+        i += 1
+    }
+}
+
+// Every matching prefix leaves its bit in all four tables. Collisions
+// only admit extra candidates. A one-byte prefix allows every successor.
+fn include(mut f: Filter, p: Bytes, bit: u8) noalloc {
+    let a: u64 = int.widen(p[0])
+    f.lo[a & 15] |= bit
+    f.hi[a >> 4] |= bit
+    if list.len(p) > 1 {
+        let b: u64 = int.widen(p[1])
+        f.second_lo[b & 15] |= bit
+        f.second_hi[b >> 4] |= bit
+    } else {
+        for j in 0u64 .. 16 {
+            f.second_lo[j] |= bit
+            f.second_hi[j] |= bit
+        }
+    }
+}
 
 /// Limits count entries and their combined byte length, including duplicates.
 pub fn compile(
@@ -35,97 +164,127 @@ pub fn compile(
         }
         remaining -= list.len(pattern)
     }
-    let mut heads: List[u64] = []
-    let mut links: List[u64] = []
-    if count > 1 {
-        heads = std.list.filled(EMPTY + 1, count)
-        links = std.list.filled(count, count)
+    let mut set = Literals(
+        count,
+        needle: [],
+        nodes: [],
+        rows: [],
+        duplicate: [],
+        filter: Filter(lo: [0; 16], hi: [0; 16], second_lo: [0; 16], second_hi: [0; 16]),
+    )
+    if count == 1 {
+        let mut one = take patterns
+        if let Some(take p) = list.pop(mut one) {
+            set.needle = take p
+        }
+    } else if count > 1 {
+        list.push(mut set.nodes, node(0, 0, 0, count))
+        set.duplicate = std.list.filled(count, count)
         let mut id = count
         while id > 0 {
             id -= 1
-            let bucket = if list.len(patterns[id]) == 0 {
-                EMPTY
-            } else {
-                int.widen(patterns[id][0])
+            let mut state = 0u64
+            for j in 0u64 .. list.len(patterns[id]) {
+                let byte = patterns[id][j]
+                state = insert(mut set, state, byte)
             }
-            links[id] = heads[bucket]
-            heads[bucket] = id
+            set.duplicate[id] = set.nodes[state].pattern
+            set.nodes[state].pattern = id
+            if state != 0 {
+                include(mut set.filter, patterns[id], int.narrow(1u64 << (id & 7)))
+            }
+        }
+        suffixes(mut set)
+    }
+    Ok(take set)
+}
+
+fn candidate(set: Literals, input: Bytes, initial: u64) -> u64 noalloc {
+    let mut at = initial
+    let n = list.len(input)
+    let child = set.nodes[0].child
+    if child == 0 {
+        return n
+    }
+    if set.nodes[child].sibling == 0 {
+        return match std.list.find_byte(input, at, n, set.nodes[child].byte) {
+            Some(pos) => pos,
+            None => n,
         }
     }
-    Ok(Literals(patterns: take patterns, heads: take heads, links: take links))
+    let mask: Simd[u8, 32] = simd.splat(15)
+    let zero: Simd[u8, 32] = simd.splat(0)
+    let lo = simd.from(set.filter.lo)
+    let hi = simd.from(set.filter.hi)
+    let second_lo = simd.from(set.filter.second_lo)
+    let second_hi = simd.from(set.filter.second_hi)
+    while n - at >= 33 {
+        let a: Simd[u8, 32] = list.lanes(input, at)
+        let b: Simd[u8, 32] = list.lanes(input, at + 1)
+        let first = simd.swizzle(lo, a & mask) & simd.swizzle(hi, a >> 4)
+        let second = simd.swizzle(second_lo, b & mask) & simd.swizzle(second_hi, b >> 4)
+        let rejected = simd.bitmask(simd.eq(first & second, zero))
+        if rejected != 0xffffffff {
+            return at + int.widen(int.trailing_ones(rejected))
+        }
+        at += 32
+    }
+    while at < n && set.rows[int.widen(input[at])] == 0 {
+        at += 1
+    }
+    at
+}
+
+fn single(pattern: Bytes, input: Bytes, initial: u64) -> Option[u64] noalloc {
+    let mut from = initial
+    let n = list.len(input)
+    let m = list.len(pattern)
+    if m == 0 {
+        return Some(from)
+    }
+    while m <= n - from {
+        let Some(at) = std.list.find_byte(input, from, n - m + 1, pattern[0]) else {
+            return None
+        }
+        if m == 1 || std.list.find_slice(list.slice(input, at, at + m), pattern) == Some(0) {
+            return Some(at)
+        }
+        from = at + 1
+    }
+    None
 }
 
 type Cursor {
-    at: u64,
-    literal: u64,
-    empty: u64
+    end: u64,
+    state: u64,
 }
 
-fn cursor(
-    set: Literals,
-    input: Bytes,
-    from: u64,
-    max_input_bytes: u64,
-) -> Result[Cursor, Error] noalloc {
-    let n = list.len(input)
-    if from < n && n - from > max_input_bytes {
+fn step(set: Literals, input: Bytes, mut c: Cursor, allow_start: bool) -> bool noalloc {
+    if c.end == list.len(input) {
+        return false
+    }
+    c.state = extend(set, c.state, input[c.end])
+    if c.state == 0 {
+        if !allow_start {
+            return false
+        }
+        if set.nodes[0].pattern == set.count {
+            c.end = candidate(set, input, c.end)
+            if c.end == list.len(input) {
+                return false
+            }
+        }
+        c.state = edge(set, 0, input[c.end])
+    }
+    c.end += 1
+    true
+}
+
+fn check(input: Bytes, from: u64, max_input_bytes: u64) -> Result[(), Error] noalloc {
+    if from < list.len(input) && list.len(input) - from > max_input_bytes {
         return Error(InputLimit)
     }
-    let count = list.len(set.patterns)
-    Ok(Cursor(at: from, literal: count, empty: count))
-}
-
-fn single(pattern: Bytes, input: Bytes, from: u64) -> Option[u64] noalloc {
-    let n = list.len(input)
-    if list.len(pattern) == 1 {
-        return std.list.find_byte(input, from, n, pattern[0])
-    }
-    match std.list.find_slice(list.slice(input, from, n), pattern) {
-        Some(pos) => Some(from + pos),
-        None => None,
-    }
-}
-
-fn next(set: Literals, input: Bytes, mut c: Cursor) -> Option[Hit] noalloc {
-    let n = list.len(input)
-    let count = list.len(set.patterns)
-    if count == 0 || c.at > n {
-        return None
-    }
-    if count == 1 {
-        let Some(start) = single(set.patterns[0], input, c.at) else {
-            return None
-        }
-        c.at = start + 1
-        return Some(Hit(pattern: 0, start, end: start + list.len(set.patterns[0])))
-    }
-    while c.at <= n {
-        if c.literal == count && c.empty == count {
-            if c.at < n {
-                c.literal = set.heads[int.widen(input[c.at])]
-            }
-            c.empty = set.heads[EMPTY]
-        }
-        // Merge both chains by original index so empty patterns compete in order.
-        while c.literal < count || c.empty < count {
-            let id = order.min(c.literal, c.empty)
-            if id == c.empty {
-                c.empty = set.links[id]
-            } else {
-                c.literal = set.links[id]
-                if !std.list.starts_with_at(input, c.at, set.patterns[id]) {
-                    continue
-                }
-            }
-            let start = c.at
-            if c.literal == count && c.empty == count {
-                c.at += 1
-            }
-            return Some(Hit(pattern: id, start, end: start + list.len(set.patterns[id])))
-        }
-        c.at += 1
-    }
-    None
+    Ok(())
 }
 
 /// Earliest start at or after from, breaking ties by pattern index.
@@ -136,8 +295,56 @@ pub fn first(
     from: u64,
     max_input_bytes: u64,
 ) -> Result[Option[Hit], Error] noalloc {
-    let mut c = cursor(set, input, from, max_input_bytes)?
-    Ok(next(set, input, mut c))
+    check(input, from, max_input_bytes)?
+    let count = set.count
+    if count == 0 || from > list.len(input) {
+        return Ok(None)
+    }
+    if count == 1 {
+        let Some(start) = single(set.needle, input, from) else {
+            return Ok(None)
+        }
+        return Ok(Some(Hit(pattern: 0, start, end: start + list.len(set.needle))))
+    }
+    let mut c = Cursor(end: from, state: 0)
+    let mut best: Option[Hit] = None
+    loop {
+        let terminal = if set.nodes[c.state].pattern < count {
+            c.state
+        } else {
+            set.nodes[c.state].output
+        }
+        let id = set.nodes[terminal].pattern
+        if id < count {
+            let hit = Hit(pattern: id, start: c.end - set.nodes[terminal].depth, end: c.end)
+            if let Some(old) = best {
+                if hit_order(hit, old) == Less {
+                    best = Some(hit)
+                }
+            } else {
+                best = Some(hit)
+            }
+        }
+        // Only a live prefix starting no later than best can still win.
+        if let Some(hit) = best {
+            let earliest = c.end - set.nodes[c.state].depth
+            if earliest > hit.start || (earliest == hit.start && set.nodes[c.state].child == 0) {
+                break
+            }
+        }
+        if !step(set, input, mut c, best == None || c.end == from) {
+            break
+        }
+    }
+    Ok(best)
+}
+
+fn hit_order(a: Hit, b: Hit) -> Order noalloc {
+    if a.start == b.start {
+        order.compare(a.pattern, b.pattern)
+    } else {
+        order.compare(a.start, b.start)
+    }
 }
 
 /// Every hit ordered by start then pattern index, including overlaps and duplicates.
@@ -149,13 +356,50 @@ pub fn all(
     max_input_bytes: u64,
     max_hits: u64,
 ) -> Result[List[Hit], Error] {
-    let mut c = cursor(set, input, from, max_input_bytes)?
+    check(input, from, max_input_bytes)?
     let mut hits: List[Hit] = []
-    while let Some(hit) = next(set, input, mut c) {
-        if list.len(hits) == max_hits {
-            return Error(HitLimit)
-        }
-        list.push(mut hits, hit)
+    let count = set.count
+    if count == 0 || from > list.len(input) {
+        return Ok([])
     }
+    if count == 1 {
+        let mut at = from
+        while at <= list.len(input) {
+            let Some(start) = single(set.needle, input, at) else {
+                break
+            }
+            if list.len(hits) == max_hits {
+                return Error(HitLimit)
+            }
+            list.push(mut hits, Hit(pattern: 0, start, end: start + list.len(set.needle)))
+            at = start + 1
+        }
+        return Ok(take hits)
+    }
+    let mut c = Cursor(end: from, state: 0)
+    loop {
+        let mut state = c.state
+        loop {
+            let mut id = set.nodes[state].pattern
+            while id < count {
+                if list.len(hits) == max_hits {
+                    return Error(HitLimit)
+                }
+                list.push(
+                    mut hits,
+                    Hit(pattern: id, start: c.end - set.nodes[state].depth, end: c.end),
+                )
+                id = set.duplicate[id]
+            }
+            if state == 0 {
+                break
+            }
+            state = set.nodes[state].output
+        }
+        if !step(set, input, mut c, true) {
+            break
+        }
+    }
+    list.sort(mut hits, hit_order)
     Ok(take hits)
 }
