@@ -1,6 +1,7 @@
 # Hirsel formats
 
-Public Hirsel format packages. Each member is its own registry package.
+Public Hirsel format packages. Each member is its own package.
+`scan`, `scan_files` and `scan_regex` are not published to the registry.
 
 | Package | Purpose |
 | --- | --- |
@@ -76,6 +77,7 @@ See [CBOR fixture provenance and tallies](packages/cbor/fixtures/README.md),
 ## Releases
 
 Each member releases on its own version. The manual
-[publish workflow](.github/workflows/publish.yml) publishes one named member;
+[publish workflow](.github/workflows/publish.yml) publishes one named member,
+except `scan`, `scan_files` and `scan_regex`, which are not published;
 bump that member's `version` whenever its packed content changes, because a
 published version is never replaced.
