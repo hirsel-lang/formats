@@ -13,7 +13,7 @@ pkg_v1.Package(
     ],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ("xml", Path(package: "hirsel.ai/xml", major: 1, path: "../xml", authority: [])),
+        ("xml", Path(package: "hirsel.ai/xml", major: 2, path: "../xml", authority: [])),
     ],
     tests: Some(Tests(
         sources: [("laws.hirsel", "laws"), ("vectors.hirsel", "laws")],

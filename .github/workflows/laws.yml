@@ -200,14 +200,15 @@ jobs:
         hirsel.ai/tz@1/tests/local_time_matches_the_c_library
         hirsel.ai/tz@1/tests/tz_variable_rules_match_date
         hirsel.ai/tz@1/tests/tzif_zoneinfo_conformance
-        hirsel.ai/xml@1/tests/stream_boundaries
-        hirsel.ai/xml@1/tests/stream_limits
-        hirsel.ai/xml@1/tests/stream_progress_and_closure
-        hirsel.ai/xml@1/tests/stream_refusals
-        hirsel.ai/xml@1/tests/stream_shape_limits
-        hirsel.ai/xml@1/tests/stream_tags_do_not_depend_on_pieces
-        hirsel.ai/xml@1/tests/stream_text_does_not_depend_on_pieces_or_position
-        hirsel.ai/xml@1/tests/xml_contract
+        hirsel.ai/xml@2/tests/stream_boundaries
+        hirsel.ai/xml@2/tests/stream_limits
+        hirsel.ai/xml@2/tests/stream_memory_refusals_are_errors
+        hirsel.ai/xml@2/tests/stream_progress_and_closure
+        hirsel.ai/xml@2/tests/stream_refusals
+        hirsel.ai/xml@2/tests/stream_shape_limits
+        hirsel.ai/xml@2/tests/stream_tags_do_not_depend_on_pieces
+        hirsel.ai/xml@2/tests/stream_text_does_not_depend_on_pieces_or_position
+        hirsel.ai/xml@2/tests/xml_contract
         hirsel.ai/yaml@1/laws/conformance
         hirsel.ai/yaml@1/laws/emitted_text
         hirsel.ai/yaml@1/laws/emitted_trees_read_back
@@ -232,8 +233,8 @@ jobs:
       corpus: .xmlconf/stage/xml
       corpus-timeout: 300
       corpus-required: |
-        hirsel.ai/xml@1/tests/xmlconf_canonical_output
-        hirsel.ai/xml@1/tests/xmlconf_dtd_refusals
-        hirsel.ai/xml@1/tests/xmlconf_malformed_dtd_refusals
-        hirsel.ai/xml@1/tests/xmlconf_syntax_refusals
-        hirsel.ai/xml@1/tests/xml_contract
+        hirsel.ai/xml@2/tests/xmlconf_canonical_output
+        hirsel.ai/xml@2/tests/xmlconf_dtd_refusals
+        hirsel.ai/xml@2/tests/xmlconf_malformed_dtd_refusals
+        hirsel.ai/xml@2/tests/xmlconf_syntax_refusals
+        hirsel.ai/xml@2/tests/xml_contract

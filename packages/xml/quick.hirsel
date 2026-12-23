@@ -44,19 +44,19 @@ fn quick_end(mut p: Parser) -> Option[Event] {
         return None
     }
     let from = p.at + 2
-    let size = string.byte_len(p.stack[depth - 1].qualified)
+    let size = string.byte_len(p.stack[depth - 1].name.qualified)
     let close = from + size
     let cost = 2 * size + 4
     if close >= list.len(p.input)
         || p.input[close] != b'>'
         || cost > p.steps
-        || list.slice(p.input, from, close) != string.as_bytes(p.stack[depth - 1].qualified) {
+        || list.slice(p.input, from, close) != string.as_bytes(p.stack[depth - 1].name.qualified) {
         return None
     }
     let Some(take frame) = list.pop(mut p.stack) else {
         return None
     }
-    let Frame(qualified: take qualified, scope: scope) = take frame
+    let Frame(name: take name, scope: scope) = take frame
     p.steps -= cost
     p.at = close + 1
     if list.len(p.bindings) != scope {
@@ -65,7 +65,7 @@ fn quick_end(mut p: Parser) -> Option[Event] {
     if depth == 1 {
         p.phase = AfterRoot
     }
-    Some(End(take qualified))
+    Some(End(take name))
 }
 
 fn quick_name_start(byte: u8) -> bool {
@@ -257,10 +257,7 @@ fn quick_start(mut p: Parser) -> Option[Event] {
     if cost > p.steps {
         return None
     }
-    let Some(take name) = quick_name_text(p, from, colon, to, scope) else {
-        return None
-    }
-    let Some(take closing) = quick_text(p.input, from, to) else {
+    let Some(take name) = quick_shared(mut p, from, colon, to, scope) else {
         return None
     }
     let mut attributes: List[Attribute] = list.new()
@@ -271,7 +268,9 @@ fn quick_start(mut p: Parser) -> Option[Event] {
     }
     for i in 0u64 .. count {
         let span = p.spans[i]
-        let Some(take key) = quick_name_text(p, span.from, span.colon, span.to, span.binding) else {
+        let Some(
+            take key,
+        ) = quick_shared(mut p, span.from, span.colon, span.to, span.binding) else {
             return None
         }
         let Some(take value) = quick_value_text(p.input, span) else {
@@ -284,7 +283,7 @@ fn quick_start(mut p: Parser) -> Option[Event] {
             return None
         }
     }
-    list.push(mut p.stack, Frame(qualified: take closing, scope: list.len(p.bindings)))
+    list.push(mut p.stack, Frame(name: rc.share(name), scope: list.len(p.bindings)))
     p.steps -= cost
     p.at = at
     p.empty_end = empty
@@ -407,6 +406,77 @@ fn quick_text(input: Bytes, from: u64, to: u64) -> Option[String] {
     match string.from_utf8(take out) {
         Ok(take value) => Some(take value),
         Error(_) => None,
+    }
+}
+
+/// The parser keeps at most 64 past names, whatever the input holds. A kept
+/// name has a spelling under 32 bytes and a URI of at most NAME_URI_BYTES, so
+/// their text stays below 20.5 KB, and never above the parser's max_bytes.
+const NAME_SLOTS: u64 = 64
+
+const NAME_URI_BYTES: u64 = 256
+
+/// The name at a position, shared with an earlier equal one while its slot
+/// still holds it. A slot is only a memory of past names: a hit has the same
+/// spelling and the same URI, so scopes that end or change need no clearing.
+fn quick_shared(mut p: Parser, from: u64, colon: u64, to: u64, binding: u64) -> Option[Rc[Name]] {
+    let size = to - from
+    let first: u64 = int.widen(p.input[from])
+    let middle: u64 = int.widen(p.input[from + size / 2])
+    let last: u64 = int.widen(p.input[to - 1])
+    let slot = (first + middle * 5 + last * 11 + size * 3 + (binding & 1) * 32) % NAME_SLOTS
+    if slot < list.len(p.names) {
+        if let Some(held) = p.names[slot] {
+            if string.byte_len(held.qualified) == size
+                && string.as_bytes(held.qualified) == list.slice(p.input, from, to)
+                && quick_uri_is(p, binding, held.namespace_uri) {
+                return Some(rc.share(held))
+            }
+        }
+    }
+    let Some(take text) = quick_name_text(p, from, colon, to, binding) else {
+        return None
+    }
+    let added = name_bytes(text)
+    let short = string.byte_len(text.namespace_uri) <= NAME_URI_BYTES
+    let Ok(take name) = counted(take text) else {
+        return None
+    }
+    if short && added <= p.limits.max_bytes {
+        if list.len(p.names) == 0 {
+            if let Error(_) = list.try_reserve(mut p.names, NAME_SLOTS) {
+                return Some(take name)
+            }
+            for _ in 0u64 .. NAME_SLOTS {
+                list.push(mut p.names, None)
+            }
+        }
+        let mut others = p.names_bytes
+        if let Some(held) = p.names[slot] {
+            others -= name_bytes(held)
+        }
+        if others <= p.limits.max_bytes - added {
+            p.names[slot] = Some(rc.share(name))
+            p.names_bytes = others + added
+        }
+    }
+    Some(take name)
+}
+
+fn name_bytes(name: Name) -> u64 {
+    string.byte_len(name.qualified)
+        + string.byte_len(name.prefix)
+        + string.byte_len(name.local)
+        + string.byte_len(name.namespace_uri)
+}
+
+fn quick_uri_is(p: Parser, binding: u64, uri: String) -> bool {
+    if binding < list.len(p.bindings) {
+        p.bindings[binding].uri == uri
+    } else if binding == XML_BINDING {
+        uri == XML_URI
+    } else {
+        uri == ""
     }
 }
 

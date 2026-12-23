@@ -2,9 +2,11 @@
 
 `xml.reader` takes an owned byte buffer. Pull one event at a time with
 `xml.next`, through the final `None`, to check the entire document. Each
-event owns its values. The reader retains the source bytes and open namespace
-scopes. It does not build a tree or read from a host stream. An empty element
-produces both `Start` and `End`.
+event owns its text. Names are counted `Rc[Name]` values, which events may
+share, so an event cannot be sent to another task. Copy out the text to send.
+The reader retains the source bytes and open namespace scopes. It does
+not build a tree or read from a host stream. An empty element produces both
+`Start` and `End`.
 
 For incremental input, start with `xml.stream(limits)`. Pass each byte chunk to
 `xml.feed(mut parser, chunk)` and consume the returned events in order.
@@ -15,7 +17,7 @@ Keep results provisional until finish succeeds.
 Chunks may split any encoding unit, reference or markup. Join adjacent
 `Text` events when comparing with the pull reader. Both interfaces share
 the same decoding, grammar, namespace scopes and limits. `Start` includes
-expanded element and attribute names. `End` carries the qualified spelling.
+expanded element and attribute names. `End` carries the element name again.
 The stream discards consumed input after each feed. Allow space for the
 largest chunk, unfinished token, open scopes and returned events. A single
 unfinished tag, comment or CDATA section may reach the input limit.
@@ -41,6 +43,10 @@ attributes to 128 per element, and names to 1,024 UTF-8 bytes. The reader's
 step budget counts consumed input bytes and namespace lookup and comparison
 work over the lifetime of the reader. The writer uses a Hirsel step bound and
 applies the byte limit to emitted bytes. Both APIs return typed limits.
+
+From 1.x, use the name in `End(name)` as `name.qualified`, and wrap a `Name` in
+`rc.new` when you build an `Element` or `Attribute`. Reads such as
+`element.name.local` stay as they are.
 
 ## Event workload
 

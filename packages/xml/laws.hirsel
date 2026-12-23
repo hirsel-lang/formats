@@ -34,7 +34,7 @@ fn xml_contract() -> Result[(), ()] {
         fail("empty start")
     }
     if let Ok(Some(End(name))) = xml.next(mut pull) {
-        if name != "r" {
+        if name.qualified != "r" {
             fail("empty end name")
         }
     } else {
@@ -111,7 +111,7 @@ fn record(mut out: String, batch: List[xml.Event]) {
                 }
                 string.push(mut out, ">")
             },
-            End(name) => string.push(mut out, "</\(name)>"),
+            End(name) => string.push(mut out, "</\(name.qualified)>"),
             Text(value) => string.push(mut out, value),
             Comment(value) => string.push(mut out, "<!--\(value)-->"),
             ProcessingInstruction(pi) => string.push(mut out, "<?\(pi.target) \(pi.data)?>"),
@@ -259,6 +259,45 @@ fn stream_limits() {
     caps.max_name_bytes = 1
     if let NameLimit = split_error(b"<\xc3\xa9/>", 2, caps) {} else {
         fail("name")
+    }
+}
+
+/// Whether the document fits in the bytes. A raised refusal fails the law.
+fn fits(input: Bytes, half: u64, room: u64) -> bool {
+    let read = bound bytes room {
+        let mut s = xml.stream(xml.defaults())
+        let mut good = true
+        for part in 0u64 .. 2 {
+            let chunk = if part == 0 {
+                list.slice(input, 0, half)
+            } else {
+                list.slice(input, half, list.len(input))
+            }
+            if good {
+                match xml.feed(mut s, chunk) {
+                    Ok(_) => {},
+                    Error(Resources(_)) => {
+                        good = false
+                    },
+                    Error(_) => fail("a memory refusal became another error"),
+                }
+            }
+        }
+        good
+    }
+    result.unwrap(read)
+}
+
+@test
+fn stream_memory_refusals_are_errors() {
+    let input =
+        b"<r xmlns='d' xmlns:p='u'><p:x k='1' p:k='&lt;'><y>text</y></p:x><y k='2'/><p:x/>text that follows the tags</r>"
+    for half in [0u64, 60u64, list.len(input)] {
+        assert(!fits(input, half, 0))
+        assert(fits(input, half, 65536))
+        for words in 0u64 .. 1024 {
+            let _ = fits(input, half, words * 8)
+        }
     }
 }
 
@@ -418,6 +457,13 @@ fn stream_tags_do_not_depend_on_pieces() {
         }
     }
     assert(least > list.len(input))
+    // The same spelling means another name when a scope opens or ends.
+    let scopes =
+        b"<r xmlns:p='u'><p:x/><s xmlns:p='v' xmlns='d'><p:x/><x p:x='1' x='2'/></s><p:x/><x/>text that follows the tags for a whole row</r>"
+    let names =
+        "<{}r {http://www.w3.org/2000/xmlns/}p=u><{u}p:x></p:x><{d}s {http://www.w3.org/2000/xmlns/}p=v {http://www.w3.org/2000/xmlns/}xmlns=d><{v}p:x></p:x><{d}x {v}x=1 {}x=2></x></s><{u}p:x></p:x><{}x></x>text that follows the tags for a whole row</r>"
+    assert(result.unwrap(in_pieces(scopes, 1, caps)) == names)
+    assert(result.unwrap(in_pieces(scopes, list.len(scopes), caps)) == names)
 }
 
 // Each row starts at every offset within a 32-byte run of text.

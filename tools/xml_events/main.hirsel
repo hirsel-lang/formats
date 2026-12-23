@@ -25,7 +25,7 @@ fn emit(mut buf: Bytes, e: xml.Event, out: Stdout, mut sent: u64) -> Result[(), 
         },
         End(q) => {
             list.append(mut buf, b"\x00E")
-            field(mut buf, q)
+            field(mut buf, q.qualified)
         },
         Comment(value) => {
             list.append(mut buf, b"\x00C")

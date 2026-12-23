@@ -6,7 +6,7 @@ pkg_v1.Package(
     sources: [("main.hirsel", "main"), ("dtd.hirsel", "main")],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ("xml", Path(package: "hirsel.ai/xml", major: 1, path: "../../packages/xml", authority: [])),
+        ("xml", Path(package: "hirsel.ai/xml", major: 2, path: "../../packages/xml", authority: [])),
     ],
     program: Some(Program(module: Some("main"), grants: Some([Stderr, Dir(".")]))),
     build: Some(Build(root_limit: Some(2147483648))),

@@ -32,7 +32,7 @@ pub type Error =
     | Resources(Capacity)
     | ParserFailed
 
-pub type Name {
+pub type Name: shareable {
     qualified: String,
     prefix: String,
     local: String,
@@ -40,12 +40,12 @@ pub type Name {
 }
 
 pub type Attribute {
-    name: Name,
+    name: Rc[Name],
     value: String
 }
 
 pub type Element {
-    name: Name,
+    name: Rc[Name],
     attributes: List[Attribute]
 }
 
@@ -56,13 +56,13 @@ pub type Instruction {
 
 pub type Event =
     Start(Element)
-    | End(String)
+    | End(Rc[Name])
     | Text(String)
     | Comment(String)
     | ProcessingInstruction(Instruction)
 
 type Frame {
-    qualified: String,
+    name: Rc[Name],
     scope: u64
 }
 
@@ -88,7 +88,9 @@ pub opaque type Parser {
     empty_end: bool,
     stack: List[Frame],
     bindings: List[Binding],
-    spans: List[Span]
+    spans: List[Span],
+    names: List[Option[Rc[Name]]],
+    names_bytes: u64
 }
 
 const XML_URI: String = "http://www.w3.org/XML/1998/namespace"
@@ -119,6 +121,8 @@ fn new_parser(take input: Bytes, limits: Limits) -> Parser {
         stack: list.new(),
         bindings: list.new(),
         spans: list.new(),
+        names: list.new(),
+        names_bytes: 0,
     )
 }
 
@@ -542,7 +546,7 @@ fn namespace_decl(prefix: String, local: String) -> bool {
     prefix == "xmlns" || (prefix == "" && local == "xmlns")
 }
 
-fn resolved(mut p: Parser, take qualified: String, attribute: bool) -> Result[Name, Error] {
+fn resolved(mut p: Parser, take qualified: String, attribute: bool) -> Result[Rc[Name], Error] {
     let (take prefix, take local) = split_name(qualified)?
     let uri = if attribute && namespace_decl(prefix, local) {
         XMLNS_URI
@@ -551,12 +555,27 @@ fn resolved(mut p: Parser, take qualified: String, attribute: bool) -> Result[Na
     } else {
         binding(mut p, prefix)?
     }
-    Ok(Name(
+    match counted(Name(
         qualified: take qualified,
         prefix: take prefix,
         local: take local,
         namespace_uri: take uri,
-    ))
+    )) {
+        Ok(take name) => Ok(take name),
+        Error(c) => Error(Resources(c)),
+    }
+}
+
+/// The charge of a counted name: four strings and the count.
+const COUNTED_NAME: u64 = 104
+
+/// A shared name. `rc.new` would raise a refusal, so ask for its room first and
+/// return the refusal as an error.
+fn counted(take name: Name) -> Result[Rc[Name], Capacity] {
+    let mut room: Bytes = list.new()
+    list.try_reserve(mut room, COUNTED_NAME)?
+    drop(take room)
+    Ok(rc.new(take name))
 }
 
 fn start_tag(mut p: Parser) -> Result[Event, Error] {
@@ -607,7 +626,6 @@ fn start_tag(mut p: Parser) -> Result[Event, Error] {
         reserve(mut raw, 1)?
         list.push(mut raw, RawAttribute(qualified: take qualified, value: take value))
     }
-    let qualified = copy_text(tag)?
     let element_name = resolved(mut p, take tag, false)?
     let mut attributes: List[Attribute] = list.new()
     reserve(mut attributes, list.len(raw))?
@@ -627,7 +645,7 @@ fn start_tag(mut p: Parser) -> Result[Event, Error] {
         list.swap(mut attributes, i, count - i - 1)
     }
     reserve(mut p.stack, 1)?
-    list.push(mut p.stack, Frame(qualified: take qualified, scope: scope))
+    list.push(mut p.stack, Frame(name: rc.share(element_name), scope: scope))
     p.phase = InRoot
     Ok(Start(Element(name: take element_name, attributes: take attributes)))
 }
@@ -636,10 +654,10 @@ fn end_tag(mut p: Parser, empty: bool) -> Result[Event, Error] {
     let Some(take frame) = list.pop(mut p.stack) else {
         return Error(Syntax)
     }
-    let Frame(qualified: take qualified, scope: scope) = take frame
+    let Frame(name: take name, scope: scope) = take frame
     if !empty {
-        let name = scan_name(mut p, true)?
-        if !same(mut p, name, qualified)? {
+        let closing = scan_name(mut p, true)?
+        if !same(mut p, closing, name.qualified)? {
             return Error(Syntax)
         }
         let _ = white(mut p)?
@@ -649,7 +667,7 @@ fn end_tag(mut p: Parser, empty: bool) -> Result[Event, Error] {
     if list.len(p.stack) == 0 {
         p.phase = AfterRoot
     }
-    Ok(End(take qualified))
+    Ok(End(take name))
 }
 
 fn pull(mut p: Parser) -> Result[Option[Event], Error] {
