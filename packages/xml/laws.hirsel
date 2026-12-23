@@ -263,12 +263,16 @@ fn stream_limits() {
 }
 
 fn streamed(data: Bytes, caps: xml.Limits) -> Result[String, xml.Error] {
+    in_pieces(data, 17, caps)
+}
+
+fn in_pieces(data: Bytes, piece: u64, caps: xml.Limits) -> Result[String, xml.Error] {
     let mut s = xml.stream(caps)
     let mut out = ""
     let mut at = 0u64
     while at < list.len(data) {
-        let end = if list.len(data) - at > 17 {
-            at + 17
+        let end = if list.len(data) - at > piece {
+            at + piece
         } else {
             list.len(data)
         }
@@ -339,4 +343,79 @@ fn stream_shape_limits() {
     for cut in 0u64 .. list.len(source) {
         let _ = split_error(list.slice(source, 0, cut), cut / 2, caps)
     }
+}
+
+fn refusal(input: Bytes, piece: u64, caps: xml.Limits) -> String {
+    match in_pieces(input, piece, caps) {
+        Ok(_) => "accepted",
+        Error(Syntax) => "syntax",
+        Error(BadEncoding) => "encoding",
+        Error(BadCharacter) => "character",
+        Error(BadNamespace) => "namespace",
+        Error(UnknownEntity) => "entity",
+        Error(StepLimit) => "steps",
+        Error(_) => "other",
+    }
+}
+
+// Whole tags and tags in one-byte pieces take different paths through the reader.
+@test
+fn stream_tags_do_not_depend_on_pieces() {
+    let caps = xml.defaults()
+    let rows: List[
+        (Bytes, String),
+    ] = [
+        (b"<a b='1' c='2'></a>", "accepted"),
+        (b"<a p:b='1' q:c='2' b='3'></a>", "accepted"),
+        (b"<a b='1' b='2'></a>", "syntax"),
+        (b"<a b='1' c='2' b='3'></a>", "syntax"),
+        (b"<a p:b='1' q:b='2'></a>", "namespace"),
+        (b"<a b='1'c='2'></a>", "syntax"),
+        (b"<a b=1></a>", "syntax"),
+        (b"<a / ></a>", "syntax"),
+        (b"<a b='<'></a>", "syntax"),
+        (b"<a b='&none;'></a>", "entity"),
+        (b"<a b='&#0;'></a>", "character"),
+        (b"<a b='\x01'></a>", "character"),
+        (b"<a b='\xef\xbf\xbf'></a>", "character"),
+        (b"<a b='\xed\xa0\x80'></a>", "encoding"),
+        (b"<p:a:b></p:a:b>", "namespace"),
+        (b"<p:></p:>", "namespace"),
+        (b"<p:1></p:1>", "namespace"),
+        (b"<:a></:a>", "namespace"),
+        (b"<z:a></z:a>", "namespace"),
+        (b"<xmlns:a></xmlns:a>", "namespace"),
+        (b"<a></b>", "syntax"),
+    ]
+    for (tag, expected) in rows {
+        let mut input: Bytes = list.new()
+        list.append(mut input, b"<r xmlns:p='urn:same' xmlns:q='urn:same'>")
+        list.append(mut input, tag)
+        list.append(mut input, b"text that follows the tag for a whole row</r>")
+        assert(refusal(input, 1, caps) == expected)
+        assert(refusal(input, list.len(input), caps) == expected)
+    }
+    let input =
+        b"<r xmlns='d' xmlns:p='u' xmlns:q='v'><p:x p:k='1' q:k='&lt; \r\n' key='3'/><y>text that follows</y></r>"
+    let expected = result.unwrap(in_pieces(input, 1, caps))
+    assert(string.contains(expected, "<{u}p:x {u}k=1 {v}k=<   {}key=3></p:x>"))
+    let mut least = 0u64
+    for steps in 0u64 .. 512 {
+        let mut tight = caps
+        tight.max_steps = steps
+        let whole = in_pieces(input, list.len(input), tight)
+        match in_pieces(input, 1, tight) {
+            Ok(text) => {
+                assert(text == expected && result.unwrap(whole) == expected)
+                if least == 0 {
+                    least = steps
+                }
+            },
+            Error(StepLimit) => if let Error(StepLimit) = whole {} else {
+                fail("the step budget depends on the pieces")
+            },
+            Error(_) => fail("refusal under a small budget"),
+        }
+    }
+    assert(least > list.len(input))
 }

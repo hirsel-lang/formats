@@ -131,6 +131,15 @@ fn available(mut s: Stream) -> Result[Option[Event], Error] {
             }
             continue
         }
+        // A resumed search belongs to a tag that was incomplete before, so it
+        // is not tried again and long tags in small chunks stay linear.
+        if s.cursor == 0 {
+            if let InRoot = s.core.phase {
+                if let Some(take event) = quick(mut s.core) {
+                    return Ok(Some(take event))
+                }
+            }
+        }
         if !markup_ready(s.core, mut s.cursor, mut s.mark)? {
             return Ok(None)
         }

@@ -1,0 +1,553 @@
+// Ordinary tags in UTF-8 input: complete in the buffer, with ASCII names and
+// no namespace declarations. None leaves the parser as it was. The general
+// path then reads the same bytes, so it alone decides every refusal.
+type Span {
+    from: u64,
+    colon: u64,
+    to: u64,
+    value: u64,
+    end: u64,
+    binding: u64,
+    plain: bool,
+    ascii: bool
+}
+
+const NO_BINDING: u64 = 0xffffffffffffffff
+
+const XML_BINDING: u64 = 0xfffffffffffffffe
+
+// A byte is an ASCII name character when the classes of its two halves meet.
+const NAME_LOW: Inline[u8, 16] = [10, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 4, 4, 5, 5, 12]
+
+const NAME_HIGH: Inline[u8, 16] = [0, 0, 1, 2, 4, 8, 4, 2, 0, 0, 0, 0, 0, 0, 0, 0]
+
+fn quick(mut p: Parser) -> Option[Event] {
+    match p.enc {
+        Utf8 => {},
+        Utf8Bom => {},
+        _ => return None,
+    }
+    if list.len(p.input) - p.at < 2 || p.input[p.at] != b'<' {
+        return None
+    }
+    match p.input[p.at + 1] {
+        b'/' => quick_end(mut p),
+        b'!' => None,
+        b'?' => None,
+        _ => quick_start(mut p),
+    }
+}
+
+fn quick_end(mut p: Parser) -> Option[Event] {
+    let depth = list.len(p.stack)
+    if depth == 0 {
+        return None
+    }
+    let from = p.at + 2
+    let size = string.byte_len(p.stack[depth - 1].qualified)
+    let close = from + size
+    let cost = 2 * size + 4
+    if close >= list.len(p.input)
+        || p.input[close] != b'>'
+        || cost > p.steps
+        || list.slice(p.input, from, close) != string.as_bytes(p.stack[depth - 1].qualified) {
+        return None
+    }
+    let Some(take frame) = list.pop(mut p.stack) else {
+        return None
+    }
+    let Frame(qualified: take qualified, scope: scope) = take frame
+    p.steps -= cost
+    p.at = close + 1
+    if list.len(p.bindings) != scope {
+        list.truncate(mut p.bindings, scope)
+    }
+    if depth == 1 {
+        p.phase = AfterRoot
+    }
+    Some(End(take qualified))
+}
+
+fn quick_name_start(byte: u8) -> bool {
+    let lower = byte | 32
+    (lower >= b'a' && lower <= b'z') || byte == b'_'
+}
+
+/// The colon and end of the qualified name at a position. Without a prefix
+/// both are the end.
+fn quick_name(input: Bytes, from: u64, limit: u64) -> Option[(u64, u64)] {
+    if from >= list.len(input) || list.len(input) - from < 32 || !quick_name_start(input[from]) {
+        return None
+    }
+    let row: Simd[u8, 32] = list.lanes(input, from)
+    let low_half: Simd[u8, 32] = simd.splat(15)
+    let none: Simd[u8, 32] = simd.splat(0)
+    let mark: Simd[u8, 32] = simd.splat(b':')
+    let class = simd.swizzle(simd.from(NAME_LOW), row & low_half)
+        & simd.swizzle(simd.from(NAME_HIGH), row >> 4)
+    let outside = simd.bitmask(simd.eq(class, none))
+    if outside == 0 {
+        return None
+    }
+    let size: u64 = int.widen(int.trailing_zeros(outside))
+    if size > limit {
+        return None
+    }
+    let colons = simd.bitmask(simd.eq(row, mark)) & (outside ^ (outside - 1))
+    if colons == 0 {
+        return Some((from + size, from + size))
+    }
+    let colon: u64 = int.widen(int.trailing_zeros(colons))
+    if colons & (colons - 1) != 0
+        || colon + 1 >= size
+        || !quick_name_start(input[from + colon + 1]) {
+        return None
+    }
+    Some((from + colon, from + size))
+}
+
+fn quick_space(byte: u8) -> bool {
+    byte == b' ' || byte == b'\n' || byte == b'\t' || byte == b'\r'
+}
+
+/// The closing quote, whether the value needs no decoding, and whether it is ASCII.
+fn quick_value(input: Bytes, from: u64, quote_byte: u8) -> Option[(u64, bool, bool)] {
+    let quote_row: Simd[u8, 32] = simd.splat(quote_byte)
+    let open_row: Simd[u8, 32] = simd.splat(b'<')
+    let reference_row: Simd[u8, 32] = simd.splat(b'&')
+    let control_row: Simd[u8, 32] = simd.splat(32)
+    let mut plain = true
+    let mut ascii = true
+    let mut at = from
+    while list.len(input) - at >= 32 {
+        let row: Simd[u8, 32] = list.lanes(input, at)
+        let stops = simd.bitmask(simd.eq(row, quote_row))
+        let before = if stops == 0 {
+            0xffffffff
+        } else {
+            (stops ^ (stops - 1)) >> 1
+        }
+        if simd.bitmask(simd.eq(row, open_row)) & before != 0 {
+            return None
+        }
+        let odd = simd.bitmask(simd.eq(row, reference_row) | simd.lt(row, control_row))
+        if odd & before != 0 {
+            plain = false
+        }
+        if simd.bitmask(row) & before != 0 {
+            ascii = false
+        }
+        if stops != 0 {
+            return Some((at + int.widen(int.trailing_zeros(stops)), plain, ascii))
+        }
+        at += 32
+    }
+    None
+}
+
+fn quick_start(mut p: Parser) -> Option[Event] {
+    let depth = list.len(p.stack)
+    let limit = p.limits.max_name_bytes
+    let from = p.at + 1
+    if depth >= p.limits.max_depth {
+        return None
+    }
+    let Some((colon, to)) = quick_name(p.input, from, limit) else {
+        return None
+    }
+    list.clear(mut p.spans)
+    let mut at = to
+    let mut empty = false
+    loop {
+        let before = at
+        while at < list.len(p.input) && quick_space(p.input[at]) {
+            at += 1
+        }
+        if list.len(p.input) - at < 2 {
+            return None
+        }
+        let byte = p.input[at]
+        if byte == b'>' {
+            at += 1
+            break
+        }
+        if byte == b'/' {
+            if p.input[at + 1] != b'>' {
+                return None
+            }
+            empty = true
+            at += 2
+            break
+        }
+        if at == before || list.len(p.spans) >= p.limits.max_attributes {
+            return None
+        }
+        let start = at
+        let Some((mid, stop)) = quick_name(p.input, start, limit) else {
+            return None
+        }
+        if byte == b'x'
+            && (mid == start + 5 || stop == start + 5)
+            && list.slice(p.input, start, start + 5) == b"xmlns" {
+            return None
+        }
+        at = stop
+        while at < list.len(p.input) && quick_space(p.input[at]) {
+            at += 1
+        }
+        if at >= list.len(p.input) || p.input[at] != b'=' {
+            return None
+        }
+        at += 1
+        while at < list.len(p.input) && quick_space(p.input[at]) {
+            at += 1
+        }
+        if at >= list.len(p.input) || (p.input[at] != b'"' && p.input[at] != b'\'') {
+            return None
+        }
+        let Some((close, plain, ascii)) = quick_value(p.input, at + 1, p.input[at]) else {
+            return None
+        }
+        if list.len(p.spans) == list.capacity(p.spans) {
+            if let Error(_) = list.try_reserve(mut p.spans, 1) {
+                return None
+            }
+        }
+        list.push(
+            mut p.spans,
+            Span(
+                from: start,
+                colon: mid,
+                to: stop,
+                value: at + 1,
+                end: close,
+                binding: NO_BINDING,
+                plain: plain,
+                ascii: ascii,
+            ),
+        )
+        at = close + 1
+    }
+    let mut cost = at - p.at
+    let Some(scope) = quick_binding(
+        p,
+        from,
+        if colon == to {
+            from
+        } else {
+            colon
+        },
+        mut cost,
+    ) else {
+        return None
+    }
+    let count = list.len(p.spans)
+    for i in 0u64 .. count {
+        let span = p.spans[i]
+        if span.colon != span.to {
+            let Some(found) = quick_binding(p, span.from, span.colon, mut cost) else {
+                return None
+            }
+            p.spans[i].binding = found
+        }
+    }
+    if count > 1 && !quick_distinct(p, mut cost) {
+        return None
+    }
+    if cost > p.steps {
+        return None
+    }
+    let Some(take name) = quick_name_text(p, from, colon, to, scope) else {
+        return None
+    }
+    let Some(take closing) = quick_text(p.input, from, to) else {
+        return None
+    }
+    let mut attributes: List[Attribute] = list.new()
+    if count != 0 {
+        if let Error(_) = list.try_reserve(mut attributes, count) {
+            return None
+        }
+    }
+    for i in 0u64 .. count {
+        let span = p.spans[i]
+        let Some(take key) = quick_name_text(p, span.from, span.colon, span.to, span.binding) else {
+            return None
+        }
+        let Some(take value) = quick_value_text(p.input, span) else {
+            return None
+        }
+        list.push(mut attributes, Attribute(name: take key, value: take value))
+    }
+    if list.len(p.stack) == list.capacity(p.stack) {
+        if let Error(_) = list.try_reserve(mut p.stack, 1) {
+            return None
+        }
+    }
+    list.push(mut p.stack, Frame(qualified: take closing, scope: list.len(p.bindings)))
+    p.steps -= cost
+    p.at = at
+    p.empty_end = empty
+    Some(Start(Element(name: take name, attributes: take attributes)))
+}
+
+/// The binding a prefix refers to, charged as the general lookup charges it.
+fn quick_binding(p: Parser, from: u64, to: u64, mut cost: u64) -> Option[u64] {
+    let size = to - from
+    if size == 3 && list.slice(p.input, from, to) == b"xml" {
+        return Some(XML_BINDING)
+    }
+    if size == 5 && list.slice(p.input, from, to) == b"xmlns" {
+        return None
+    }
+    let mut i = list.len(p.bindings)
+    while i != 0 {
+        i -= 1
+        cost += 1
+        if string.byte_len(p.bindings[i].prefix) == size {
+            cost += size
+            if size == 0 || string.as_bytes(p.bindings[i].prefix) == list.slice(p.input, from, to) {
+                cost += string.byte_len(p.bindings[i].uri)
+                return Some(i)
+            }
+        }
+    }
+    if size == 0 {
+        Some(NO_BINDING)
+    } else {
+        None
+    }
+}
+
+fn quick_uri_size(p: Parser, binding: u64) -> u64 {
+    if binding < list.len(p.bindings) {
+        string.byte_len(p.bindings[binding].uri)
+    } else if binding == XML_BINDING {
+        string.byte_len(XML_URI)
+    } else {
+        0
+    }
+}
+
+fn quick_uri(p: Parser, binding: u64) -> Option[String] {
+    if binding < list.len(p.bindings) {
+        let uri = string.as_bytes(p.bindings[binding].uri)
+        quick_text(uri, 0, list.len(uri))
+    } else if binding == XML_BINDING {
+        Some(XML_URI)
+    } else {
+        Some("")
+    }
+}
+
+/// Whether qualified and expanded names are all distinct. Every pair costs what
+/// the general comparisons charge: one step, and the length when lengths agree.
+fn quick_distinct(p: Parser, mut cost: u64) -> bool {
+    let count = list.len(p.spans)
+    for i in 1u64 .. count {
+        let a = p.spans[i]
+        let a_local = if a.colon == a.to {
+            a.from
+        } else {
+            a.colon + 1
+        }
+        for j in 0u64 .. i {
+            let b = p.spans[j]
+            let b_local = if b.colon == b.to {
+                b.from
+            } else {
+                b.colon + 1
+            }
+            cost += 2
+            if a.to - a.from == b.to - b.from {
+                cost += a.to - a.from
+                if quick_same(p.input, a.from, a.to, b.from, b.to) {
+                    return false
+                }
+            }
+            if a.to - a_local == b.to - b_local {
+                cost += a.to - a_local
+                if quick_same(p.input, a_local, a.to, b_local, b.to) {
+                    let size = quick_uri_size(p, a.binding)
+                    cost += 1
+                    if size == quick_uri_size(p, b.binding) {
+                        cost += size
+                        // No declaration can give another prefix the XML namespace.
+                        if a.binding == b.binding
+                            || (
+                                a.binding < list.len(p.bindings)
+                                    && b.binding < list.len(p.bindings)
+                                    && p.bindings[a.binding].uri == p.bindings[b.binding].uri
+                            ) {
+                            return false
+                        }
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+fn quick_same(input: Bytes, a: u64, a_end: u64, b: u64, b_end: u64) -> bool {
+    input[a] == input[b]
+        && input[a_end - 1] == input[b_end - 1]
+        && list.slice(input, a, a_end) == list.slice(input, b, b_end)
+}
+
+fn quick_text(input: Bytes, from: u64, to: u64) -> Option[String] {
+    if from == to {
+        return Some("")
+    }
+    let mut out: Bytes = list.new()
+    if let Error(_) = list.try_reserve(mut out, to - from) {
+        return None
+    }
+    list.append(mut out, list.slice(input, from, to))
+    match string.from_utf8(take out) {
+        Ok(take value) => Some(take value),
+        Error(_) => None,
+    }
+}
+
+fn quick_name_text(p: Parser, from: u64, colon: u64, to: u64, binding: u64) -> Option[Name] {
+    let Some(take qualified) = quick_text(p.input, from, to) else {
+        return None
+    }
+    let (prefix_end, local_from) = if colon == to {
+        (from, from)
+    } else {
+        (colon, colon + 1)
+    }
+    let Some(take prefix) = quick_text(p.input, from, prefix_end) else {
+        return None
+    }
+    let Some(take local) = quick_text(p.input, local_from, to) else {
+        return None
+    }
+    let Some(take namespace_uri) = quick_uri(p, binding) else {
+        return None
+    }
+    Some(Name(
+        qualified: take qualified,
+        prefix: take prefix,
+        local: take local,
+        namespace_uri: take namespace_uri,
+    ))
+}
+
+/// The character and end of a predefined or numeric reference after `&`.
+fn quick_reference(input: Bytes, from: u64, end: u64) -> Option[(u32, u64)] {
+    let Some(close) = list.find_byte(input, from, order.min(end, from + 12), b';') else {
+        return None
+    }
+    let body = list.slice(input, from, close)
+    let size = close - from
+    if size >= 2 && body[0] == b'#' {
+        let hex = body[1] == b'x'
+        let first: u64 = if hex {
+            2
+        } else {
+            1
+        }
+        if first == size {
+            return None
+        }
+        let mut value = 0u32
+        for i in first .. size {
+            let byte = body[i]
+            let lower = byte | 32
+            let digit_value: u32 = if byte >= b'0' && byte <= b'9' {
+                int.widen(byte - b'0')
+            } else if hex && lower >= b'a' && lower <= b'f' {
+                int.widen(lower - b'a' + 10)
+            } else {
+                return None
+            }
+            value = value
+                * if hex {
+                    16
+                } else {
+                    10
+                }
+                + digit_value
+            if value > 0x10ffff {
+                return None
+            }
+        }
+        return if xml_char(value) {
+            Some((value, close + 1))
+        } else {
+            None
+        }
+    }
+    let value: u32 = if body == b"amp" {
+        38
+    } else if body == b"lt" {
+        60
+    } else if body == b"gt" {
+        62
+    } else if body == b"quot" {
+        34
+    } else if body == b"apos" {
+        39
+    } else {
+        return None
+    }
+    Some((value, close + 1))
+}
+
+/// Whether text that is otherwise valid UTF-8 holds U+FFFE or U+FFFF.
+fn quick_noncharacter(input: Bytes, from: u64, end: u64) -> bool {
+    let mut at = from
+    while let Some(lead) = list.find_byte(input, at, end, 0xef) {
+        if end - lead >= 3 && input[lead + 1] == 0xbf && input[lead + 2] >= 0xbe {
+            return true
+        }
+        at = lead + 1
+    }
+    false
+}
+
+fn quick_value_text(input: Bytes, span: Span) -> Option[String] {
+    if !span.ascii && quick_noncharacter(input, span.value, span.end) {
+        return None
+    }
+    if span.plain {
+        return quick_text(input, span.value, span.end)
+    }
+    let mut out: Bytes = list.new()
+    if let Error(_) = list.try_reserve(mut out, span.end - span.value) {
+        return None
+    }
+    let mut at = span.value
+    while at < span.end {
+        let byte = input[at]
+        if byte == b'&' {
+            let Some((cp, next_at)) = quick_reference(input, at + 1, span.end) else {
+                return None
+            }
+            if let Error(_) = append_scalar(mut out, cp) {
+                return None
+            }
+            at = next_at
+            continue
+        }
+        at += 1
+        if byte >= 32 {
+            list.push(mut out, byte)
+            continue
+        }
+        if !quick_space(byte) {
+            return None
+        }
+        if byte == b'\r' && at < span.end && input[at] == b'\n' {
+            at += 1
+        }
+        list.push(mut out, b' ')
+    }
+    match string.from_utf8(take out) {
+        Ok(take value) => Some(take value),
+        Error(_) => None,
+    }
+}

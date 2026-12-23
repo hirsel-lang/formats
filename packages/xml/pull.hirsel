@@ -87,7 +87,8 @@ pub opaque type Parser {
     phase: Phase,
     empty_end: bool,
     stack: List[Frame],
-    bindings: List[Binding]
+    bindings: List[Binding],
+    spans: List[Span]
 }
 
 const XML_URI: String = "http://www.w3.org/XML/1998/namespace"
@@ -117,6 +118,7 @@ fn new_parser(take input: Bytes, limits: Limits) -> Parser {
         empty_end: false,
         stack: list.new(),
         bindings: list.new(),
+        spans: list.new(),
     )
 }
 
@@ -652,7 +654,11 @@ fn pull(mut p: Parser) -> Result[Option[Event], Error] {
         p.empty_end = false
         return Ok(Some(end_tag(mut p, true)?))
     }
-    if let InRoot = p.phase {} else {
+    if let InRoot = p.phase {
+        if let Some(take event) = quick(mut p) {
+            return Ok(Some(take event))
+        }
+    } else {
         let _ = white(mut p)?
     }
     if p.at == list.len(p.input) {
