@@ -1,0 +1,248 @@
+fn whole(
+    input: Bytes,
+    policy: scan.RecordPolicy,
+    limits: scan.RecordLimits,
+    mut rows: List[scan.Record],
+) -> Result[(), scan.RecordError] {
+    let n = list.len(input)
+    let mut start = if policy == Text && std.list.starts_with(input, b"\xef\xbb\xbf") {
+        3u64
+    } else {
+        0u64
+    }
+    if start > limits.input_bytes {
+        return Error(InputLimit)
+    }
+    let mut total = 0u64
+    while start < n {
+        let mut stop = start
+        while stop < n && input[stop] != b'\n' {
+            stop += 1
+        }
+        if stop > limits.input_bytes || (stop == limits.input_bytes && stop < n) {
+            return Error(InputLimit)
+        }
+        let mut end = stop
+        if policy == Text && stop < n && stop > start && input[stop - 1] == b'\r' {
+            end -= 1
+        }
+        let size = end - start
+        if size > limits.record_bytes && limits.record_bytes <= limits.scratch_bytes {
+            return Error(RecordLimit)
+        }
+        if size > limits.scratch_bytes {
+            return Error(ScratchLimit)
+        }
+        if policy == Text {
+            let data = list.slice(input, start, end)
+            for byte in data {
+                if byte == 0 {
+                    return Error(Nul)
+                }
+            }
+            let Some(_) = string.view_utf8(data) else {
+                return Error(InvalidUtf8)
+            }
+        }
+        if list.len(rows) == limits.records {
+            return Error(CountLimit)
+        }
+        total += size
+        if total > limits.output_bytes {
+            return Error(OutputLimit)
+        }
+        list.push(mut rows, scan.Record(start, end))
+        start = stop + 1
+    }
+    Ok(())
+}
+
+fn streamed(
+    mut s: scan.Records,
+    input: Bytes,
+    cuts: List[u64],
+    mut rows: List[scan.Record],
+) -> Result[(), scan.RecordError] {
+    let mut at = 0u64
+    for end in cuts {
+        loop {
+            match scan.feed(mut s, list.slice(input, at, end))? {
+                NeedInput => {
+                    assert(list.is_empty(scan.record_bytes(s)))
+                    at = end
+                    break
+                },
+                Line(used, row) => {
+                    assert(used > 0 && used <= end - at)
+                    at += used
+                    assert(input[at - 1] == b'\n')
+                    assert(scan.record_bytes(s) == list.slice(input, row.start, row.end))
+                    list.push(mut rows, row)
+                },
+            }
+        }
+    }
+    assert(at == list.len(input))
+    if let Some(row) = scan.finish(mut s, Ok(()))? {
+        assert(row.end == at)
+        assert(scan.record_bytes(s) == list.slice(input, row.start, row.end))
+        list.push(mut rows, row)
+    }
+    Ok(())
+}
+
+fn check_cuts(
+    input: Bytes,
+    policy: scan.RecordPolicy,
+    limits: scan.RecordLimits,
+    cuts: List[u64],
+    expected: Result[(), scan.RecordError],
+    rows: List[scan.Record],
+) {
+    let mut s = scan.records(policy, limits)
+    let mut actual: List[scan.Record] = []
+    let got = streamed(mut s, input, cuts, mut actual)
+    assert(got == expected && actual == rows)
+    if let Error(_) = got {
+        assert(list.is_empty(scan.record_bytes(s)))
+    }
+    assert(scan.finish(mut s, Ok(())) == Error(Closed))
+    assert(scan.feed(mut s, b"") == Error(Closed))
+}
+
+fn splits(input: Bytes, policy: scan.RecordPolicy, limits: scan.RecordLimits) {
+    let mut rows: List[scan.Record] = []
+    let expected = whole(input, policy, limits, mut rows)
+    let n = list.len(input)
+    let mut byte_cuts: List[u64] = []
+    for cut in 0u64 .. n + 1 {
+        check_cuts(input, policy, limits, [cut, n], expected, rows)
+        list.push(mut byte_cuts, cut)
+    }
+    check_cuts(input, policy, limits, byte_cuts, expected, rows)
+    let mut rng = std.rand.new(197, n)
+    for _ in 0u64 .. 16 {
+        let mut cuts: List[u64] = []
+        let mut at = 0u64
+        while at < n {
+            at = order.min(n, at + 1 + std.rand.below(mut rng, 7))
+            list.push(mut cuts, at)
+        }
+        check_cuts(input, policy, limits, cuts, expected, rows)
+    }
+}
+
+fn bounds(n: u64) -> scan.RecordLimits {
+    scan.RecordLimits(
+        input_bytes: n,
+        record_bytes: n,
+        scratch_bytes: n,
+        output_bytes: n,
+        records: n,
+    )
+}
+
+@test
+fn record_chunk_invariance() -> Result[(), ()] {
+    let corpus: List[
+        Bytes,
+    ] = [
+        b"",
+        b"\n",
+        b"\r\n\n\r",
+        b"\r\r\n\rZ\r",
+        b"\xef\xbb\xbf",
+        b"\xef\xbb\xbf\n",
+        b"\xef\xbb\xbfabc\r\n\xc2\xa2\xe2\x82\xac\xf0\x90\x8d\x88\r\n\xef\xbb\xbfend",
+        b"\xef\xbb\xbe\n\xef\x80\x80",
+        b"ok\n\x00\r\n",
+        b"\x00\xff",
+        b"ok\n\xef",
+        b"\xef\xbb",
+        b"ok\r\n\xf0\x90\x8d",
+        b"\xc3\n\xa9",
+        b"\xed\xa0\x80",
+        b"\xc0\x80",
+        b"\xff\n",
+    ]
+    for input in corpus {
+        let limits = bounds(list.len(input))
+        splits(input, Raw, limits)
+        splits(input, Text, limits)
+    }
+    let mut long: Bytes = []
+    for _ in 0u64 .. 17 {
+        list.append(mut long, b"ab\r\n\n\xf0\x90\x8d\x88z\r\r\n")
+    }
+    list.append(mut long, b"end")
+    splits(long, Text, bounds(list.len(long)))
+    Ok(())
+}
+
+@test
+fn record_budget_boundaries() -> Result[(), ()] {
+    splits(b"tiny\r\nnext", Text, bounds(4294967296))
+    splits(b"123456789", Raw, bounds(9))
+    let mut limits = scan.RecordLimits(
+        input_bytes: 11,
+        record_bytes: 3,
+        scratch_bytes: 3,
+        output_bytes: 6,
+        records: 2,
+    )
+    let input = b"\xef\xbb\xbfabc\r\ndef"
+    splits(input, Text, limits)
+    splits(b"abc\r\n", Raw, limits)
+    splits(b"abcd\n", Text, limits)
+    splits(b"abc\r", Text, limits)
+    splits(b"ab\r", Text, limits)
+    splits(b"abc\r\r\n", Text, limits)
+    splits(b"\n\n\n", Text, limits)
+    limits.input_bytes = list.len(input) - 1
+    splits(input, Text, limits)
+    limits.input_bytes = list.len(input)
+    limits.output_bytes = 5
+    splits(input, Text, limits)
+    limits.output_bytes = 6
+    limits.scratch_bytes = 2
+    splits(input, Text, limits)
+    splits(b"longer", Text, limits)
+    limits.scratch_bytes = 0
+    limits.record_bytes = 0
+    limits.output_bytes = 0
+    splits(b"\xef\xbb\xbf\r\n\n", Text, limits)
+    splits(b"\r\n", Raw, limits)
+    limits.input_bytes = 2
+    splits(b"\xef\xbb\xbf", Text, limits)
+    let mut short = bounds(3)
+    short.records = 1
+    splits(b"a\nb", Raw, short)
+    splits(b"a\nbc", Raw, short)
+    short.input_bytes = 2
+    splits(b"a\n\n", Text, short)
+    Ok(())
+}
+
+@test
+fn only_finish_commits_records() -> Result[(), ()] {
+    let set = result.unwrap(scan.compile([b"abc"], 1, 3))
+    let mut s = scan.records(Text, bounds(12))
+    assert(scan.feed(mut s, b"\xef\xbb\xbfa") == Ok(NeedInput))
+    let Ok(Line(4, row)) = scan.feed(mut s, b"bc\r\nmore") else {
+        return Error(())
+    }
+    let hit = result.unwrap(scan.first(set, scan.record_bytes(s), 0, 3))
+    assert(hit == Some(scan.Hit(pattern: 0, start: 0, end: 3)))
+    assert(row == scan.Record(start: 3, end: 6))
+    assert(scan.feed(mut s, b"more") == Ok(NeedInput))
+    assert(scan.finish(mut s, Error(())) == Error(Upstream))
+    assert(scan.finish(mut s, Ok(())) == Error(Closed))
+    let mut truncated = scan.records(Text, bounds(8))
+    assert(scan.feed(mut truncated, b"ok\n") == Ok(Line(3, scan.Record(start: 0, end: 2))))
+    assert(scan.feed(mut truncated, b"\xe2\x82") == Ok(NeedInput))
+    assert(scan.finish(mut truncated, Ok(())) == Error(InvalidUtf8))
+    assert(scan.finish(mut truncated, Ok(())) == Error(Closed))
+    let mut empty = scan.records(Raw, bounds(0))
+    assert(scan.finish(mut empty, Error(())) == Error(Upstream))
+    Ok(())
+}

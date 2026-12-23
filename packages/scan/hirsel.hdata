@@ -5,10 +5,10 @@ pkg_v1.Package(
     description: Some("Bounded literal sets for leftmost-first and overlapping byte search."),
     topics: Some(["search", "bytes", "patterns"]),
     charge: ChargeV1,
-    sources: [("scan.hirsel", "scan")],
+    sources: [("scan.hirsel", "scan"), ("records.hirsel", "scan")],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
     tests: Some(Tests(
-        sources: [("laws.hirsel", "laws")],
+        sources: [("laws.hirsel", "laws"), ("record_laws.hirsel", "laws")],
         root_limit: Some(67108864),
         grants: [],
         runs: [],

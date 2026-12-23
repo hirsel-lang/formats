@@ -39,3 +39,35 @@ when no active prefix can improve the result. Resume at the next record
 boundary to search successive lines without scanning the suffix once per
 literal. `all` follows terminal suffixes and duplicate IDs, then sorts the
 bounded result by start and pattern ID.
+
+## Streaming records
+
+Create a scanner with `records(policy, limits)`. `Raw` splits on LF and
+preserves every other byte, including CR, BOM and NUL. `Text` strips one
+UTF-8 BOM at stream offset zero, recognizes LF and CRLF, and rejects NUL
+and malformed UTF-8. A lone CR is payload. Empty lines produce records.
+Empty input, a BOM alone in text mode, and the position after a final LF
+produce no additional record.
+
+`RecordLimits` sets five inclusive limits. `input_bytes` counts all source
+bytes. `record_bytes` bounds one payload. The scanner starts with an empty
+buffer and grows it as needed, up to the smallest of `scratch_bytes`,
+`record_bytes` and `input_bytes`. It reuses that buffer across records
+and keeps fixed state for a possible BOM and CR. `output_bytes` bounds
+the sum of payload lengths and `records` counts every record, including
+empty ones. Terminators and a stripped BOM only count toward input.
+
+1. Pass any chunk to `feed(mut s, chunk)`. `NeedInput` consumes it all.
+   On `Line(used, row)`, read the payload with `record_bytes(s)` and pass
+   the suffix beginning at `used` to the next call.
+2. After feeding all bytes, call `finish(mut s, Ok(()))` if the source
+   completed successfully. Pass `Error(())` on cancellation or upstream
+   failure, including a failed trailer check. A successful finish returns
+   `Some(row)` for a final unterminated line or `None` at a boundary.
+3. Treat every match as provisional until finish succeeds. Any failure
+   seals the scanner, as does a successful finish. Dropping the scanner
+   early discards the search.
+
+Each `Record` spans `[start, end)` in the original stream. Its byte view is
+valid until the next call to feed or finish. Pass the view to `first` or
+`all` and add `row.start` to both ends of a hit for stream offsets.

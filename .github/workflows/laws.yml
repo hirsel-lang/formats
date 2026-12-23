@@ -164,9 +164,15 @@ jobs:
         hirsel.ai/plist@1/laws/scalar_wire_encodings
         hirsel.ai/plist@1/laws/wider_tables_and_shared_objects
         hirsel.ai/plist@1/laws/xml_structure_and_escaping
+        hirsel.ai/scan@1/laws/dense_suffixes_and_line_resumption
         hirsel.ai/scan@1/laws/empty_boundaries_and_overlaps
         hirsel.ai/scan@1/laws/exhaustive_binary
         hirsel.ai/scan@1/laws/inclusive_limits_and_absolute_byte_offsets
+        hirsel.ai/scan@1/laws/only_finish_commits_records
+        hirsel.ai/scan@1/laws/prefilter_keeps_crossing_and_final_starts
+        hirsel.ai/scan@1/laws/record_budget_boundaries
+        hirsel.ai/scan@1/laws/record_chunk_invariance
+        hirsel.ai/scan@1/laws/repeated_shared_prefix_recovers_on_last_byte
         hirsel.ai/scan@1/laws/seeded_differential
         hirsel.ai/scan@1/laws/start_precedes_end_and_order_breaks_ties
         hirsel.ai/scan_files@1/tests/final_checks_and_empty_frames
@@ -200,7 +206,7 @@ jobs:
         hirsel.ai/yaml@1/laws/conformance
         hirsel.ai/yaml@1/laws/emitted_text
         hirsel.ai/yaml@1/laws/emitted_trees_read_back
-      floors: '{"packages/cbor": 11, "packages/csv": 23, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 5, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 11, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 5, "packages/plist": 6, "packages/scan": 5, "packages/scan_files": 7, "packages/schema_codegen": 5, "packages/toml": 3, "packages/tz": 3, "packages/xml": 6, "packages/yaml": 3}'
+      floors: '{"packages/cbor": 11, "packages/csv": 23, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 5, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 11, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 5, "packages/plist": 6, "packages/scan": 11, "packages/scan_files": 7, "packages/schema_codegen": 5, "packages/toml": 3, "packages/tz": 3, "packages/xml": 6, "packages/yaml": 3}'
       # The W3C archive is not vendored, so only the corpus job downloads it.
       setup: |
         if [ "$GITHUB_JOB" = laws ]; then

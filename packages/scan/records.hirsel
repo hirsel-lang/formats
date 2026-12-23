@@ -1,0 +1,200 @@
+pub type RecordPolicy: key = Raw | Text
+
+pub type RecordLimits: key {
+    input_bytes: u64,
+    record_bytes: u64,
+    scratch_bytes: u64,
+    output_bytes: u64,
+    records: u64,
+}
+
+pub type RecordError: key =
+    InputLimit
+    | RecordLimit
+    | ScratchLimit
+    | OutputLimit
+    | CountLimit
+    | InvalidUtf8
+    | Nul
+    | Upstream
+    | Closed
+
+/// Half-open payload span in the original byte stream.
+pub type Record: key {
+    start: u64,
+    end: u64,
+}
+
+pub type RecordStep: key = NeedInput | Line(u64, Record)
+
+pub opaque type Records: send {
+    policy: RecordPolicy,
+    limits: RecordLimits,
+    offset: u64,
+    start: u64,
+    bom: bool,
+    cr: bool,
+    ready: bool,
+    closed: bool,
+    data: Bytes,
+}
+
+/// Raw splits on LF alone. Text accepts UTF-8 without NUL, strips one
+/// leading BOM and recognizes both LF and CRLF.
+pub fn records(policy: RecordPolicy, limits: RecordLimits) -> Records {
+    Records(
+        policy,
+        limits,
+        offset: 0,
+        start: 0,
+        bom: policy == Text,
+        cr: false,
+        ready: false,
+        closed: false,
+        data: list.new(),
+    )
+}
+
+/// Available after Line or a final Some, until the next feed or finish.
+pub fn record_bytes(s: Records) -> View[Bytes] in s noalloc {
+    list.slice(
+        s.data,
+        0,
+        if s.ready {
+            list.len(s.data)
+        } else {
+            0
+        },
+    )
+}
+
+fn payload(mut s: Records, data: Bytes) -> Result[(), RecordError] {
+    let limit = order.min(s.limits.record_bytes, s.limits.scratch_bytes)
+    if list.len(data) > limit - list.len(s.data) {
+        if s.limits.record_bytes <= s.limits.scratch_bytes {
+            return Error(RecordLimit)
+        }
+        return Error(ScratchLimit)
+    }
+    let ceiling = order.min(limit, s.limits.input_bytes)
+    let capacity = list.capacity(s.data)
+    // Clamp the last growth when the list minimum or doubling would exceed the budget.
+    if list.len(s.data) + list.len(data) > capacity && (ceiling < 4 || capacity > ceiling / 2) {
+        let mut buffer: Bytes = list.with_capacity(ceiling)
+        list.append(mut buffer, s.data)
+        s.data = take buffer
+    }
+    list.append(mut s.data, data)
+    Ok(())
+}
+
+fn emit_record(mut s: Records) -> Result[Record, RecordError] {
+    let n = list.len(s.data)
+    if s.policy == Text {
+        if std.list.find_byte(s.data, 0, n, 0) != None {
+            return Error(Nul)
+        }
+        if let Error(_) = std.utf8.validate(s.data) {
+            return Error(InvalidUtf8)
+        }
+    }
+    if s.limits.records == 0 {
+        return Error(CountLimit)
+    }
+    if n > s.limits.output_bytes {
+        return Error(OutputLimit)
+    }
+    s.limits.records -= 1
+    s.limits.output_bytes -= n
+    s.ready = true
+    Ok(Record(start: s.start, end: s.start + n))
+}
+
+fn advance(mut s: Records) -> Result[(), RecordError] {
+    if s.closed {
+        return Error(Closed)
+    }
+    s.closed = true
+    if s.ready {
+        list.clear(mut s.data)
+        s.ready = false
+        s.start = s.offset
+    }
+    Ok(())
+}
+
+/// NeedInput consumes the entire chunk. Line reports how many bytes to
+/// remove before feeding the suffix. All lines are provisional until finish.
+pub fn feed(mut s: Records, chunk: Bytes) -> Result[RecordStep, RecordError] {
+    advance(mut s)?
+    let n = order.min(list.len(chunk), s.limits.input_bytes - s.offset)
+    let mut at = 0u64
+    let mark = b"\xef\xbb\xbf"
+    while s.bom && at < n {
+        if chunk[at] != mark[s.offset] {
+            let prefix = list.slice(mark, 0, s.offset)
+            payload(mut s, prefix)?
+            s.bom = false
+            break
+        }
+        at += 1
+        s.offset += 1
+        if s.offset == 3 {
+            s.start = 3
+            s.bom = false
+        }
+    }
+    if at < n {
+        let room = order.min(s.limits.record_bytes, s.limits.scratch_bytes) - list.len(s.data)
+        // Only CRLF can still fit after the last payload byte.
+        let scan_end = if n - at > 2 && room < n - at - 2 {
+            at + room + 2
+        } else {
+            n
+        }
+        let lf = std.list.find_byte(chunk, at, scan_end, b'\n')
+        let stop = option.unwrap_or(lf, scan_end)
+        if s.cr && stop > at {
+            payload(mut s, b"\r")?
+        }
+        s.cr = s.policy == Text && stop > at && chunk[stop - 1] == b'\r'
+        let end = if s.cr {
+            stop - 1
+        } else {
+            stop
+        }
+        payload(mut s, list.slice(chunk, at, end))?
+        s.offset += stop - at
+        if lf != None {
+            s.cr = false
+            s.offset += 1
+            let record = emit_record(mut s)?
+            s.closed = false
+            return Ok(Line(stop + 1, record))
+        }
+    }
+    if n < list.len(chunk) {
+        return Error(InputLimit)
+    }
+    s.closed = false
+    Ok(NeedInput)
+}
+
+/// Only Ok commits the search. Pass the upstream final check even for an
+/// empty stream. A failure or any finish seals the scanner.
+pub fn finish(mut s: Records, upstream: Result[(), ()]) -> Result[Option[Record], RecordError] {
+    advance(mut s)?
+    if let Error(_) = upstream {
+        return Error(Upstream)
+    }
+    if s.bom && s.offset != 0 {
+        return Error(InvalidUtf8)
+    }
+    if s.cr {
+        payload(mut s, b"\r")?
+    }
+    if list.is_empty(s.data) {
+        return Ok(None)
+    }
+    Ok(Some(emit_record(mut s)?))
+}
