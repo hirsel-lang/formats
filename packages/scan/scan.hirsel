@@ -28,7 +28,7 @@ type Filter {
     second_hi: Inline[u8, 16],
 }
 
-pub opaque type Literals {
+pub opaque type Literals: shareable + cross {
     count: u64,
     needle: Bytes,
     nodes: List[Node],

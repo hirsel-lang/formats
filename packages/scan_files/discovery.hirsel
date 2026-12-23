@@ -1,4 +1,6 @@
-type Source = Live(std.dir.Walker) | Recorded(List[Result[std.dir.Entry, std.dir.WalkError]])
+type Source =
+    Live(std.dir.Walker)
+    | Recorded(List[Result[std.dir.Entry, std.dir.WalkError]], Option[String])
 
 pub opaque type Discovery {
     source: Source
@@ -13,32 +15,73 @@ pub fn discover(root: Dir) -> Discovery {
 pub fn replay(take entries: List[Result[std.dir.Entry, std.dir.WalkError]]) -> Discovery {
     let mut pending = take entries
     list.reverse(mut pending)
-    Discovery(source: Recorded(take pending))
+    Discovery(source: Recorded(take pending, None))
 }
 
 fn entry(mut d: Discovery) -> Result[Option[std.dir.Entry], std.dir.WalkError] waits {
     match d.source {
         Live(mut w) => std.dir.next(mut w),
-        Recorded(mut rows) => match list.pop(mut rows) {
-            None => Ok(None),
-            Some(Ok(take e)) => Ok(Some(take e)),
-            Some(Error(take e)) => Error(take e),
+        Recorded(mut rows, mut parent) => {
+            parent = None
+            match list.pop(mut rows) {
+                None => Ok(None),
+                Some(Ok(take e)) => {
+                    if let Directory = e.kind {
+                        parent = Some(string.from(e.name))
+                    }
+                    Ok(Some(take e))
+                },
+                Some(Error(take e)) => Error(take e),
+            }
         },
     }
 }
 
-/// Yield only regular file paths. After a listing error the walk can resume.
-pub fn next(mut d: Discovery) -> Result[Option[String], std.dir.WalkError] waits {
+/// Yield directories and regular files. After a listing error the walk can resume.
+pub fn next(mut d: Discovery) -> Result[Option[std.dir.Entry], std.dir.WalkError] waits {
     while let Some(take e) = entry(mut d)? {
-        if let std.dir.Entry(name: take path, kind: File) = take e {
-            return Ok(Some(take path))
+        match e.kind {
+            File | Directory => return Ok(Some(take e)),
+            _ => (),
         }
     }
     Ok(None)
 }
 
-/// Pin one direct child of parent at use time, refusing links and special files.
-pub fn open_regular(parent: Dir, name: String) -> Result[HostFile, IoError] waits {
-    let component = std.dir.component(clone(string.as_bytes(name))) ?=> |_| Denied
-    std.dir.open_regular(parent, component)
+/// Suppress the last directory's listing and descendants before the next call.
+pub fn skip(mut d: Discovery) {
+    match d.source {
+        Live(mut w) => std.dir.skip(mut w),
+        Recorded(mut rows, mut parent) => {
+            let Some(take path) = replace(mut parent, None) else {
+                return
+            }
+            let prefix = "\(path)/"
+            while !list.is_empty(rows) {
+                let child = match rows[list.len(rows) - 1] {
+                    Ok(e) => std.string.starts_with(e.name, prefix),
+                    Error(e) => e.path == path || std.string.starts_with(e.path, prefix),
+                }
+                if !child {
+                    break
+                }
+                let _ = list.pop(mut rows)
+            }
+        },
+    }
+}
+
+/// Pin each parent without following links and open only a regular leaf.
+pub fn open_regular(root: Dir, path: String) -> Result[HostFile, IoError] waits {
+    let mut parent = root
+    let mut at = 0u64
+    while let Some((name, end)) = std.string.next_split(path, at, "/") {
+        let c = std.dir.component(clone(string.as_bytes(name))) ?=> |_| Denied
+        if end > string.byte_len(path) {
+            return std.dir.open_regular(parent, c)
+        }
+        parent = std.dir.narrow_component(parent, c)?
+        at = end
+    }
+    Error(Denied)
 }

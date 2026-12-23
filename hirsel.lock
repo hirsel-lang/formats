@@ -84,7 +84,7 @@ pkg_v1.Lock(
                 version: "1.0.0",
                 dir: "packages/scan_files",
             ),
-            edges: ["std@1"],
+            edges: ["hirsel.ai/scan@1", "std@1"],
         )),
         ("hirsel.ai/schema_codegen@1", LockRow(
             kind: Member(
@@ -154,7 +154,7 @@ pkg_v1.Lock(
                 version: "1.0.0",
                 dir: "tools/scan_walk",
             ),
-            edges: ["hirsel.ai/scan_files@1", "std@1"],
+            edges: ["hirsel.ai/scan@1", "hirsel.ai/scan_files@1", "std@1"],
         )),
         ("local/snappy_decode@1", LockRow(
             kind: Member(

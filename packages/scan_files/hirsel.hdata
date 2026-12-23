@@ -2,11 +2,18 @@ pkg_v1.Package(
     name: "hirsel.ai/scan_files",
     version: "1.0.0",
     min_hirsel: "0.6.0",
-    description: Some("Bounded compressed streams and ordered file discovery."),
+    description: Some("Bounded compressed streams and ordered parallel file scans."),
     topics: Some(["files", "gzip", "zstd", "streaming"]),
     charge: ChargeV1,
-    sources: [("stream.hirsel", "scan_files"), ("discovery.hirsel", "scan_files")],
-    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    sources: [
+        ("stream.hirsel", "scan_files"),
+        ("discovery.hirsel", "scan_files"),
+        ("driver.hirsel", "scan_files"),
+    ],
+    dependencies: [
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        ("scan", Path(package: "hirsel.ai/scan", major: 1, path: "../scan", authority: [])),
+    ],
     tests: Some(Tests(
         sources: [("laws.hirsel", "tests")],
         root_limit: Some(33554432),

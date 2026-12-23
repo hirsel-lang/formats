@@ -1,0 +1,304 @@
+pub type Limits {
+    workers: u64,
+    open_files: u64,
+    queued_bytes: u64,
+    worker_bytes: u64,
+    chunk_bytes: u64,
+    input_bytes: u64,
+    hits: u64
+}
+
+pub type Failure = Listing(std.file.Error) | Read(IoError) | Search(scan.Error)
+
+pub type Outcome = Result[List[scan.Hit], Failure]
+
+pub type Finish: key = Complete | Stopped
+
+pub type Refusal = InvalidLimits | QueueLimit | Spawn(Capacity) | Worker(JoinError)
+
+pub type Recording {
+    chunks: List[Bytes],
+    error: Option[IoError],
+    completion: u64
+}
+
+pub type Simulation {
+    finish: Finish,
+    peak_open: u64,
+    peak_queued: u64,
+    early: u64,
+    cancelled: u64
+}
+
+fn search(set: scan.Literals, data: Bytes, limits: Limits) -> Outcome {
+    let hits = scan.all(set, data, 0, limits.input_bytes, limits.hits) ?=> |e| Search(e)
+    if list.capacity(hits) > limits.hits {
+        return Ok(clone(hits))
+    }
+    Ok(take hits)
+}
+
+fn append(mut data: Bytes, chunk: Bytes, limits: Limits) -> Result[(), Failure] {
+    if list.len(chunk) > limits.input_bytes - list.len(data) {
+        return Error(Search(InputLimit))
+    }
+    list.append(mut data, chunk)
+    Ok(())
+}
+
+fn read_file(
+    take root: Dir,
+    take path: String,
+    take set: Shared[scan.Literals],
+    take limits: Limits,
+) -> Outcome waits {
+    let mut f = open_regular(root, path) ?=> |e| Read(e)
+    let mut chunk: Bytes = list.with_capacity(limits.chunk_bytes)
+    let mut data: Bytes = []
+    loop {
+        list.clear(mut chunk)
+        if (std.file.read_into(mut f, mut chunk) ?=> |e| Read(e)) == 0 {
+            break
+        }
+        append(mut data, chunk, limits)?
+    }
+    std.file.close(take f) ?=> |e| Read(e)
+    search(set, data, limits)
+}
+
+fn cancel(mut tasks: Deque[Task[Outcome]]) waits {
+    while let Some(take t) = deque.pop_front(mut tasks) {
+        let _ = std.task.cancel_join(take t)
+    }
+}
+
+fn live_batch(
+    root: Dir,
+    tasks: Tasks,
+    cores: Cores,
+    set: Shared[scan.Literals],
+    limits: Limits,
+    paths: List[String],
+    emit: scoped fn(String, Outcome) -> bool waits,
+) -> Result[Finish, Refusal] waits {
+    let mut running: Deque[Task[Outcome]] = deque.new()
+    let mut started = 0u64
+    for path in paths {
+        while started < list.len(paths) {
+            match task.spawn_unit_on(
+                tasks,
+                cores,
+                bytes limits.worker_bytes,
+                root,
+                string.from(paths[started]),
+                shared.share(set),
+                limits,
+                read_file,
+            ) {
+                Ok(take t) => {
+                    deque.push_back(mut running, take t)
+                    started += 1
+                },
+                Error((c, _)) => {
+                    if deque.is_empty(running) {
+                        return Error(Spawn(c))
+                    }
+                    break
+                },
+            }
+        }
+        match task.join(option.unwrap(deque.pop_front(mut running))) {
+            Error(take e) => {
+                cancel(mut running)
+                return Error(Worker(take e))
+            },
+            Ok(take outcome) => {
+                if !emit(path, outcome) {
+                    cancel(mut running)
+                    return Ok(Stopped)
+                }
+            },
+        }
+    }
+    Ok(Complete)
+}
+
+fn drive(
+    mut d: Discovery,
+    limits: Limits,
+    descend: scoped fn(String) -> bool,
+    batch: scoped fn(List[String], u64) -> Result[Finish, Refusal] waits,
+    listing: scoped fn(String, Outcome) -> bool waits,
+) -> Result[Finish, Refusal] waits {
+    let width = order.min(limits.workers, limits.open_files)
+    if width == 0 || limits.chunk_bytes == 0 || limits.worker_bytes == 0 {
+        return Error(InvalidLimits)
+    }
+    let Some(hits) = charge.seq(bytes[scan.Hit], limits.hits) else {
+        return Error(QueueLimit)
+    }
+    let headers = bytes[Outcome] + bytes[String]
+    if headers > limits.queued_bytes || hits > limits.queued_bytes - headers {
+        return Error(QueueLimit)
+    }
+    let payload = headers + hits
+    let mut queued = 0u64
+    let mut paths: List[String] = []
+    loop {
+        let row = next(mut d)
+        let cost = match row {
+            Ok(Some(std.dir.Entry(kind: File, name: path))) => {
+                let name = option.unwrap(charge.seq(1, string.byte_len(path)))
+                if name > limits.queued_bytes - payload {
+                    None
+                } else {
+                    Some(payload + name)
+                }
+            },
+            _ => None,
+        }
+        let flush = match cost {
+            Some(n) => n > limits.queued_bytes - queued,
+            None => true,
+        }
+        if flush && !list.is_empty(paths) {
+            if batch(paths, queued)? == Stopped {
+                return Ok(Stopped)
+            }
+            list.clear(mut paths)
+            queued = 0
+        }
+        match take row {
+            Ok(None) => return Ok(Complete),
+            Ok(Some(std.dir.Entry(kind: File, name: take path))) => {
+                let Some(n) = cost else {
+                    return Error(QueueLimit)
+                }
+                queued += n
+                list.push(mut paths, take path)
+                if list.len(paths) == width {
+                    if batch(paths, queued)? == Stopped {
+                        return Ok(Stopped)
+                    }
+                    list.clear(mut paths)
+                    queued = 0
+                }
+            },
+            Ok(Some(e)) => {
+                if !descend(e.name) {
+                    skip(mut d)
+                }
+            },
+            Error(e) => {
+                if !listing(e.path, Error(Listing(e.error))) {
+                    return Ok(Stopped)
+                }
+            },
+        }
+    }
+}
+
+/// Deliver one outcome per file or listing refusal. False stops and joins all workers.
+pub fn run(
+    root: Dir,
+    tasks: Tasks,
+    cores: Cores,
+    set: Shared[scan.Literals],
+    limits: Limits,
+    descend: scoped fn(String) -> bool,
+    emit: scoped fn(String, Outcome) -> bool waits,
+) -> Result[Finish, Refusal] waits {
+    let mut d = discover(root)
+    drive(
+        mut d,
+        limits,
+        descend,
+        fn(paths: List[String], _queued: u64) -> Result[Finish, Refusal] waits {
+            live_batch(root, tasks, cores, set, limits, paths, emit)
+        },
+        emit,
+    )
+}
+
+fn recorded_file(set: scan.Literals, limits: Limits, file: Recording) -> Outcome {
+    let mut data: Bytes = []
+    for chunk in file.chunks {
+        append(mut data, chunk, limits)?
+    }
+    if let Some(e) = file.error {
+        return Error(Read(e))
+    }
+    search(set, data, limits)
+}
+
+fn recorded_batch(
+    mut sim: Simulation,
+    paths: List[String],
+    queued: u64,
+    files: Map[String, Recording],
+    set: scan.Literals,
+    limits: Limits,
+    emit: scoped fn(String, Outcome) -> bool waits,
+) -> Finish waits {
+    let n = list.len(paths)
+    sim.peak_open = order.max(sim.peak_open, n)
+    sim.peak_queued = order.max(sim.peak_queued, queued)
+    let mut completions: List[(u64, u64)] = []
+    let mut ready: List[Option[Outcome]] = []
+    for i in 0u64 .. n {
+        let rank = match map.get(files, paths[i]) {
+            Some(file) => file.completion,
+            None => 0u64,
+        }
+        list.push(mut completions, (rank, i))
+        list.push(mut ready, None)
+    }
+    list.sort_ordered(mut completions)
+    let mut head = 0u64
+    for (_, i) in completions {
+        if i != head {
+            sim.early += 1
+        }
+        let outcome: Outcome = match map.get(files, paths[i]) {
+            Some(file) => recorded_file(set, limits, file),
+            None => Error(Read(NotFound)),
+        }
+        ready[i] = Some(take outcome)
+        while head < n {
+            let Some(take result) = list.set(mut ready, head, None) else {
+                break
+            }
+            if !emit(paths[head], result) {
+                sim.cancelled = n - head - 1
+                return Stopped
+            }
+            head += 1
+        }
+    }
+    Complete
+}
+
+/// Replay a walk and file reads without host access. Missing paths yield NotFound.
+/// Completion ranks apply within each admitted batch, breaking ties in walk order.
+pub fn simulate(
+    take entries: List[Result[std.dir.Entry, std.dir.WalkError]],
+    files: Map[String, Recording],
+    set: Shared[scan.Literals],
+    limits: Limits,
+    descend: scoped fn(String) -> bool,
+    emit: scoped fn(String, Outcome) -> bool waits,
+) -> Result[Simulation, Refusal] waits {
+    let mut d = replay(take entries)
+    let mut sim = Simulation(finish: Complete, peak_open: 0, peak_queued: 0, early: 0, cancelled: 0)
+    let finish = drive(
+        mut d,
+        limits,
+        descend,
+        fn(paths: List[String], queued: u64) -> Result[Finish, Refusal] waits {
+            Ok(recorded_batch(mut sim, paths, queued, files, set, limits, emit))
+        },
+        emit,
+    )?
+    sim.finish = finish
+    Ok(take sim)
+}

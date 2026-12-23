@@ -75,6 +75,8 @@ fn step(mut s: Stream, mut out: Bytes, input: Bytes, at: u64) -> Result[std.flat
 /// Append into spare capacity. On NeedOutput drain the buffer and resubmit
 /// the unconsumed suffix (even if empty) with the same eof flag. Only Done
 /// commits the stream. Done and errors seal it.
+/// Bytes appended before an error remain unconfirmed. Only Done confirms
+/// the checksums. Defer final hits until then or disclose a provisional policy.
 pub fn decode(
     mut s: Stream,
     mut out: Bytes,

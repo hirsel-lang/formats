@@ -1,16 +1,16 @@
 fn ordered(mut d: scan_files.Discovery) waits {
-    for expected in ["a/b", "a.txt", "z"] {
+    for expected in ["a", "a/b", "a.txt", "z"] {
         let Ok(Some(path)) = scan_files.next(mut d) else {
             fail("missing file")
         }
-        assert(path == expected)
+        assert(path.name == expected)
     }
     let Ok(None) = scan_files.next(mut d) else {
         fail("extra file")
     }
 }
 
-pub fn main(root: Dir) -> Result[(), Exit] waits {
+pub fn main(root: Dir, tasks: Tasks, cores: Cores) -> Result[(), Exit] waits {
     let mut name = string.with_capacity(40)
     let d = result.unwrap(std.dir.create_temp(root, mut name))
     result.unwrap(std.file.write(d, "z", b"last"))
@@ -26,6 +26,8 @@ pub fn main(root: Dir) -> Result[(), Exit] waits {
     }
     let mut walk = scan_files.discover(d)
     ordered(mut walk)
+    let mut skipped = scan_files.discover(d)
+    check_skip(mut skipped)
     let mut f = result.unwrap(scan_files.open_regular(d, "z"))
     let mut buf: Bytes = list.with_capacity(8)
     let _ = result.unwrap(std.file.read_into(mut f, mut buf))
@@ -39,8 +41,121 @@ pub fn main(root: Dir) -> Result[(), Exit] waits {
     let Error(Denied) = scan_files.open_regular(d, "alias") else {
         fail("opened symbolic link")
     }
+    let Error(Denied) = scan_files.open_regular(d, "link/b") else {
+        fail("opened a link to a parent")
+    }
+    result.unwrap(std.dir.create_dir(d, "a/sub"))
+    result.unwrap(std.file.write(d, "a/sub/c", b"deep"))
+    let Error(Denied) = scan_files.open_regular(d, "link/sub/c") else {
+        fail("followed a link before the final parent")
+    }
+    result.unwrap(std.dir.remove_all(d, "a/sub"))
+    for path in ["b", "c", "d"] {
+        result.unwrap(std.file.write(d, path, b"ababa"))
+    }
+    let set = shared.new(result.unwrap(scan.compile([b"i", b"aba"], 2, 4)))
+    for workers in [1u64, 2u64, 8u64] {
+        live(d, tasks, cores, set, workers, false)
+        live(d, tasks, cores, set, workers, true)
+    }
+    deep(d)
     result.unwrap(std.dir.remove_all(root, name))
+    let mut omitted = scan_files.replay(clone(entries))
+    check_skip(mut omitted)
     let mut recorded = scan_files.replay(take entries)
     ordered(mut recorded)
     Ok(())
+}
+
+fn deep(d: Dir) waits {
+    let mut path = string.new()
+    for _ in 0u64 .. 32 {
+        string.push(mut path, "branch")
+        result.unwrap(std.dir.create_dir(d, path))
+        string.push(mut path, "/")
+    }
+    string.push(mut path, "leaf")
+    result.unwrap(std.file.write(d, path, b"deep"))
+    result.unwrap(std.file.close(result.unwrap(scan_files.open_regular(d, path))))
+}
+
+fn check_skip(mut d: scan_files.Discovery) waits {
+    let Ok(Some(std.dir.Entry(kind: Directory, name: name))) = scan_files.next(mut d) else {
+        fail("missing directory")
+    }
+    assert(name == "a")
+    scan_files.skip(mut d)
+    let Ok(Some(std.dir.Entry(kind: File, name: sibling))) = scan_files.next(mut d) else {
+        fail("missing sibling after skip")
+    }
+    assert(sibling == "a.txt")
+}
+
+fn live(
+    d: Dir,
+    tasks: Tasks,
+    grant: Cores,
+    set: Shared[scan.Literals],
+    workers: u64,
+    stop: bool,
+) waits {
+    let limits = scan_files.Limits(
+        workers,
+        open_files: 4,
+        queued_bytes: 4096,
+        worker_bytes: 1048576,
+        chunk_bytes: 2,
+        input_bytes: 6,
+        hits: 2,
+    )
+    let mut n = 0u64
+    let paths: List[String] = ["a/b", "a.txt", "b", "c", "d"]
+    let available = cores.available(grant)
+    let Ok(finish) = scan_files.run(
+        d,
+        tasks,
+        grant,
+        set,
+        limits,
+        fn(_path: String) -> bool {
+            true
+        },
+        fn(path: String, out: scan_files.Outcome) -> bool waits {
+            let Ok(hits) = out else {
+                fail("unexpected file refusal")
+            }
+            assert(path == paths[n])
+            if n == 0 {
+                assert(
+                    int.widen(available - cores.available(grant)) == order.min(workers, 4u64) - 1,
+                )
+            }
+            if n < 2 {
+                assert(
+                    list.len(hits) == 1
+                        && hits[0].pattern == 0
+                        && hits[0].start == 1
+                        && hits[0].end == 2,
+                )
+            } else {
+                assert(
+                    list.len(hits) == 2
+                        && hits[0].pattern == 1
+                        && hits[0].start == 0
+                        && hits[1].start == 2
+                        && hits[1].end == 5,
+                )
+            }
+            n += 1
+            !stop
+        },
+    ) else {
+        fail("worker")
+    }
+    assert(cores.available(grant) == available)
+    if stop {
+        assert(finish == Stopped && n == 1)
+    } else {
+        assert(finish == Complete && n == 5)
+    }
 }

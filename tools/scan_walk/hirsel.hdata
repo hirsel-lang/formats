@@ -6,7 +6,8 @@ pkg_v1.Package(
     sources: [("main.hirsel", "main")],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ("scan_files", Path(package: "hirsel.ai/scan_files", major: 1, path: "../../packages/scan_files", authority: [Dir])),
+        ("scan", Path(package: "hirsel.ai/scan", major: 1, path: "../../packages/scan", authority: [])),
+        ("scan_files", Path(package: "hirsel.ai/scan_files", major: 1, path: "../../packages/scan_files", authority: [Dir, Tasks, Cores])),
     ],
-    program: Some(Program(grants: Some([DirView(path: ".", read_only: false, rights: [CreateLink])]))),
+    program: Some(Program(grants: Some([DirView(path: ".", read_only: false, rights: [CreateLink]), Tasks, Cores(4)]))),
 )

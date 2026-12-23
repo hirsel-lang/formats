@@ -124,11 +124,11 @@ fn truncated_and_over_budget() -> Result[(), ()] {
 }
 
 fn ordered(mut d: scan_files.Discovery) waits {
-    for expected in ["a/b", "a.txt", "z"] {
+    for expected in ["a", "a/b", "a.txt", "z"] {
         let Ok(Some(path)) = scan_files.next(mut d) else {
             fail("missing file")
         }
-        assert(path == expected)
+        assert(path.name == expected)
     }
     let Ok(None) = scan_files.next(mut d) else {
         fail("extra file")
@@ -162,7 +162,7 @@ fn recorded_walk() -> Result[(), ()] waits {
     let Ok(Some(b)) = scan_files.next(mut failed) else {
         fail("lost sibling after refusal")
     }
-    assert(b == "b")
+    assert(b.name == "b")
     Ok(())
 }
 
@@ -193,6 +193,249 @@ fn final_checks_and_empty_frames() -> Result[(), ()] {
         feed(mut stream, mut out, frame, false)
         feed(mut stream, mut out, frame, true)
         assert(list.is_empty(out))
+    }
+    Ok(())
+}
+
+fn file(path: String) -> Result[std.dir.Entry, std.dir.WalkError] {
+    Ok(std.dir.Entry(name: string.from(path), kind: File))
+}
+
+fn directory(path: String) -> Result[std.dir.Entry, std.dir.WalkError] {
+    Ok(std.dir.Entry(name: string.from(path), kind: Directory))
+}
+
+fn limits(workers: u64) -> scan_files.Limits {
+    scan_files.Limits(
+        workers,
+        open_files: 8,
+        queued_bytes: 4096,
+        worker_bytes: 1048576,
+        chunk_bytes: 2,
+        input_bytes: 5,
+        hits: 3,
+    )
+}
+
+fn descend(path: String) -> bool {
+    path != "a"
+}
+
+fn record(
+    take chunks: List[Bytes],
+    error: Option[IoError],
+    completion: u64,
+) -> scan_files.Recording {
+    scan_files.Recording(chunks: take chunks, error, completion)
+}
+
+fn scenario(
+    set: Shared[scan.Literals],
+    cut: u64,
+    budget: scan_files.Limits,
+    stop: u64,
+) -> scan_files.Simulation waits {
+    let walk: List[
+        Result[std.dir.Entry, std.dir.WalkError],
+    ] = [
+        directory("a"),
+        directory("a/b"),
+        file("a/b/c"),
+        Error(std.dir.WalkError(path: "a/d", error: Io(Denied))),
+        file("a.txt"),
+        file("b"),
+        file("c"),
+        file("d"),
+        file("e"),
+        file("f"),
+        directory("g"),
+        Error(std.dir.WalkError(path: "g", error: Io(NotFound))),
+        file("z"),
+    ]
+    let mut files: Map[String, scan_files.Recording] = map.new()
+    let data = b"ababa"
+    map.insert(
+        mut files,
+        "a.txt",
+        record([clone(list.slice(data, 0, cut)), b"", clone(list.slice(data, cut, 5))], None, 9),
+    )
+    map.insert(mut files, "b", record([b"aba"], Some(Denied), 1))
+    map.insert(mut files, "c", record([], Some(Other(5)), 1))
+    map.insert(mut files, "e", record([b"aba", b"xyz"], None, 3))
+    map.insert(mut files, "f", record([b"babab"], None, 2))
+    map.insert(mut files, "z", record([], None, 0))
+    let mut seen: List[String] = []
+    let sim = result
+        .unwrap(scan_files.simulate(
+        take walk,
+        files,
+        set,
+        budget,
+        descend,
+        fn(path: String, result: scan_files.Outcome) -> bool waits {
+            list.push(mut seen, string.from(path))
+            match result {
+                Ok(hits) => {
+                    if path == "z" {
+                        assert(list.is_empty(hits))
+                    } else {
+                        assert(path == "a.txt" || path == "f")
+                        let id = if path == "a.txt" {
+                            0u64
+                        } else {
+                            1u64
+                        }
+                        assert(
+                            hits
+                                == [
+                                    scan.Hit(pattern: id, start: 0, end: 3),
+                                    scan.Hit(pattern: 1 - id, start: 1, end: 4),
+                                    scan.Hit(pattern: id, start: 2, end: 5),
+                                ],
+                        )
+                    }
+                },
+                Error(Read(Denied)) => assert(path == "b"),
+                Error(Read(Other(5))) => assert(path == "c"),
+                Error(Read(NotFound)) => assert(path == "d"),
+                Error(Search(InputLimit)) => assert(path == "e"),
+                Error(Listing(Io(NotFound))) => assert(path == "g"),
+                _ => fail("unexpected result"),
+            }
+            list.len(seen) != stop
+        },
+    ))
+    let want: List[String] = ["a.txt", "b", "c", "d", "e", "f", "g", "z"]
+    assert(seen == list.slice(want, 0, order.min(stop, list.len(want))))
+    assert((sim.finish == Stopped) == (stop <= list.len(want)))
+    assert(sim.peak_open <= budget.open_files && sim.peak_open <= budget.workers)
+    assert(sim.peak_queued <= budget.queued_bytes)
+    take sim
+}
+
+@test
+fn scan_chunk_and_worker_invariance() -> Result[(), ()] waits {
+    let set = shared.new(result.unwrap(scan.compile([b"aba", b"bab"], 2, 6)))
+    for workers in [1u64, 2u64, 12u64] {
+        let budget = limits(workers)
+        for cut in 0u64 .. 6 {
+            let full = scenario(set, cut, budget, 9)
+            assert(full.peak_open == order.min(workers, 6u64))
+            assert(
+                full.early
+                    == (
+                        if workers == 2 {
+                            3u64
+                        } else {
+                            full.peak_open - 1
+                        }
+                    ),
+            )
+            let stopped = scenario(set, cut, budget, 1)
+            assert(stopped.cancelled == full.peak_open - 1)
+            let _ = scenario(set, cut, budget, 3)
+            let _ = scenario(set, cut, budget, 7)
+        }
+    }
+    Ok(())
+}
+
+@test
+fn skip_replay_and_empty_walk() -> Result[(), ()] waits {
+    let mut d = scan_files
+        .replay([
+        directory("a"),
+        Error(std.dir.WalkError(path: "a", error: Io(Denied))),
+        file("a.txt"),
+    ])
+    scan_files.skip(mut d)
+    let Ok(Some(std.dir.Entry(kind: Directory, name: name))) = scan_files.next(mut d) else {
+        fail("missing directory")
+    }
+    assert(name == "a")
+    scan_files.skip(mut d)
+    scan_files.skip(mut d)
+    let Ok(Some(std.dir.Entry(kind: File, name: next))) = scan_files.next(mut d) else {
+        fail("missing sibling")
+    }
+    assert(next == "a.txt")
+    for workers in [1u64, 2u64, 12u64] {
+        let empty = result
+            .unwrap(scan_files.simulate(
+            [],
+            map.new(),
+            shared.new(result.unwrap(scan.compile([], 0, 0))),
+            limits(workers),
+            descend,
+            fn(_path: String, _result: scan_files.Outcome) -> bool waits {
+                fail("empty tree delivered")
+            },
+        ))
+        assert(empty.finish == Complete && empty.peak_open == 0 && empty.peak_queued == 0)
+    }
+    Ok(())
+}
+
+@test
+fn head_reservation_and_refusals() -> Result[(), ()] waits {
+    let set = shared.new(result.unwrap(scan.compile([b"aba", b"bab"], 2, 6)))
+    let mut budget = limits(12)
+    budget.open_files = 2
+    let paired = scenario(set, 3, budget, 9)
+    assert(paired.peak_open == 2)
+    budget
+        .queued_bytes = bytes[scan_files.Outcome]
+        + bytes[String]
+        + option.unwrap(charge.seq(bytes[scan.Hit], budget.hits))
+        + option.unwrap(charge.seq(1, 5))
+    let serial = scenario(set, 3, budget, 9)
+    assert(serial.peak_open == 1 && serial.peak_queued == budget.queued_bytes)
+    budget.queued_bytes -= 1
+    let Error(
+        QueueLimit,
+    ) = scan_files.simulate(
+        [file("a.txt")],
+        map.new(),
+        set,
+        budget,
+        descend,
+        fn(_path: String, _result: scan_files.Outcome) -> bool waits {
+            fail("admitted oversize")
+        },
+    ) else {
+        fail("missing queue refusal")
+    }
+    for workers in [1u64, 2u64, 12u64] {
+        let mut capped = limits(workers)
+        capped.hits = 1
+        let mut files: Map[String, scan_files.Recording] = map.new()
+        map.insert(mut files, "a", record([b"a", b"a"], None, 2))
+        map.insert(mut files, "b", record([b"a"], None, 1))
+        let mut seen = 0u64
+        let report = result
+            .unwrap(scan_files.simulate(
+            [file("a"), file("b")],
+            files,
+            shared.new(result.unwrap(scan.compile([b"a"], 1, 1))),
+            capped,
+            descend,
+            fn(path: String, result: scan_files.Outcome) -> bool waits {
+                match result {
+                    Error(Search(HitLimit)) => assert(path == "a" && seen == 0),
+                    Ok(
+                        hits,
+                    ) => assert(
+                        path == "b"
+                            && seen == 1
+                            && hits == [scan.Hit(pattern: 0, start: 0, end: 1)],
+                    ),
+                    _ => fail("partial hit list"),
+                }
+                seen += 1
+                true
+            },
+        ))
+        assert(report.finish == Complete && seen == 2)
     }
     Ok(())
 }
