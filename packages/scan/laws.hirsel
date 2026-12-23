@@ -66,25 +66,49 @@ fn exhaustive_binary() -> Result[(), ()] {
     Ok(())
 }
 
+// Common letters, rare letters and bytes outside text, for every kind of filter.
+fn letters() -> Bytes {
+    b"e tnzq~\x01"
+}
+
 fn random_bytes(mut rng: std.rand.Pcg, size: u64, alphabet: u64) -> Bytes {
+    let letters = letters()
     let mut data: Bytes = []
     for _ in 0u64 .. size {
-        list.push(mut data, int.narrow(std.rand.below(mut rng, alphabet)))
+        let one = std.rand.below(mut rng, alphabet)
+        list.push(
+            mut data,
+            if alphabet == 8 {
+                letters[one]
+            } else {
+                int.narrow(one)
+            },
+        )
     }
     take data
 }
 
 fn randomized(seed: u64) {
     let mut rng = std.rand.new(seed, 0)
-    for i in 0u64 .. 128 {
-        let alphabet = if i % 2 == 0 {
-            3u64
-        } else {
-            256u64
-        }
-        let size = std.rand.below(mut rng, 97)
+    for i in 0u64 .. 192 {
+        let alphabet = [3u64, 256u64, 8u64][i % 3]
+        let size = std.rand.below(
+            mut rng,
+            if i % 4 == 0 {
+                600
+            } else {
+                97
+            },
+        )
         let input = random_bytes(mut rng, size, alphabet)
-        let count = std.rand.below(mut rng, 17)
+        let count = std.rand.below(
+            mut rng,
+            if i % 2 == 0 {
+                17
+            } else {
+                5
+            },
+        )
         let mut patterns: List[Bytes] = []
         for id in 0u64 .. count {
             let length = std.rand.below(mut rng, 13)
@@ -174,7 +198,7 @@ fn inclusive_limits_and_absolute_byte_offsets() -> Result[(), ()] {
 
 fn check_prefilter(patterns: List[Bytes], misses: Bytes) {
     let set = result.unwrap(scan.compile(clone(patterns), 8, 64))
-    for pos in 0u64 .. 66 {
+    for pos in 0u64 .. 200 {
         for p in patterns {
             let mut input = clone(misses)
             list.fill(mut input, pos, 46u8)
@@ -182,7 +206,7 @@ fn check_prefilter(patterns: List[Bytes], misses: Bytes) {
             list.append(mut input, p)
             compare(set, patterns, input, 0)
             compare(set, patterns, input, start + 1)
-            list.fill(mut input, 34, 46u8)
+            list.fill(mut input, 170, 255u8)
             compare(set, patterns, input, 1)
         }
     }
@@ -194,6 +218,19 @@ fn prefilter_keeps_crossing_and_final_starts() -> Result[(), ()] {
     check_prefilter([b"axc", b"bycde", b"czcf"], b"..caxdbxc")
     check_prefilter([b"a", b"bc"], b"bb")
     check_prefilter([b"ab", b"abc"], b"ax")
+    // One for each loop: one literal, rare and common bytes in two, three and four, more.
+    check_prefilter([b"quartz"], b"quarz.tz")
+    check_prefilter([b"zq~", b"~\x01zz"], b"z~q\x01zq")
+    check_prefilter([b"there", b"tone"], b"thertonthe")
+    check_prefilter([b"zq~", b"~\x01zz", b"q\x02"], b"z~q\x01zq")
+    check_prefilter([b"there", b"tone", b"in"], b"thertonit")
+    check_prefilter([b"there", b"tone", b"in", b"or"], b"thertonir")
+    check_prefilter([b"there", b"tone", b"in", b"or", b"rest"], b"thertonires")
+    check_prefilter([b"~", b"tez", b"etq", b"eaz", b"aeq"], b"tetz")
+    let mut late = std.list.filled(40, b'e')
+    list.append(mut late, b"zq")
+    check_prefilter([clone(late)], b"ezeq")
+    check_prefilter([late, b"e~"], b"ezeq")
 
     let mut patterns: List[Bytes] = [b"abc", b"bcd", b"ab", [0xff], [0, 0x80], b"abc"]
     for i in 0u64 .. 32 {
@@ -254,5 +291,31 @@ fn repeated_shared_prefix_recovers_on_last_byte() -> Result[(), ()] {
     assert(scan.first(set, input, 0, 65537) == Ok(Some(hit)))
     assert(scan.all(set, input, 0, 65537, 1) == Ok([hit]))
     compare(set, patterns, input, 65536 - 96)
+
+    for half in [33u64, 150u64] {
+        let mut word: Bytes = []
+        for _ in 0u64 .. half {
+            list.append(mut word, b"zq")
+        }
+        let near = clone(word)
+        list.push(mut word, b'!')
+        let mut longer = clone(word)
+        list.push(mut longer, b'?')
+        let sets: List[
+            List[Bytes],
+        ] = [[clone(word)], [clone(word), b"q?"], [clone(longer), clone(word), b"q!"]]
+        for one in sets {
+            let few = result.unwrap(scan.compile(clone(one), 3, 1000))
+            for lead in 0u64 .. 70 {
+                let mut flood: Bytes = []
+                for _ in 0u64 .. lead {
+                    list.append(mut flood, b"zq")
+                }
+                list.append(mut flood, longer)
+                list.append(mut flood, near)
+                compare(few, one, flood, 0)
+            }
+        }
+    }
     Ok(())
 }

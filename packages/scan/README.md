@@ -27,20 +27,26 @@ their lengths, counting duplicates separately. Both searches check the
 entire suffix length against `max_input_bytes` before matching. If another hit
 would exceed `max_hits`, `all` returns `Error(HitLimit)` with no partial list.
 
-For several literals, compilation builds a byte trie with failure links.
-The search follows shared prefixes once, then resumes at the longest viable
-suffix on a mismatch. At the root, the search can skip ahead to a byte
-shared by every literal at the same offset. Without a shared byte, two
-literals of at least three bytes use a three-byte prefix check. Other sets
-use a block filter on the first two bytes, allowing any successor for a
-one-byte literal. Empty literals disable skipping. The trie verifies each
-candidate and resolves ties.
+Compilation picks a filter from a small table of how common each byte is in
+source text and executables. One literal, or a set whose literals share
+bytes at the same offsets, is searched by its rarest byte and the rarest
+different one. Two to four literals each get such a pair. Where that would
+cost more, and for larger sets, two offsets among the first 16 are tested
+for all literals at once. A filter rejects a start only when no literal can
+stand there, so input unlike the table costs time and never a hit. Empty
+literals disable the filter.
 
-`first` scans in linear time for a set of two or more literals. It stops
-when no active prefix can improve the result. Resume at the next record
-boundary to search successive lines without scanning the suffix once per
-literal. `all` follows terminal suffixes and duplicate IDs, then sorts the
-bounded result by start and pattern ID.
+Each start that passes is verified, by comparison for one literal and in a
+byte trie for several, which also resolves ties. If near matches make that
+cost more than a fixed multiple of the bytes passed, the rest of the search
+reads each byte once and follows the trie's failure links. Both searches
+are therefore linear in the input for a compiled set, besides the hits
+`all` returns.
+
+`first` stops when no active prefix can improve the result. Resume at the
+next record to search successive lines without scanning the suffix once per
+literal. `all` adds duplicate IDs and sorts the bounded result by start and
+pattern ID when it was not found in that order.
 
 ## Streaming records
 
