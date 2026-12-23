@@ -419,3 +419,67 @@ fn stream_tags_do_not_depend_on_pieces() {
     }
     assert(least > list.len(input))
 }
+
+// Each row starts at every offset within a 32-byte run of text.
+@test
+fn stream_text_does_not_depend_on_pieces_or_position() {
+    let caps = xml.defaults()
+    let accepted: List[
+        (Bytes, String),
+    ] = [
+        (b"a\tb\nc", "a\tb\nc"),
+        (b"a\r\nb\rc\r\r\n", "a\nb\nc\n\n"),
+        (b"&lt;&#13;&#x1F340;&amp;amp;", "<\r🍀&amp;"),
+        (b"]] >]&#93;>&#93;]>]", "]] >]]>]]>]"),
+        (b"\x7f\xc2\x85\xef\xbf\xbd\xee\x80\x80", "\u{7f}\u{85}\u{fffd}\u{e000}"),
+        (b"\xc3\xa9\r\n\xf0\x9f\x8d\x80", "é\n🍀"),
+        (b"&#0000000000000000065;", "A"),
+    ]
+    let refused: List[
+        (Bytes, String),
+    ] = [
+        (b"]]>", "syntax"),
+        (b"]]]>", "syntax"),
+        (b"&lt", "entity"),
+        (b"&none;", "entity"),
+        (b"&#x;", "character"),
+        (b"&#xD800;", "character"),
+        (b"\x00", "character"),
+        (b"\x1f", "character"),
+        (b"\xef\xbf\xbe", "character"),
+        (b"\xed\xa0\x80", "encoding"),
+        (b"\xc0\xaf", "encoding"),
+        (b"\xe2\x82", "encoding"),
+        (b"\x80", "encoding"),
+    ]
+    let mut pad = ""
+    for _ in 0u64 .. 33 {
+        for tail in ["", "t", "and text for more than one whole row after it"] {
+            for (raw, decoded) in accepted {
+                let input = framed(pad, raw, tail)
+                let expected = "<{}r>\(pad)\(decoded)\(tail)</r>"
+                for piece in [1u64, 7u64, 32u64, list.len(input)] {
+                    assert(result.unwrap(in_pieces(input, piece, caps)) == expected)
+                }
+                assert(result.unwrap(pulled(input)) == expected)
+            }
+            for (raw, expected) in refused {
+                let input = framed(pad, raw, tail)
+                for piece in [1u64, 7u64, 32u64, list.len(input)] {
+                    assert(refusal(input, piece, caps) == expected)
+                }
+            }
+        }
+        string.push(mut pad, "x")
+    }
+}
+
+fn framed(pad: String, raw: Bytes, tail: String) -> Bytes {
+    let mut input: Bytes = list.new()
+    list.append(mut input, b"<r>")
+    list.append(mut input, string.as_bytes(pad))
+    list.append(mut input, raw)
+    list.append(mut input, string.as_bytes(tail))
+    list.append(mut input, b"</r>")
+    input
+}

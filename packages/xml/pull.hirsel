@@ -408,6 +408,9 @@ fn attribute_value(mut p: Parser) -> Result[String, Error] {
 }
 
 fn character_data(mut p: Parser, end: u64) -> Result[String, Error] {
+    if let Some(take value) = quick_characters(mut p, end) {
+        return Ok(take value)
+    }
     let mut out: Bytes = list.new()
     while p.at < end && peek(p) != 60 {
         if starts(p, b"]]>") {
@@ -684,7 +687,12 @@ fn pull(mut p: Parser) -> Result[Option[Event], Error] {
             return Ok(Some(Text(until(mut p, b"]]>", false)?)))
         }
         if !starts(p, b"<") {
-            let end = list.len(p.input)
+            let size = list.len(p.input)
+            let end = if unit_width(p.enc) == 1 {
+                option.unwrap_or(list.find_byte(p.input, p.at, size, b'<'), size)
+            } else {
+                size
+            }
             return Ok(Some(Text(character_data(mut p, end)?)))
         }
     }

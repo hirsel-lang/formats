@@ -255,6 +255,33 @@ fn text_end(p: Parser, mut cursor: u64) -> u64 {
             return at
         }
     }
+    // Only the last three bytes can hold an unfinished sequence. Search what
+    // comes before them for a tag or a reference, then look at each character.
+    while w == 1 && (cursor != 0 || size - i > 3) {
+        let mut stop = i
+        if cursor == 0 {
+            stop = markup_at(p.input, i)
+            if size - stop <= 3 {
+                i = tail_start(p.input, i)
+                break
+            }
+            if p.input[stop] == b'<' {
+                return stop
+            }
+            cursor = stop + 1
+        }
+        while cursor < size && p.input[cursor] != b';' {
+            if p.input[cursor] == b'<' {
+                return cursor
+            }
+            cursor += 1
+        }
+        if cursor == size {
+            return stop
+        }
+        i = cursor + 1
+        cursor = 0
+    }
     while size - i >= w {
         let cp = unit(p.input, p.enc, i)
         if cp == 60 {
@@ -291,4 +318,38 @@ fn text_end(p: Parser, mut cursor: u64) -> u64 {
         }
     }
     i
+}
+
+// The character boundary at or before the last three bytes. A character has at
+// most three continuation bytes, so a fourth starts a new, invalid one.
+fn tail_start(input: Bytes, from: u64) -> u64 {
+    let last = list.len(input) - 3
+    let mut at = last
+    while at > from && input[at] & 0xc0 == 0x80 {
+        if last - at == 3 {
+            return last
+        }
+        at -= 1
+    }
+    at
+}
+
+/// The first `<` or `&` at or after a position, or the size.
+fn markup_at(input: Bytes, from: u64) -> u64 {
+    let size = list.len(input)
+    let open_row: Simd[u8, 32] = simd.splat(b'<')
+    let reference_row: Simd[u8, 32] = simd.splat(b'&')
+    let mut at = from
+    while size - at >= 32 {
+        let row: Simd[u8, 32] = list.lanes(input, at)
+        let found = simd.bitmask(simd.eq(row, open_row) | simd.eq(row, reference_row))
+        if found != 0 {
+            return at + int.widen(int.trailing_zeros(found))
+        }
+        at += 32
+    }
+    while at < size && input[at] != b'<' && input[at] != b'&' {
+        at += 1
+    }
+    at
 }

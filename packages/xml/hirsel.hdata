@@ -9,6 +9,7 @@ pkg_v1.Package(
         ("encoding.hirsel", "xml"),
         ("pull.hirsel", "xml"),
         ("quick.hirsel", "xml"),
+        ("characters.hirsel", "xml"),
         ("stream.hirsel", "xml"),
         ("dom.hirsel", "xml"),
         ("write.hirsel", "xml"),
