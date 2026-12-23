@@ -9,6 +9,7 @@ pkg_v1.Workspace(
         "packages/json_value",
         "packages/jsonl",
         "packages/plist",
+        "packages/scan",
         "packages/schema_codegen",
         "packages/snappy",
         "packages/toml",

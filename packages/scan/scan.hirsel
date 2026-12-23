@@ -1,0 +1,161 @@
+//! Literal search in arbitrary bytes. Empty literals match every boundary,
+//! including the end of the input. An empty set never matches.
+
+/// Zero-based pattern index and absolute half-open byte span [start, end).
+pub type Hit: key {
+    pattern: u64,
+    start: u64,
+    end: u64
+}
+
+pub type Error: key = PatternLimit | PatternByteLimit | InputLimit | HitLimit
+
+pub opaque type Literals {
+    patterns: List[Bytes],
+    heads: List[u64],
+    links: List[u64],
+}
+
+const EMPTY: u64 = 256
+
+/// Limits count entries and their combined byte length, including duplicates.
+pub fn compile(
+    take patterns: List[Bytes],
+    max_patterns: u64,
+    max_pattern_bytes: u64,
+) -> Result[Literals, Error] {
+    let count = list.len(patterns)
+    if count > max_patterns {
+        return Error(PatternLimit)
+    }
+    let mut remaining = max_pattern_bytes
+    for pattern in patterns {
+        if list.len(pattern) > remaining {
+            return Error(PatternByteLimit)
+        }
+        remaining -= list.len(pattern)
+    }
+    let mut heads: List[u64] = []
+    let mut links: List[u64] = []
+    if count > 1 {
+        heads = std.list.filled(EMPTY + 1, count)
+        links = std.list.filled(count, count)
+        let mut id = count
+        while id > 0 {
+            id -= 1
+            let bucket = if list.len(patterns[id]) == 0 {
+                EMPTY
+            } else {
+                int.widen(patterns[id][0])
+            }
+            links[id] = heads[bucket]
+            heads[bucket] = id
+        }
+    }
+    Ok(Literals(patterns: take patterns, heads: take heads, links: take links))
+}
+
+type Cursor {
+    at: u64,
+    literal: u64,
+    empty: u64
+}
+
+fn cursor(
+    set: Literals,
+    input: Bytes,
+    from: u64,
+    max_input_bytes: u64,
+) -> Result[Cursor, Error] noalloc {
+    let n = list.len(input)
+    if from < n && n - from > max_input_bytes {
+        return Error(InputLimit)
+    }
+    let count = list.len(set.patterns)
+    Ok(Cursor(at: from, literal: count, empty: count))
+}
+
+fn single(pattern: Bytes, input: Bytes, from: u64) -> Option[u64] noalloc {
+    let n = list.len(input)
+    if list.len(pattern) == 1 {
+        return std.list.find_byte(input, from, n, pattern[0])
+    }
+    match std.list.find_slice(list.slice(input, from, n), pattern) {
+        Some(pos) => Some(from + pos),
+        None => None,
+    }
+}
+
+fn next(set: Literals, input: Bytes, mut c: Cursor) -> Option[Hit] noalloc {
+    let n = list.len(input)
+    let count = list.len(set.patterns)
+    if count == 0 || c.at > n {
+        return None
+    }
+    if count == 1 {
+        let Some(start) = single(set.patterns[0], input, c.at) else {
+            return None
+        }
+        c.at = start + 1
+        return Some(Hit(pattern: 0, start, end: start + list.len(set.patterns[0])))
+    }
+    while c.at <= n {
+        if c.literal == count && c.empty == count {
+            if c.at < n {
+                c.literal = set.heads[int.widen(input[c.at])]
+            }
+            c.empty = set.heads[EMPTY]
+        }
+        // Merge both chains by original index so empty patterns compete in order.
+        while c.literal < count || c.empty < count {
+            let id = order.min(c.literal, c.empty)
+            if id == c.empty {
+                c.empty = set.links[id]
+            } else {
+                c.literal = set.links[id]
+                if !std.list.starts_with_at(input, c.at, set.patterns[id]) {
+                    continue
+                }
+            }
+            let start = c.at
+            if c.literal == count && c.empty == count {
+                c.at += 1
+            }
+            return Some(Hit(pattern: id, start, end: start + list.len(set.patterns[id])))
+        }
+        c.at += 1
+    }
+    None
+}
+
+/// Earliest start at or after from, breaking ties by pattern index.
+/// The entire suffix must fit max_input_bytes. Past the end returns None.
+pub fn first(
+    set: Literals,
+    input: Bytes,
+    from: u64,
+    max_input_bytes: u64,
+) -> Result[Option[Hit], Error] noalloc {
+    let mut c = cursor(set, input, from, max_input_bytes)?
+    Ok(next(set, input, mut c))
+}
+
+/// Every hit ordered by start then pattern index, including overlaps and duplicates.
+/// Same suffix limit as first. Exceeding max_hits refuses the entire result.
+pub fn all(
+    set: Literals,
+    input: Bytes,
+    from: u64,
+    max_input_bytes: u64,
+    max_hits: u64,
+) -> Result[List[Hit], Error] {
+    let mut c = cursor(set, input, from, max_input_bytes)?
+    let mut hits: List[Hit] = []
+    while let Some(hit) = next(set, input, mut c) {
+        if list.len(hits) == max_hits {
+            return Error(HitLimit)
+        }
+        list.push(mut hits, hit)
+    }
+    Ok(take hits)
+}

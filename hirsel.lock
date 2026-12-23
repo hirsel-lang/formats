@@ -72,6 +72,13 @@ pkg_v1.Lock(
             ),
             edges: ["hirsel.ai/xml@1", "std@1"],
         )),
+        ("hirsel.ai/scan@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "packages/scan",
+            ),
+            edges: ["std@1"],
+        )),
         ("hirsel.ai/schema_codegen@1", LockRow(
             kind: Member(
                 version: "1.0.0",
