@@ -95,6 +95,9 @@ jobs:
         hirsel.ai/csv@1/csv_laws/bad_write_delimiter
         hirsel.ai/csv@1/csv_laws/binary_field
         hirsel.ai/csv@1/csv_laws/csv_spectrum
+        hirsel.ai/csv@1/csv_laws/detect_all_four_delimiters_and_multiline_quotes
+        hirsel.ai/csv@1/csv_laws/detect_bounded_sample_ignores_truncated_tail
+        hirsel.ai/csv@1/csv_laws/detect_reports_ties_and_undetermined
         hirsel.ai/csv@1/csv_laws/every_split
         hirsel.ai/csv@1/csv_laws/field_markers_cross_blocks
         hirsel.ai/csv@1/csv_laws/go_reader
@@ -103,6 +106,8 @@ jobs:
         hirsel.ai/csv@1/csv_laws/python_reader
         hirsel.ai/csv@1/csv_laws/python_writer
         hirsel.ai/csv@1/csv_laws/raw_quoted_span
+        hirsel.ai/csv@1/csv_laws/rows_citations_preserve_coordinates_spans_and_verbatim_values
+        hirsel.ai/csv@1/csv_laws/rows_limits_and_fail_closed_reader
         hirsel.ai/csv@1/csv_laws/writer_round_trip
         hirsel.ai/dotenv@1/laws/deterministic_formatting_and_roundtrip
         hirsel.ai/dotenv@1/laws/dotenvy_vectors_and_escapes
@@ -169,7 +174,7 @@ jobs:
         hirsel.ai/yaml@1/laws/conformance
         hirsel.ai/yaml@1/laws/emitted_text
         hirsel.ai/yaml@1/laws/emitted_trees_read_back
-      floors: '{"packages/cbor": 11, "packages/csv": 16, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 5, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 11, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 5, "packages/plist": 6, "packages/schema_codegen": 5, "packages/toml": 3, "packages/tz": 3, "packages/xml": 1, "packages/yaml": 3}'
+      floors: '{"packages/cbor": 11, "packages/csv": 21, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 5, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 11, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 5, "packages/plist": 6, "packages/schema_codegen": 5, "packages/toml": 3, "packages/tz": 3, "packages/xml": 1, "packages/yaml": 3}'
       # The W3C archive is not vendored, so only the corpus job downloads it.
       setup: |
         if [ "$GITHUB_JOB" = laws ]; then

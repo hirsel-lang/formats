@@ -17,7 +17,62 @@ pub type Field: key {
 
 pub type Next: key = Record(u64) | End | Need
 
-pub type Error = Invalid(u64) | NotUtf8(u64)
+pub type Error: key = Invalid(u64) | NotUtf8(u64)
+
+pub type DetectOptions: key {
+    max_bytes: u64,
+    max_records: u64,
+    max_fields: u64
+}
+
+pub type Detection: key = Detected(Dialect) | Tie(List[Dialect]) | Undetermined
+
+pub type Limits: key {
+    max_rows: u64,
+    max_columns: u64,
+    max_field_bytes: u64,
+    max_total_bytes: u64
+}
+
+pub type ReadError: key =
+    Parse(Error)
+    | RowLimit(u64)
+    | ColumnLimit(u64)
+    | FieldBytesLimit(u64)
+    | TotalBytesLimit(u64)
+    | Finished
+
+pub type Cell: key {
+    row: u64,
+    column: u64,
+    value: String,
+    quoted: bool,
+    span: std.http1.Span
+}
+
+pub type Row: key {
+    row: u64,
+    span: std.http1.Span,
+    cells: List[Cell]
+}
+
+pub opaque type Reader {
+    d: Dialect,
+    caps: Limits,
+    buf: Bytes,
+    base_offset: u64,
+    total_bytes: u64,
+    rows_seen: u64,
+    closed: bool
+}
+
+type CandidateScore {
+    dialect: Dialect,
+    total: u64,
+    multi_records: u64,
+    mode_columns: u64,
+    mode_count: u64
+}
 
 pub opaque type Writer {
     d: Dialect,
@@ -256,4 +311,400 @@ pub fn end(mut w: Writer, mut out: String) {
     }
     w.fields = 0
     w.empty_first = false
+}
+
+type ColFreq {
+    cols: u64,
+    count: u64
+}
+
+/// Default bounded sampling options for `detect`.
+/// Alloc: nothing. Cost: O(1).
+pub fn default_detect_options() -> DetectOptions {
+    DetectOptions(max_bytes: 65536, max_records: 64, max_fields: 4096)
+}
+
+fn score_candidate(
+    sample: Bytes,
+    delimiter: u8,
+    eof: bool,
+    opts: DetectOptions,
+) -> Option[CandidateScore] {
+    let d = Dialect(delimiter, crlf: false)
+    let mut fields: List[Field] = list.new()
+    let mut col_counts: List[u64] = list.new()
+    let mut at = 0u64
+    let mut crlf_ends = 0u64
+    let mut lf_ends = 0u64
+    while list.len(col_counts) < opts.max_records {
+        match record(sample, at, d, eof, mut fields) {
+            Ok(Record(next)) => {
+                let ncols = list.len(fields)
+                if opts.max_fields > 0 && ncols > opts.max_fields {
+                    return None
+                }
+                if next >= 2 && sample[next - 2] == 13 && sample[next - 1] == 10 {
+                    crlf_ends += 1
+                } else if next >= 1 && sample[next - 1] == 10 {
+                    lf_ends += 1
+                }
+                if ncols > 0 {
+                    list.push(mut col_counts, ncols)
+                }
+                at = next
+            },
+            Ok(End) => {
+                break
+            },
+            Ok(Need) => {
+                break
+            },
+            Error(_) => {
+                return None
+            },
+        }
+    }
+    let total = list.len(col_counts)
+    if total == 0 {
+        return None
+    }
+    let mut freqs: List[ColFreq] = list.new()
+    let mut multi_records = 0u64
+    for i in 0u64 .. total {
+        let c = col_counts[i]
+        if c >= 2 {
+            multi_records += 1
+            let mut found = false
+            for j in 0u64 .. list.len(freqs) {
+                if freqs[j].cols == c {
+                    freqs[j].count += 1
+                    found = true
+                    break
+                }
+            }
+            if !found {
+                list.push(mut freqs, ColFreq(cols: c, count: 1))
+            }
+        }
+    }
+    if multi_records == 0 {
+        return None
+    }
+    let mut mode_columns = 0u64
+    let mut mode_count = 0u64
+    for j in 0u64 .. list.len(freqs) {
+        let f = freqs[j]
+        if f.count > mode_count || (f.count == mode_count && f.cols > mode_columns) {
+            mode_count = f.count
+            mode_columns = f.cols
+        }
+    }
+    let crlf = crlf_ends > 0 && crlf_ends >= lf_ends
+    Some(CandidateScore(
+        dialect: Dialect(delimiter, crlf),
+        total,
+        multi_records,
+        mode_columns,
+        mode_count,
+    ))
+}
+
+fn compare_ratios(a_num: u64, a_den: u64, b_num: u64, b_den: u64) -> i32 {
+    let mut an = a_num
+    let mut ad = a_den
+    let mut bn = b_num
+    let mut bd = b_den
+    let mut sign = 1i32
+    loop {
+        let qa = an / ad
+        let qb = bn / bd
+        if qa != qb {
+            return if qa > qb {
+                sign
+            } else {
+                -sign
+            }
+        }
+        let ra = an % ad
+        let rb = bn % bd
+        if ra == 0 && rb == 0 {
+            return 0
+        }
+        if ra == 0 {
+            return -sign
+        }
+        if rb == 0 {
+            return sign
+        }
+        an = ad
+        ad = ra
+        bn = bd
+        bd = rb
+        sign = -sign
+    }
+}
+
+fn compare_scores(a: CandidateScore, b: CandidateScore) -> i32 {
+    let cons = compare_ratios(a.mode_count, a.total, b.mode_count, b.total)
+    if cons != 0 {
+        return cons
+    }
+    let multi = compare_ratios(a.multi_records, a.total, b.multi_records, b.total)
+    if multi != 0 {
+        return multi
+    }
+    if a.mode_columns > b.mode_columns {
+        return 1
+    }
+    if a.mode_columns < b.mode_columns {
+        return -1
+    }
+    0
+}
+
+/// Scores comma, tab, semicolon and pipe on complete quoted records within
+/// `opts`, returning `Tie` whenever multiple delimiters share the best score
+/// and `Undetermined` when no candidate yields multi-column valid records.
+/// Alloc: bounded by `opts`. Cost: O(sample bytes).
+pub fn detect_with(text: Bytes, opts: DetectOptions) -> Detection {
+    if opts.max_bytes == 0 || opts.max_records == 0 {
+        return Undetermined
+    }
+    let n = list.len(text)
+    let sample_len = if n > opts.max_bytes {
+        opts.max_bytes
+    } else {
+        n
+    }
+    let eof = sample_len == n
+    let sample = list.slice(text, 0, sample_len)
+    let candidates: List[u8] = [44u8, 9u8, 59u8, 124u8]
+    let mut best: Option[CandidateScore] = None
+    let mut tied: List[Dialect] = list.new()
+    for i in 0u64 .. list.len(candidates) {
+        let Some(score) = score_candidate(sample, candidates[i], eof, opts) else {
+            continue
+        }
+        match best {
+            None => {
+                best = Some(score)
+                list.clear(mut tied)
+                list.push(mut tied, score.dialect)
+            },
+            Some(cur) => {
+                let cmp = compare_scores(score, cur)
+                if cmp > 0 {
+                    best = Some(score)
+                    list.clear(mut tied)
+                    list.push(mut tied, score.dialect)
+                } else if cmp == 0 {
+                    list.push(mut tied, score.dialect)
+                }
+            },
+        }
+    }
+    let k = list.len(tied)
+    if k == 0 {
+        Undetermined
+    } else if k == 1 {
+        Detected(tied[0])
+    } else {
+        Tie(take tied)
+    }
+}
+
+/// Detects the CSV dialect using `default_detect_options()`.
+/// Alloc: bounded by default options. Cost: O(min(len(text), 64 KiB)).
+pub fn detect(text: Bytes) -> Detection {
+    detect_with(text, default_detect_options())
+}
+
+/// Default resource limits for row/column reading.
+/// Alloc: nothing. Cost: O(1).
+pub fn default_limits() -> Limits {
+    Limits(
+        max_rows: 1048576,
+        max_columns: 4096,
+        max_field_bytes: 1048576,
+        max_total_bytes: 67108864,
+    )
+}
+
+/// Starts a streaming row reader that assigns 1-based row and column numbers
+/// and cumulative byte spans to every field, preserving raw text verbatim.
+/// Fails: Fail for an invalid delimiter. Alloc: nothing. Cost: O(1).
+pub fn reader(d: Dialect, caps: Limits) -> Reader {
+    check_delimiter(d)
+    Reader(d, caps, buf: list.new(), base_offset: 0, total_bytes: 0, rows_seen: 0, closed: false)
+}
+
+fn checked_field_text(
+    text: Bytes,
+    f: Field,
+    max_field_bytes: u64,
+    mut out: String,
+) -> Result[(), ReadError] {
+    let b = list.slice(text, f.span.start, f.span.end)
+    let Some(value) = string.view_utf8(b) else {
+        return match std.utf8.validate(b) {
+            Error(e) => Error(Parse(NotUtf8(f.span.start + e.valid_up_to))),
+            Ok(()) => fail("csv: UTF-8 validation and view disagreed"),
+        }
+    }
+    let n = list.len(b)
+    if !f.quoted {
+        if n > max_field_bytes {
+            return Error(FieldBytesLimit(max_field_bytes))
+        }
+        string.push(mut out, value)
+        return Ok(())
+    }
+    let mut size = n
+    let mut at = 0u64
+    while let Some(quote) = string.find(value, at, "\"\"") {
+        size -= 1
+        at = quote + 2
+    }
+    if size > max_field_bytes {
+        return Error(FieldBytesLimit(max_field_bytes))
+    }
+    string.reserve(mut out, size)
+    string.push_replaced(mut out, value, "\"\"", "\"")
+    Ok(())
+}
+
+fn drain_records(mut r: Reader, eof: bool, mut out: List[Row]) -> Result[(), ReadError] {
+    let mut fields: List[Field] = list.new()
+    let mut at = 0u64
+    loop {
+        match record(r.buf, at, r.d, eof, mut fields) {
+            Ok(Record(next)) => {
+                if r.rows_seen >= r.caps.max_rows {
+                    r.closed = true
+                    return Error(RowLimit(r.caps.max_rows))
+                }
+                let ncols = list.len(fields)
+                if ncols > r.caps.max_columns {
+                    r.closed = true
+                    return Error(ColumnLimit(r.caps.max_columns))
+                }
+                let row_num = r.rows_seen + 1
+                let mut cells: List[Cell] = list.new()
+                list.reserve(mut cells, ncols)
+                for j in 0u64 .. ncols {
+                    let f = fields[j]
+                    let mut val = string.new()
+                    match checked_field_text(r.buf, f, r.caps.max_field_bytes, mut val) {
+                        Ok(()) => {},
+                        Error(Parse(NotUtf8(pos))) => {
+                            r.closed = true
+                            return Error(Parse(NotUtf8(r.base_offset + pos)))
+                        },
+                        Error(e) => {
+                            r.closed = true
+                            return Error(e)
+                        },
+                    }
+                    list.push(
+                        mut cells,
+                        Cell(
+                            row: row_num,
+                            column: j + 1,
+                            value: take val,
+                            quoted: f.quoted,
+                            span: std.http1.Span(
+                                start: r.base_offset + f.span.start,
+                                end: r.base_offset + f.span.end,
+                            ),
+                        ),
+                    )
+                }
+                r.rows_seen = row_num
+                list.push(
+                    mut out,
+                    Row(
+                        row: row_num,
+                        span: std.http1.Span(start: r.base_offset + at, end: r.base_offset + next),
+                        cells: take cells,
+                    ),
+                )
+                at = next
+            },
+            Ok(End) => {
+                break
+            },
+            Ok(Need) => {
+                break
+            },
+            Error(Invalid(pos)) => {
+                r.closed = true
+                return Error(Parse(Invalid(r.base_offset + pos)))
+            },
+            Error(NotUtf8(pos)) => {
+                r.closed = true
+                return Error(Parse(NotUtf8(r.base_offset + pos)))
+            },
+        }
+    }
+    if at > 0 {
+        let buf_len = list.len(r.buf)
+        let rem = buf_len - at
+        if rem == 0 {
+            list.clear(mut r.buf)
+        } else {
+            let mut tail: Bytes = list.new()
+            list.reserve(mut tail, rem)
+            for k in at .. buf_len {
+                list.push(mut tail, r.buf[k])
+            }
+            r.buf = take tail
+        }
+        r.base_offset += at
+    }
+    Ok(())
+}
+
+/// Feeds a byte chunk into a streaming `Reader`, appending every completed
+/// `Row` (with 1-based row and column numbers) to `out`.
+/// Fails closed on any parse or limit error; subsequent calls return `Finished`.
+pub fn feed(mut r: Reader, chunk: Bytes, mut out: List[Row]) -> Result[(), ReadError] {
+    if r.closed {
+        return Error(Finished)
+    }
+    let chunk_len = list.len(chunk)
+    if chunk_len > r.caps.max_total_bytes || r.total_bytes > r.caps.max_total_bytes - chunk_len {
+        r.closed = true
+        return Error(TotalBytesLimit(r.caps.max_total_bytes))
+    }
+    r.total_bytes += chunk_len
+    if chunk_len == 0 {
+        return Ok(())
+    }
+    list.reserve(mut r.buf, chunk_len)
+    for i in 0u64 .. chunk_len {
+        list.push(mut r.buf, chunk[i])
+    }
+    drain_records(mut r, false, mut out)
+}
+
+/// Signals end-of-input on a streaming `Reader`, appending any final complete
+/// `Row` to `out` and closing the reader.
+pub fn finish(mut r: Reader, mut out: List[Row]) -> Result[(), ReadError] {
+    if r.closed {
+        return Error(Finished)
+    }
+    let res = drain_records(mut r, true, mut out)
+    r.closed = true
+    list.clear(mut r.buf)
+    res
+}
+
+/// Parses a complete UTF-8 CSV buffer into addressed `Row`s with 1-based row
+/// and column numbers under `caps`, using the same streaming reader engine.
+pub fn rows(text: Bytes, d: Dialect, caps: Limits) -> Result[List[Row], ReadError] {
+    let mut r = reader(d, caps)
+    let mut out: List[Row] = list.new()
+    feed(mut r, text, mut out)?
+    finish(mut r, mut out)?
+    Ok(take out)
 }

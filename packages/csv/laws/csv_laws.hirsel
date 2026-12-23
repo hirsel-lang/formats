@@ -897,3 +897,284 @@ fn csv_spectrum_holds() -> bool {
     let (input, offset) = csv_spectrum_bare_quote()
     invalid_at(string.as_bytes(input), offset)
 }
+
+@test
+fn detect_all_four_delimiters_and_multiline_quotes() -> Result[(), ()] {
+    let comma_lf =
+        "part,note,unit_price\nA-01,\"small, tall; \"\"cold\"\"\r\nsecond | line\",12.40\nB-02,€0042,8.50\n"
+    holds(
+        csv.detect(string.as_bytes(comma_lf)) == Detected(dialect(44, false)),
+        "comma with embedded delimiters, quotes and CRLF inside LF file",
+    )?
+    let tab_crlf =
+        "part\tnote\tunit_price\r\nA-01\t\"small, tall; \"\"cold\"\"\r\nsecond | line\"\t12.40\r\nB-02\t€0042\t8.50\r\n"
+    holds(
+        csv.detect(string.as_bytes(tab_crlf)) == Detected(dialect(9, true)),
+        "tab with CRLF endings",
+    )?
+    let semi_lf =
+        "\"note\";part;unit_price\n\"small, tall; \"\"cold\"\"\r\nsecond | line\";A-01;12.40\n\"plain\";B-02;8.50\n"
+    holds(
+        csv.detect(string.as_bytes(semi_lf)) == Detected(dialect(59, false)),
+        "semicolon with quoted multiline first column",
+    )?
+    let pipe_crlf =
+        "part|note|unit_price\r\nA-01|\"small, tall; \"\"cold\"\"\r\nsecond | line\"|12.40\r\nB-02|£|8.50\r\n"
+    holds(
+        csv.detect(string.as_bytes(pipe_crlf)) == Detected(dialect(124, true)),
+        "pipe with CRLF endings",
+    )?
+    let uneven = "id,name,qty,unit\n1,bolt,10,pcs\n2,washer,20\n3,nut,15,pcs\n"
+    holds(
+        csv.detect(string.as_bytes(uneven)) == Detected(dialect(44, false)),
+        "uneven records still select consistent comma delimiter",
+    )?
+    Ok(())
+}
+
+@test
+fn detect_reports_ties_and_undetermined() -> Result[(), ()] {
+    holds(
+        csv.detect(string.as_bytes("a,b;c\nd,e;f\n"))
+            == Tie([dialect(44, false), dialect(59, false)]),
+        "two-way comma/semicolon tie",
+    )?
+    holds(
+        csv.detect(string.as_bytes("a,b\tc\r\n1,2\t3\r\n"))
+            == Tie([dialect(44, true), dialect(9, true)]),
+        "two-way comma/tab tie with CRLF",
+    )?
+    holds(
+        csv.detect(string.as_bytes("a,b\tc;d|e\n1,2\t3;4|5\n"))
+            == Tie([
+                dialect(44, false),
+                dialect(9, false),
+                dialect(59, false),
+                dialect(124, false),
+            ]),
+        "four-way tie across all candidate delimiters",
+    )?
+    holds(
+        csv.detect(string.as_bytes("k,v;x")) == Tie([dialect(44, false), dialect(59, false)]),
+        "single-row tie",
+    )?
+    holds(csv.detect(string.as_bytes("")) == Undetermined, "empty input is undetermined")?
+    holds(
+        csv.detect(string.as_bytes("\n\r\n")) == Undetermined,
+        "blank lines only are undetermined",
+    )?
+    holds(
+        csv.detect(string.as_bytes("alpha\nbeta\ngamma\n")) == Undetermined,
+        "single-column input is undetermined",
+    )?
+    holds(
+        csv.detect(string.as_bytes("\"unclosed,quote\n")) == Undetermined,
+        "invalid grammar for all candidates is undetermined",
+    )?
+    let consistency_wins = "code;tags\nP1;a,b,c\nP2;d,e\nP3;f\n"
+    holds(
+        csv.detect(string.as_bytes(consistency_wins)) == Detected(dialect(59, false)),
+        "consistent semicolon column count beats inconsistent comma count",
+    )?
+    Ok(())
+}
+
+@test
+fn detect_bounded_sample_ignores_truncated_tail() -> Result[(), ()] {
+    let input =
+        "id;sku;note\n1;A-01;\"first\nline\"\n2;B-02;\"truncated quoted tail without end in window\"\n"
+    let opts = csv.DetectOptions(max_bytes: 46, max_records: 10, max_fields: 16)
+    holds(
+        csv.detect_with(string.as_bytes(input), opts) == Detected(dialect(59, false)),
+        "truncated quoted record at max_bytes does not poison detection",
+    )?
+    let zero_bytes = csv.DetectOptions(max_bytes: 0, max_records: 10, max_fields: 16)
+    holds(
+        csv.detect_with(string.as_bytes(input), zero_bytes) == Undetermined,
+        "zero max_bytes returns Undetermined",
+    )?
+    let cap_fields = csv.DetectOptions(max_bytes: 1024, max_records: 10, max_fields: 2)
+    holds(
+        csv.detect_with(string.as_bytes("a,b,c\n1,2,3\n"), cap_fields) == Undetermined,
+        "max_fields disqualifies candidate exceeding field cap",
+    )?
+    Ok(())
+}
+
+fn stream_rows_by_step(
+    text: Bytes,
+    d: csv.Dialect,
+    caps: csv.Limits,
+    step: u64,
+) -> Result[List[csv.Row], csv.ReadError] {
+    let mut r = csv.reader(d, caps)
+    let mut out: List[csv.Row] = list.new()
+    let n = list.len(text)
+    let mut i = 0u64
+    while i < n {
+        let stop = if i + step > n {
+            n
+        } else {
+            i + step
+        }
+        csv.feed(mut r, list.slice(text, i, stop), mut out)?
+        i = stop
+    }
+    csv.finish(mut r, mut out)?
+    Ok(take out)
+}
+
+@test
+fn rows_citations_preserve_coordinates_spans_and_verbatim_values() -> Result[(), ()] {
+    let src = "sku,desc,price\n0042,\"bolt, \"\"M4\"\"\r\nsteel\",12.40\n\n0099,€5,0.50"
+    let raw = string.as_bytes(src)
+    let d = dialect(44, false)
+    let caps = csv.default_limits()
+    let parsed = result.unwrap(csv.rows(raw, d, caps))
+    holds(list.len(parsed) == 4, "expected 4 logical rows including blank line")?
+
+    holds(parsed[0].row == 1 && list.len(parsed[0].cells) == 3, "row 1 header")?
+    holds(
+        parsed[0].cells[0].row == 1
+            && parsed[0].cells[0].column == 1
+            && parsed[0].cells[0].value == "sku"
+            && !parsed[0].cells[0].quoted,
+        "row 1 col 1",
+    )?
+    holds(
+        parsed[0].cells[2].row == 1
+            && parsed[0].cells[2].column == 3
+            && parsed[0].cells[2].value == "price",
+        "row 1 col 3",
+    )?
+
+    holds(parsed[1].row == 2 && list.len(parsed[1].cells) == 3, "row 2 multiline record")?
+    holds(
+        parsed[1].cells[0].row == 2
+            && parsed[1].cells[0].column == 1
+            && parsed[1].cells[0].value == "0042",
+        "leading zeroes preserved verbatim",
+    )?
+    holds(
+        parsed[1].cells[1].row == 2
+            && parsed[1].cells[1].column == 2
+            && parsed[1].cells[1].value == "bolt, \"M4\"\r\nsteel"
+            && parsed[1].cells[1].quoted,
+        "quoted multiline value undoubled with CRLF kept",
+    )?
+    holds(
+        parsed[1].cells[2].row == 2
+            && parsed[1].cells[2].column == 3
+            && parsed[1].cells[2].value == "12.40",
+        "trailing zeroes preserved verbatim",
+    )?
+    let cited_span = parsed[1].cells[2].span
+    let cited_raw = string.view_utf8(list.slice(raw, cited_span.start, cited_span.end))
+    holds(cited_raw == Some("12.40"), "cell span indexes exact source bytes")?
+
+    holds(parsed[2].row == 3 && list.len(parsed[2].cells) == 0, "row 3 blank line")?
+    holds(
+        parsed[3].row == 4
+            && list.len(parsed[3].cells) == 3
+            && parsed[3].cells[1].value == "€5"
+            && parsed[3].cells[2].column == 3
+            && parsed[3].cells[2].value == "0.50",
+        "row 4 after blank line keeps exact row and column",
+    )?
+
+    let by_1 = result.unwrap(stream_rows_by_step(raw, d, caps, 1))
+    let by_2 = result.unwrap(stream_rows_by_step(raw, d, caps, 2))
+    let by_7 = result.unwrap(stream_rows_by_step(raw, d, caps, 7))
+    holds(by_1 == parsed, "1-byte streaming matches whole-buffer rows and spans")?
+    holds(by_2 == parsed, "2-byte streaming matches whole-buffer rows and spans")?
+    holds(by_7 == parsed, "7-byte streaming matches whole-buffer rows and spans")?
+    Ok(())
+}
+
+@test
+fn rows_limits_and_fail_closed_reader() -> Result[(), ()] {
+    let d = dialect(44, false)
+    let row_cap = csv.Limits(
+        max_rows: 1,
+        max_columns: 8,
+        max_field_bytes: 64,
+        max_total_bytes: 1024,
+    )
+    holds(
+        csv.rows(string.as_bytes("a,b\nc,d\n"), d, row_cap) == Error(RowLimit(1)),
+        "row limit enforced",
+    )?
+
+    let col_cap = csv.Limits(
+        max_rows: 8,
+        max_columns: 2,
+        max_field_bytes: 64,
+        max_total_bytes: 1024,
+    )
+    holds(
+        csv.rows(string.as_bytes("a,b,c\n"), d, col_cap) == Error(ColumnLimit(2)),
+        "column limit enforced",
+    )?
+
+    let field_cap = csv.Limits(
+        max_rows: 8,
+        max_columns: 8,
+        max_field_bytes: 3,
+        max_total_bytes: 1024,
+    )
+    holds(
+        csv.rows(string.as_bytes("a,abcd\n"), d, field_cap) == Error(FieldBytesLimit(3)),
+        "unquoted field byte limit enforced",
+    )?
+    // Decoded value `a"b` is 3 bytes (fits), while raw span `a""b` is 4 bytes.
+    holds(
+        result.is_ok(csv.rows(string.as_bytes("\"a\"\"b\"\n"), d, field_cap)),
+        "quoted field checks decoded byte limit",
+    )?
+    holds(
+        csv.rows(string.as_bytes("\"a\"\"bc\"\n"), d, field_cap) == Error(FieldBytesLimit(3)),
+        "quoted field over decoded limit refused",
+    )?
+
+    let total_cap = csv.Limits(max_rows: 8, max_columns: 8, max_field_bytes: 64, max_total_bytes: 5)
+    let mut r = csv.reader(d, total_cap)
+    let mut out: List[csv.Row] = list.new()
+    holds(
+        csv.feed(mut r, string.as_bytes("a,b\n"), mut out) == Ok(()),
+        "first chunk within total limit",
+    )?
+    holds(
+        csv.feed(mut r, string.as_bytes("c,d\n"), mut out) == Error(TotalBytesLimit(5)),
+        "second chunk exceeding total limit refused",
+    )?
+    holds(
+        csv.feed(mut r, string.as_bytes(""), mut out) == Error(Finished),
+        "feed after error fails closed with Finished",
+    )?
+    holds(
+        csv.finish(mut r, mut out) == Error(Finished),
+        "finish after error fails closed with Finished",
+    )?
+
+    let mut r2 = csv.reader(d, csv.default_limits())
+    let mut out2: List[csv.Row] = list.new()
+    holds(csv.feed(mut r2, string.as_bytes("a,b\n"), mut out2) == Ok(()), "feed valid row")?
+    let bad_utf8: Bytes = [b'x', b',', 0xFFu8, b'\n']
+    holds(
+        csv.feed(mut r2, bad_utf8, mut out2) == Error(Parse(NotUtf8(6))),
+        "NotUtf8 error carries cumulative stream offset",
+    )?
+
+    let mut r3 = csv.reader(d, csv.default_limits())
+    let mut out3: List[csv.Row] = list.new()
+    holds(
+        csv.feed(mut r3, string.as_bytes("a,b\n\"open"), mut out3) == Ok(()),
+        "feed unclosed quote",
+    )?
+    holds(
+        csv.finish(mut r3, mut out3) == Error(Parse(Invalid(4))),
+        "unclosed quote at EOF carries cumulative stream offset",
+    )?
+    holds(csv.finish(mut r3, mut out3) == Error(Finished), "second finish returns Finished")?
+    Ok(())
+}
