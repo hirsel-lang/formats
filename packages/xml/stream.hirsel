@@ -1,0 +1,250 @@
+/// Incremental input for the pull reader. The cursor resumes a search inside
+/// unfinished markup or a reference without replaying earlier bytes.
+pub opaque type Stream {
+    core: Parser,
+    remaining: u64,
+    detected: bool,
+    initial: bool,
+    cursor: u64,
+    mark: u32
+}
+
+pub fn stream(caps: Limits) -> Stream {
+    Stream(
+        core: new_parser(list.new(), caps),
+        remaining: caps.max_bytes,
+        detected: false,
+        initial: true,
+        cursor: 0,
+        mark: 0,
+    )
+}
+
+/// Supply another part of the same document. Adjacent Text events concatenate.
+/// Events are provisional until finish succeeds. Errors seal the stream.
+pub fn feed(mut parser: Stream, chunk: Bytes) -> Result[List[Event], Error] {
+    if let Failed = parser.core.phase {
+        return Error(ParserFailed)
+    }
+    let events = supply(mut parser, chunk)
+    if let Error(_) = events {
+        parser.core.phase = Failed
+    }
+    take events
+}
+
+/// Signal EOF exactly once, including after the last end tag.
+pub fn finish(mut parser: Stream) -> Result[List[Event], Error] {
+    if let Failed = parser.core.phase {
+        return Error(ParserFailed)
+    }
+    let events = close_input(mut parser)
+    parser.core.phase = Failed
+    take events
+}
+
+fn close_input(mut s: Stream) -> Result[List[Event], Error] {
+    if !s.detected {
+        detect(mut s.core)?
+    }
+    if s.initial {
+        prolog(mut s.core)?
+    }
+    let mut out: List[Event] = list.new()
+    while let Some(take event) = pull(mut s.core)? {
+        reserve(mut out, 1)?
+        list.push(mut out, take event)
+    }
+    Ok(take out)
+}
+
+fn supply(mut s: Stream, chunk: Bytes) -> Result[List[Event], Error] {
+    let count = list.len(chunk)
+    if count > s.remaining {
+        return Error(ByteLimit)
+    }
+    s.remaining -= count
+    let mut out: List[Event] = list.new()
+    if count == 0 {
+        return Ok(take out)
+    }
+    reserve(mut s.core.input, count)?
+    list.append(mut s.core.input, chunk)
+    let size = list.len(s.core.input)
+    if !s.detected {
+        if size < 4 && !(size >= 2 && s.core.input[0] == b'<' && s.core.input[1] != 0) {
+            return Ok(take out)
+        }
+        detect(mut s.core)?
+        s.detected = true
+    }
+    while let Some(take event) = available(mut s)? {
+        reserve(mut out, 1)?
+        list.push(mut out, take event)
+    }
+    let pending = size - s.core.at
+    if pending > s.core.steps {
+        return Error(StepLimit)
+    }
+    if s.core.at != 0 {
+        if s.cursor != 0 {
+            s.cursor -= s.core.at
+        }
+        list.copy_within(mut s.core.input, s.core.at, 0, pending)
+        list.truncate(mut s.core.input, pending)
+        s.core.at = 0
+    }
+    Ok(take out)
+}
+
+fn available(mut s: Stream) -> Result[Option[Event], Error] {
+    if s.core.empty_end {
+        return pull(mut s.core)
+    }
+    let width = unit_width(s.core.enc)
+    while list.len(s.core.input) - s.core.at >= width {
+        if unit(s.core.input, s.core.enc, s.core.at) != 60 {
+            s.initial = false
+            if let InRoot = s.core.phase {
+                let end = text_end(s.core, mut s.cursor)
+                if end == s.core.at {
+                    return Ok(None)
+                }
+                return Ok(Some(Text(character_data(mut s.core, end)?)))
+            }
+            if !white(mut s.core)? {
+                return Error(Syntax)
+            }
+            continue
+        }
+        if !markup_ready(s.core, mut s.cursor, mut s.mark)? {
+            return Ok(None)
+        }
+        s.cursor = 0
+        s.mark = 0
+        if s.initial {
+            s.initial = false
+            let before = s.core.at
+            prolog(mut s.core)?
+            if s.core.at != before {
+                continue
+            }
+        }
+        return pull(mut s.core)
+    }
+    Ok(None)
+}
+
+// Locate a complete token, leaving grammar, decoding and charging to pull.
+fn markup_ready(p: Parser, mut cursor: u64, mut mark: u32) -> Result[bool, Error] {
+    let w = unit_width(p.enc)
+    let n = (list.len(p.input) - p.at) / w
+    if n < 2 {
+        return Ok(false)
+    }
+    let kind = unit(p.input, p.enc, p.at + w)
+    let mut suffix = 0u32
+    let mut repeats = 0u64
+    let mut prefix = 2u64
+    if kind == 63 {
+        suffix = 63
+        repeats = 1
+    } else if kind == 33 {
+        if n < 3 {
+            return Ok(false)
+        }
+        match unit(p.input, p.enc, p.at + 2 * w) {
+            45 => {
+                prefix = 4
+                suffix = 45
+            },
+            91 => {
+                prefix = 9
+                suffix = 93
+            },
+            68 => {
+                if n < 9 {
+                    return Ok(false)
+                }
+                if starts(p, b"<!DOCTYPE") {
+                    return Error(DtdForbidden)
+                }
+                return Error(Syntax)
+            },
+            _ => return Error(Syntax),
+        }
+        repeats = 2
+    }
+    if n < prefix {
+        return Ok(false)
+    }
+    if cursor == 0 {
+        cursor = p.at + prefix * w
+    }
+    while list.len(p.input) - cursor >= w {
+        let cp = unit(p.input, p.enc, cursor)
+        if mark != 0 {
+            if cp == mark {
+                mark = 0
+            }
+        } else if cp == 62 {
+            let enough = (cursor - p.at) / w >= prefix + repeats
+            if repeats == 0
+                || (
+                    enough
+                        && unit(p.input, p.enc, cursor - w) == suffix
+                        && (repeats == 1 || unit(p.input, p.enc, cursor - 2 * w) == suffix)
+                ) {
+                return Ok(true)
+            }
+        } else if repeats == 0 && (cp == 34 || cp == 39) {
+            mark = cp
+        }
+        cursor += w
+    }
+    Ok(false)
+}
+
+// Keep a possible CRLF, forbidden ]]> sequence, partial scalar or unfinished
+// reference together. Only references can require unbounded lookahead here.
+fn text_end(p: Parser, mut cursor: u64) -> u64 {
+    let size = list.len(p.input)
+    let w = unit_width(p.enc)
+    let mut i = p.at
+    while size - i >= w {
+        let cp = unit(p.input, p.enc, i)
+        if cp == 60 {
+            break
+        }
+        if cp == 38 {
+            if cursor == 0 {
+                cursor = i + w
+            }
+            while size - cursor >= w && unit(p.input, p.enc, cursor) != 59 {
+                if unit(p.input, p.enc, cursor) == 60 {
+                    return cursor
+                }
+                cursor += w
+            }
+            if size - cursor < w {
+                break
+            }
+            i = cursor + w
+            cursor = 0
+        } else if (cp == 13 && size - i < 2 * w) || (cp == 93 && size - i < 3 * w) {
+            break
+        } else if cp >= 128 {
+            let (_, width) = scalar(p.input, p.enc, i)
+            if width == 0 {
+                if size - i < 4 {
+                    break
+                }
+                return size
+            }
+            i += width
+        } else {
+            i += w
+        }
+    }
+    i
+}

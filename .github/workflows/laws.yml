@@ -59,6 +59,7 @@ jobs:
         tools/csv_spectrum
         tools/snappy_decode
         tools/tz_data
+        tools/xml_events
         tools/xmlconf
       tests: |
         packages/cbor
@@ -170,11 +171,15 @@ jobs:
         hirsel.ai/tz@1/tests/local_time_matches_the_c_library
         hirsel.ai/tz@1/tests/tz_variable_rules_match_date
         hirsel.ai/tz@1/tests/tzif_zoneinfo_conformance
+        hirsel.ai/xml@1/tests/stream_boundaries
+        hirsel.ai/xml@1/tests/stream_limits
+        hirsel.ai/xml@1/tests/stream_progress_and_closure
+        hirsel.ai/xml@1/tests/stream_refusals
         hirsel.ai/xml@1/tests/xml_contract
         hirsel.ai/yaml@1/laws/conformance
         hirsel.ai/yaml@1/laws/emitted_text
         hirsel.ai/yaml@1/laws/emitted_trees_read_back
-      floors: '{"packages/cbor": 11, "packages/csv": 21, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 5, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 11, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 5, "packages/plist": 6, "packages/schema_codegen": 5, "packages/toml": 3, "packages/tz": 3, "packages/xml": 1, "packages/yaml": 3}'
+      floors: '{"packages/cbor": 11, "packages/csv": 21, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 5, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 11, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 5, "packages/plist": 6, "packages/schema_codegen": 5, "packages/toml": 3, "packages/tz": 3, "packages/xml": 5, "packages/yaml": 3}'
       # The W3C archive is not vendored, so only the corpus job downloads it.
       setup: |
         if [ "$GITHUB_JOB" = laws ]; then

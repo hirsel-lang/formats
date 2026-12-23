@@ -100,11 +100,17 @@ pub fn reader(take input: Bytes, limits: Limits) -> Result[Parser, Error] {
     if list.len(input) > limits.max_bytes {
         return Error(ByteLimit)
     }
-    let (enc, bom) = encoding(input)
-    let mut p = Parser(
+    let mut p = new_parser(take input, limits)
+    detect(mut p)?
+    prolog(mut p)?
+    Ok(take p)
+}
+
+fn new_parser(take input: Bytes, limits: Limits) -> Parser {
+    Parser(
         input: take input,
         at: 0,
-        enc: enc,
+        enc: Utf8,
         limits: limits,
         steps: limits.max_steps,
         phase: BeforeRoot,
@@ -112,14 +118,25 @@ pub fn reader(take input: Bytes, limits: Limits) -> Result[Parser, Error] {
         stack: list.new(),
         bindings: list.new(),
     )
-    advance(mut p, bom)?
+}
+
+fn detect(mut p: Parser) -> Result[(), Error] {
+    let (enc, bom) = encoding(p.input)
+    p.enc = enc
+    advance(mut p, bom)
+}
+
+fn prolog(mut p: Parser) -> Result[(), Error] {
     if starts(p, b"<?xml") && space(unit(p.input, p.enc, p.at + 5 * unit_width(p.enc))) {
         declaration(mut p)?
+    } else {
+        match p.enc {
+            Bare16Be => return Error(BadEncoding),
+            Bare16Le => return Error(BadEncoding),
+            _ => {},
+        }
     }
-    if p.at == 0 && unit_width(p.enc) == 2 {
-        return Error(BadEncoding)
-    }
-    Ok(take p)
+    Ok(())
 }
 
 /// Return the next event, or None at a well-formed end of document.
@@ -388,9 +405,9 @@ fn attribute_value(mut p: Parser) -> Result[String, Error] {
     text(take out)
 }
 
-fn character_data(mut p: Parser) -> Result[String, Error] {
+fn character_data(mut p: Parser, end: u64) -> Result[String, Error] {
     let mut out: Bytes = list.new()
-    while p.at < list.len(p.input) && peek(p) != 60 {
+    while p.at < end && peek(p) != 60 {
         if starts(p, b"]]>") {
             return Error(Syntax)
         }
@@ -661,7 +678,8 @@ fn pull(mut p: Parser) -> Result[Option[Event], Error] {
             return Ok(Some(Text(until(mut p, b"]]>", false)?)))
         }
         if !starts(p, b"<") {
-            return Ok(Some(Text(character_data(mut p)?)))
+            let end = list.len(p.input)
+            return Ok(Some(Text(character_data(mut p, end)?)))
         }
     }
     expect(mut p, b"<")?

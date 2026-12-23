@@ -99,3 +99,165 @@ fn xml_contract() -> Result[(), ()] {
     }
     Ok(())
 }
+
+fn record(mut out: String, batch: List[xml.Event]) {
+    for event in batch {
+        match event {
+            Start(e) => {
+                let name = e.name
+                string.push(mut out, "<{\(name.namespace_uri)}\(name.qualified)")
+                for a in e.attributes {
+                    string.push(mut out, " {\(a.name.namespace_uri)}\(a.name.local)=\(a.value)")
+                }
+                string.push(mut out, ">")
+            },
+            End(name) => string.push(mut out, "</\(name)>"),
+            Text(value) => string.push(mut out, value),
+            Comment(value) => string.push(mut out, "<!--\(value)-->"),
+            ProcessingInstruction(pi) => string.push(mut out, "<?\(pi.target) \(pi.data)?>"),
+        }
+    }
+}
+
+fn all_splits(input: Bytes, expected: String) {
+    let n = list.len(input)
+    for i in 0u64 .. n + 1 {
+        let mut s = xml.stream(xml.defaults())
+        let mut out = ""
+        record(mut out, result.unwrap(xml.feed(mut s, list.slice(input, 0, i))))
+        record(mut out, result.unwrap(xml.feed(mut s, list.slice(input, i, n))))
+        record(mut out, result.unwrap(xml.finish(mut s)))
+        assert(out == expected)
+    }
+    let mut s = xml.stream(xml.defaults())
+    let mut out = ""
+    for i in 0u64 .. n {
+        record(mut out, result.unwrap(xml.feed(mut s, list.slice(input, i, i + 1))))
+    }
+    record(mut out, result.unwrap(xml.finish(mut s)))
+    assert(out == expected)
+}
+
+@test
+fn stream_boundaries() {
+    all_splits(
+        b"\xef\xbb\xbf<?xml version='1.0'?>\r\n<?i a>b?><r xmlns='u' xmlns:p='v'><p:x p:y='a>b' z='&amp;' xmlns:p='w'/><p:x/>\xc3\xa9\r\n&#x1F340;\xf0\x9f\x8d\x80<![CDATA[]><&]]><!--a>b--></r> ",
+        "<?i a>b?><{u}r {http://www.w3.org/2000/xmlns/}xmlns=u {http://www.w3.org/2000/xmlns/}p=v><{w}p:x {w}y=a>b {}z=& {http://www.w3.org/2000/xmlns/}p=w></p:x><{v}p:x></p:x>é\n🍀🍀]><&<!--a>b--></r>",
+    )
+    all_splits(b"<\xc3\xa9 a=\"x\r\ny\">abc]]&gt;\rZ</\xc3\xa9>", "<{}é {}a=x y>abc]]>\nZ</é>")
+    all_splits(b"\xff\xfe<\x00r\x00>\x00\x3c\xd8\x40\xdf<\x00/\x00r\x00>\x00", "<{}r>🍀</r>")
+    all_splits(b"<?xml version='1.0' encoding='ISO-8859-1'?><r>\xe9</r>", "<{}r>é</r>")
+}
+
+@test
+fn stream_progress_and_closure() {
+    let mut s = xml.stream(xml.defaults())
+    let mut out = ""
+    record(mut out, result.unwrap(xml.feed(mut s, b"<r>")))
+    assert(out == "<{}r>")
+    record(mut out, result.unwrap(xml.feed(mut s, b"abc&amp;d\xf0")))
+    assert(out == "<{}r>abc&d")
+    record(mut out, result.unwrap(xml.feed(mut s, b"\x9f\x8d\x80</r>")))
+    assert(out == "<{}r>abc&d🍀</r>")
+    assert(list.is_empty(result.unwrap(xml.finish(mut s))))
+    if let Error(ParserFailed) = xml.feed(mut s, b"") {} else {
+        fail("feed after EOF")
+    }
+    if let Error(ParserFailed) = xml.finish(mut s) {} else {
+        fail("second EOF")
+    }
+}
+
+fn split_error(input: Bytes, at: u64, caps: xml.Limits) -> xml.Error {
+    let mut s = xml.stream(caps)
+    let refusal = match xml.feed(mut s, list.slice(input, 0, at)) {
+        Error(e) => e,
+        Ok(_) => match xml.feed(mut s, list.slice(input, at, list.len(input))) {
+            Error(e) => e,
+            Ok(_) => match xml.finish(mut s) {
+                Error(e) => e,
+                Ok(_) => fail("accepted invalid stream"),
+            },
+        },
+    }
+    if let Error(ParserFailed) = xml.feed(mut s, b"<r/>") {} else {
+        fail("resumed after refusal")
+    }
+    if let Error(ParserFailed) = xml.finish(mut s) {} else {
+        fail("finished after refusal")
+    }
+    refusal
+}
+
+@test
+fn stream_refusals() {
+    let caps = xml.defaults()
+    let dtd = b"<!DOCTYPE r SYSTEM 'unused'><r/>"
+    for i in 0u64 .. list.len(dtd) + 1 {
+        if let DtdForbidden = split_error(dtd, i, caps) {} else {
+            fail("split DTD")
+        }
+    }
+    let bad = b"<r>abc]]></r>"
+    for i in 0u64 .. list.len(bad) + 1 {
+        if let Syntax = split_error(bad, i, caps) {} else {
+            fail("split CDATA end")
+        }
+    }
+    if let BadNamespace = split_error(b"<r><a:x/></r>", 4, caps) {} else {
+        fail("unbound prefix")
+    }
+    if let BadEncoding = split_error(b"<r>\xf0\x9f", 4, caps) {} else {
+        fail("short UTF-8")
+    }
+    if let UnknownEntity = split_error(b"<r>&other;</r>", 6, caps) {} else {
+        fail("entity")
+    }
+    for damaged in [
+        b"",
+        b"<r",
+        b"<r/> <s/>",
+        b"<r>",
+        b"<r><!--",
+        b"<r a='>",
+        b"<r><![CDATA[x]]",
+        b"<?xml version='1.0'?",
+        b"<r>\r</s>",
+    ] {
+        let _ = split_error(damaged, list.len(damaged) / 2, caps)
+    }
+}
+
+@test
+fn stream_limits() {
+    let mut caps = xml.defaults()
+    caps.max_bytes = 7
+    if let ByteLimit = split_error(b"<r>x</r>", 4, caps) {} else {
+        fail("bytes")
+    }
+    caps = xml.defaults()
+    caps.max_steps = 9
+    if let StepLimit = split_error(b"<r>x</r>", 4, caps) {} else {
+        fail("name comparison")
+    }
+    caps.max_steps = 10
+    let mut s = xml.stream(caps)
+    let _ = result.unwrap(xml.feed(mut s, b"<r>x"))
+    let _ = result.unwrap(xml.feed(mut s, b"</r>"))
+    let _ = result.unwrap(xml.finish(mut s))
+    caps = xml.defaults()
+    caps.max_depth = 1
+    if let DepthLimit = split_error(b"<r><x/></r>", 3, caps) {} else {
+        fail("depth")
+    }
+    caps = xml.defaults()
+    caps.max_attributes = 1
+    if let AttributeLimit = split_error(b"<r a='' b=''/>", 7, caps) {} else {
+        fail("attributes")
+    }
+    caps = xml.defaults()
+    caps.max_name_bytes = 1
+    if let NameLimit = split_error(b"<\xc3\xa9/>", 2, caps) {} else {
+        fail("name")
+    }
+}

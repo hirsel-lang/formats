@@ -6,6 +6,20 @@ event owns its values. The reader retains the source bytes and open namespace
 scopes. It does not build a tree or read from a host stream. An empty element
 produces both `Start` and `End`.
 
+For incremental input, start with `xml.stream(limits)`. Pass each byte chunk to
+`xml.feed(mut parser, chunk)` and consume the returned events in order.
+Call `xml.finish(mut parser)` once at EOF and consume that batch too. An empty
+feed has no effect. Any error or a successful finish seals the stream.
+Keep results provisional until finish succeeds.
+
+Chunks may split any encoding unit, reference or markup. Join adjacent
+`Text` events when comparing with the pull reader. Both interfaces share
+the same decoding, grammar, namespace scopes and limits. `Start` includes
+expanded element and attribute names. `End` carries the qualified spelling.
+The stream discards consumed input after each feed. Allow space for the
+largest chunk, unfinished token, open scopes and returned events. A single
+unfinished tag, comment or CDATA section may reach the input limit.
+
 `xml.parse` returns a document node table with parent, child and sibling
 indices. `xml.root` gives the document element index. Comments and processing
 instructions can also appear at document level. Adjacent character nodes can
@@ -27,6 +41,20 @@ attributes to 128 per element, and names to 1,024 UTF-8 bytes. The reader's
 step budget counts consumed input bytes and namespace lookup and comparison
 work over the lifetime of the reader. The writer uses a Hirsel step bound and
 applies the byte limit to emitted bytes. Both APIs return typed limits.
+
+## Event workload
+
+From the repository root, run `hirsel run tools/xml_events --frozen -- stream < input.xml`.
+The `stream` and `split` modes request 64 KiB and 257 bytes per read respectively.
+The `pull` mode uses the whole buffer. Each accepts up to 64 MiB with a step
+budget of 1,073,741,824. Compare stdout byte for byte after a successful exit.
+
+Text passes through as UTF-8. A NUL byte introduces each other event, followed
+by S, E, C or P for start, end, comment or processing instruction. Every field
+ends in NUL. A name has qualified spelling, prefix, local name and namespace
+URI. Start holds a name, each attribute name and value in order, then an empty
+field. End holds the qualified spelling, comment the body, and processing
+instruction the target and data.
 
 ## Conformance
 

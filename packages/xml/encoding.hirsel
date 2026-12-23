@@ -1,6 +1,6 @@
 //! Bounded XML 1.0 pull parser, DOM tree, and writer.
 //!
-//! Streams XML events under explicit `Limits` (`reader`, `next`, `Event`),
+//! Reads XML events under explicit `Limits` with `stream`, `feed`, `finish` or `reader`, `next`,
 //! builds owned indexed trees (`parse`, `Document`, `root`, `nodes`), and
 //! serializes XML documents back to UTF-8 (`write`).
 

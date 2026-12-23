@@ -1,0 +1,99 @@
+// XML cannot contain NUL. Frame each non-text event and each field with
+// NUL, so text can pass straight through regardless of chunk boundaries.
+fn field(mut buf: Bytes, value: String) {
+    list.append(mut buf, string.as_bytes(value))
+    list.push(mut buf, 0)
+}
+
+fn name(mut buf: Bytes, n: xml.Name) {
+    field(mut buf, n.qualified)
+    field(mut buf, n.prefix)
+    field(mut buf, n.local)
+    field(mut buf, n.namespace_uri)
+}
+
+fn emit(mut buf: Bytes, e: xml.Event, out: Stdout) -> Result[(), Exit] waits {
+    match e {
+        Start(tag) => {
+            list.append(mut buf, b"\x00S")
+            name(mut buf, tag.name)
+            for attr in tag.attributes {
+                name(mut buf, attr.name)
+                field(mut buf, attr.value)
+            }
+            list.push(mut buf, 0)
+        },
+        End(q) => {
+            list.append(mut buf, b"\x00E")
+            field(mut buf, q)
+        },
+        Comment(value) => {
+            list.append(mut buf, b"\x00C")
+            field(mut buf, value)
+        },
+        ProcessingInstruction(pi) => {
+            list.append(mut buf, b"\x00P")
+            field(mut buf, pi.target)
+            field(mut buf, pi.data)
+        },
+        Text(value) => list.append(mut buf, string.as_bytes(value)),
+    }
+    if list.len(buf) >= 65536 {
+        stdout.write_bytes(out, buf) ?=> |_| Exit(status: 4)
+        list.clear(mut buf)
+    }
+    Ok(())
+}
+
+pub fn main(argv: Args, input: Stdin, out: Stdout) -> Result[(), Exit] waits {
+    let Some(mode) = args.get(argv, 0) else {
+        return Error(Exit(status: 1))
+    }
+    if args.len(argv) != 1 || (mode != "pull" && mode != "stream" && mode != "split") {
+        return Error(Exit(status: 1))
+    }
+    let mut caps = xml.defaults()
+    caps.max_bytes = 67108864
+    caps.max_steps = 1073741824
+    let mut s = xml.stream(caps)
+    let mut whole: Bytes = list.new()
+    let mut buf: Bytes = list.new()
+    let mut chunk: Bytes = list.with_capacity(
+        if mode == "split" {
+            257
+        } else {
+            65536
+        },
+    )
+    loop {
+        list.clear(mut chunk)
+        let n = stdin.read(input, mut chunk, Never) ?=> |_| Exit(status: 2)
+        if n == 0 {
+            break
+        }
+        if mode == "pull" {
+            if n > caps.max_bytes - list.len(whole) {
+                return Error(Exit(status: 3))
+            }
+            list.append(mut whole, chunk)
+        } else {
+            let events = xml.feed(mut s, chunk) ?=> |_| Exit(status: 3)
+            for e in events {
+                emit(mut buf, e, out)?
+            }
+        }
+    }
+    if mode == "pull" {
+        let mut p = xml.reader(take whole, caps) ?=> |_| Exit(status: 3)
+        while let Some(take e) = xml.next(mut p) ?=> |_| Exit(status: 3) {
+            emit(mut buf, e, out)?
+        }
+    } else {
+        let events = xml.finish(mut s) ?=> |_| Exit(status: 3)
+        for e in events {
+            emit(mut buf, e, out)?
+        }
+    }
+    stdout.write_bytes(out, buf) ?=> |_| Exit(status: 4)
+    Ok(())
+}
