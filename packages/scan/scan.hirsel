@@ -31,6 +31,8 @@ type Filter {
 pub opaque type Literals: shareable + cross {
     count: u64,
     needle: Bytes,
+    has_lf: bool,
+    has_cr: bool,
     nodes: List[Node],
     rows: List[u64],
     duplicate: List[u64],
@@ -158,15 +160,21 @@ pub fn compile(
         return Error(PatternLimit)
     }
     let mut remaining = max_pattern_bytes
+    let mut has_lf = false
+    let mut has_cr = false
     for pattern in patterns {
         if list.len(pattern) > remaining {
             return Error(PatternByteLimit)
         }
         remaining -= list.len(pattern)
+        has_lf = has_lf || std.list.find_byte(pattern, 0, list.len(pattern), b'\n') != None
+        has_cr = has_cr || std.list.find_byte(pattern, 0, list.len(pattern), b'\r') != None
     }
     let mut set = Literals(
         count,
         needle: [],
+        has_lf,
+        has_cr,
         nodes: [],
         rows: [],
         duplicate: [],
@@ -296,15 +304,19 @@ pub fn first(
     max_input_bytes: u64,
 ) -> Result[Option[Hit], Error] noalloc {
     check(input, from, max_input_bytes)?
+    Ok(first_hit(set, input, from))
+}
+
+fn first_hit(set: Literals, input: Bytes, from: u64) -> Option[Hit] noalloc {
     let count = set.count
     if count == 0 || from > list.len(input) {
-        return Ok(None)
+        return None
     }
     if count == 1 {
         let Some(start) = single(set.needle, input, from) else {
-            return Ok(None)
+            return None
         }
-        return Ok(Some(Hit(pattern: 0, start, end: start + list.len(set.needle))))
+        return Some(Hit(pattern: 0, start, end: start + list.len(set.needle)))
     }
     let mut c = Cursor(end: from, state: 0)
     let mut best: Option[Hit] = None
@@ -336,7 +348,7 @@ pub fn first(
             break
         }
     }
-    Ok(best)
+    best
 }
 
 fn hit_order(a: Hit, b: Hit) -> Order noalloc {

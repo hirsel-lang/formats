@@ -54,7 +54,7 @@ bytes. `record_bytes` bounds one payload. The scanner starts with an empty
 buffer and grows it as needed, up to the smallest of `scratch_bytes`,
 `record_bytes` and `input_bytes`. It reuses that buffer across records
 and keeps fixed state for a possible BOM and CR. `output_bytes` bounds
-the sum of payload lengths and `records` counts every record, including
+the sum of delivered payload lengths and `records` counts delivered lines, including
 empty ones. Terminators and a stripped BOM only count toward input.
 
 1. Pass any chunk to `feed(mut s, chunk)`. `NeedInput` consumes it all.
@@ -71,3 +71,21 @@ empty ones. Terminators and a stripped BOM only count toward input.
 Each `Record` spans `[start, end)` in the original stream. Its byte view is
 valid until the next call to feed or finish. Pass the view to `first` or
 `all` and add `row.start` to both ends of a hit for stream offsets.
+
+## Searching records
+
+Use `feed_first(mut s, set, chunk)` to return only matching lines. `None`
+consumes the chunk. For `Some((used, row, hit))`, read `record_bytes(s)`
+and feed the suffix starting at `used`. The hit is relative to that payload.
+`finish_first(mut s, set, upstream)` checks the source and returns
+`Some((row, hit))` for a matching final unterminated line. Either API can
+continue a scanner started by the other. The call completing a line decides
+whether to filter it.
+
+Only delivered lines consume `records` and `output_bytes`. Every line must
+fit both payload and scratch limits and pass the policy checks. A set with
+an empty literal matches even empty lines. An empty set still validates
+the stream. A set containing LF, or CR in text mode, searches individual
+payloads. Other sets can search across the chunk in one pass. The scanner
+borrows skipped lines and stores split lines and delivered payloads in its
+reusable buffer.

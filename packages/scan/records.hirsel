@@ -55,7 +55,7 @@ pub fn records(policy: RecordPolicy, limits: RecordLimits) -> Records {
     )
 }
 
-/// Available after Line or a final Some, until the next feed or finish.
+/// Available after any delivered record until the next feed or finish call.
 pub fn record_bytes(s: Records) -> View[Bytes] in s noalloc {
     list.slice(
         s.data,
@@ -68,13 +68,17 @@ pub fn record_bytes(s: Records) -> View[Bytes] in s noalloc {
     )
 }
 
+fn size_error(limits: RecordLimits) -> RecordError noalloc {
+    if limits.record_bytes <= limits.scratch_bytes {
+        return RecordLimit
+    }
+    ScratchLimit
+}
+
 fn payload(mut s: Records, data: Bytes) -> Result[(), RecordError] {
     let limit = order.min(s.limits.record_bytes, s.limits.scratch_bytes)
     if list.len(data) > limit - list.len(s.data) {
-        if s.limits.record_bytes <= s.limits.scratch_bytes {
-            return Error(RecordLimit)
-        }
-        return Error(ScratchLimit)
+        return Error(size_error(s.limits))
     }
     let ceiling = order.min(limit, s.limits.input_bytes)
     let capacity = list.capacity(s.data)
@@ -88,16 +92,20 @@ fn payload(mut s: Records, data: Bytes) -> Result[(), RecordError] {
     Ok(())
 }
 
-fn emit_record(mut s: Records) -> Result[Record, RecordError] {
-    let n = list.len(s.data)
-    if s.policy == Text {
-        if std.list.find_byte(s.data, 0, n, 0) != None {
+fn validate_record(policy: RecordPolicy, data: Bytes) -> Result[(), RecordError] {
+    if policy == Text {
+        if std.list.find_byte(data, 0, list.len(data), 0) != None {
             return Error(Nul)
         }
-        if let Error(_) = std.utf8.validate(s.data) {
+        if let Error(_) = std.utf8.validate(data) {
             return Error(InvalidUtf8)
         }
     }
+    Ok(())
+}
+
+fn deliver(mut s: Records) -> Result[Record, RecordError] {
+    let n = list.len(s.data)
     if s.limits.records == 0 {
         return Error(CountLimit)
     }
@@ -123,14 +131,10 @@ fn advance(mut s: Records) -> Result[(), RecordError] {
     Ok(())
 }
 
-/// NeedInput consumes the entire chunk. Line reports how many bytes to
-/// remove before feeding the suffix. All lines are provisional until finish.
-pub fn feed(mut s: Records, chunk: Bytes) -> Result[RecordStep, RecordError] {
-    advance(mut s)?
-    let n = order.min(list.len(chunk), s.limits.input_bytes - s.offset)
+fn strip_bom(mut s: Records, chunk: Bytes, n: u64) -> Result[u64, RecordError] {
     let mut at = 0u64
-    let mark = b"\xef\xbb\xbf"
     while s.bom && at < n {
+        let mark = string.as_bytes("\u{feff}")
         if chunk[at] != mark[s.offset] {
             let prefix = list.slice(mark, 0, s.offset)
             payload(mut s, prefix)?
@@ -144,45 +148,69 @@ pub fn feed(mut s: Records, chunk: Bytes) -> Result[RecordStep, RecordError] {
             s.bom = false
         }
     }
+    Ok(at)
+}
+
+fn terminator(chunk: Bytes, at: u64, n: u64, room: u64) -> Option[u64] noalloc {
+    // Only CRLF can still fit after the last payload byte.
+    let scan_end = if n - at > 2 && room < n - at - 2 {
+        at + room + 2
+    } else {
+        n
+    }
+    std.list.find_byte(chunk, at, scan_end, b'\n')
+}
+
+fn append_fragment(mut s: Records, chunk: Bytes, at: u64, stop: u64) -> Result[(), RecordError] {
+    if s.cr && stop > at {
+        payload(mut s, string.as_bytes("\r"))?
+    }
+    s.cr = s.policy == Text && stop > at && chunk[stop - 1] == b'\r'
+    let end = if s.cr {
+        stop - 1
+    } else {
+        stop
+    }
+    payload(mut s, list.slice(chunk, at, end))?
+    s.offset += stop - at
+    Ok(())
+}
+
+fn fragment(mut s: Records, chunk: Bytes, at: u64, n: u64) -> Result[Option[u64], RecordError] {
     if at < n {
         let room = order.min(s.limits.record_bytes, s.limits.scratch_bytes) - list.len(s.data)
-        // Only CRLF can still fit after the last payload byte.
-        let scan_end = if n - at > 2 && room < n - at - 2 {
-            at + room + 2
-        } else {
-            n
-        }
-        let lf = std.list.find_byte(chunk, at, scan_end, b'\n')
-        let stop = option.unwrap_or(lf, scan_end)
-        if s.cr && stop > at {
-            payload(mut s, b"\r")?
-        }
-        s.cr = s.policy == Text && stop > at && chunk[stop - 1] == b'\r'
-        let end = if s.cr {
-            stop - 1
-        } else {
-            stop
-        }
-        payload(mut s, list.slice(chunk, at, end))?
-        s.offset += stop - at
+        let lf = terminator(chunk, at, n, room)
+        let stop = option.unwrap_or(lf, n)
+        append_fragment(mut s, chunk, at, stop)?
         if lf != None {
             s.cr = false
             s.offset += 1
-            let record = emit_record(mut s)?
-            s.closed = false
-            return Ok(Line(stop + 1, record))
+            validate_record(s.policy, s.data)?
+            return Ok(Some(stop + 1))
         }
     }
     if n < list.len(chunk) {
         return Error(InputLimit)
     }
+    Ok(None)
+}
+
+/// NeedInput consumes the entire chunk. Line reports how many bytes to
+/// remove before feeding the suffix. All lines are provisional until finish.
+pub fn feed(mut s: Records, chunk: Bytes) -> Result[RecordStep, RecordError] {
+    advance(mut s)?
+    let n = order.min(list.len(chunk), s.limits.input_bytes - s.offset)
+    let at = strip_bom(mut s, chunk, n)?
+    if let Some(used) = fragment(mut s, chunk, at, n)? {
+        let record = deliver(mut s)?
+        s.closed = false
+        return Ok(Line(used, record))
+    }
     s.closed = false
     Ok(NeedInput)
 }
 
-/// Only Ok commits the search. Pass the upstream final check even for an
-/// empty stream. A failure or any finish seals the scanner.
-pub fn finish(mut s: Records, upstream: Result[(), ()]) -> Result[Option[Record], RecordError] {
+fn close_records(mut s: Records, upstream: Result[(), ()]) -> Result[(), RecordError] {
     advance(mut s)?
     if let Error(_) = upstream {
         return Error(Upstream)
@@ -191,10 +219,163 @@ pub fn finish(mut s: Records, upstream: Result[(), ()]) -> Result[Option[Record]
         return Error(InvalidUtf8)
     }
     if s.cr {
-        payload(mut s, b"\r")?
+        payload(mut s, string.as_bytes("\r"))?
     }
+    validate_record(s.policy, s.data)
+}
+
+/// Only Ok commits the search. Pass the upstream final check even for an
+/// empty stream. A failure or any finish seals the scanner.
+pub fn finish(mut s: Records, upstream: Result[(), ()]) -> Result[Option[Record], RecordError] {
+    close_records(mut s, upstream)?
     if list.is_empty(s.data) {
         return Ok(None)
     }
-    Ok(Some(emit_record(mut s)?))
+    Ok(Some(deliver(mut s)?))
+}
+
+// Return the position immediately after the last LF, or lo if there is none.
+fn last_boundary(chunk: Bytes, lo: u64, end: u64) -> u64 noalloc {
+    let mut at = end
+    let lf: Simd[u8, 32] = simd.splat(b'\n')
+    while at - lo >= 32 {
+        let block: Simd[u8, 32] = list.lanes(chunk, at - 32)
+        let mask = simd.bitmask(simd.eq(block, lf))
+        if mask != 0 {
+            return at - (int.widen(int.leading_zeros(mask)) - 32)
+        }
+        at -= 32
+    }
+    while at > lo && chunk[at - 1] != b'\n' {
+        at -= 1
+    }
+    at
+}
+
+// Each window starts at a record boundary. Any LF in its first limit + 1
+// bytes proves that every record through that LF fits, including empty ones.
+fn raw_start(
+    chunk: Bytes,
+    from: u64,
+    target: u64,
+    limits: RecordLimits,
+) -> Result[u64, RecordError] noalloc {
+    let limit = order.min(limits.record_bytes, limits.scratch_bytes)
+    let mut at = from
+    while target - at > limit {
+        let next = last_boundary(chunk, at, at + limit + 1)
+        if next == at {
+            return Error(size_error(limits))
+        }
+        at = next
+    }
+    Ok(last_boundary(chunk, at, target))
+}
+
+/// None consumes the chunk. Some returns bytes consumed, the stream span
+/// and the first hit relative to record_bytes(s). Feed the remaining suffix.
+/// records and output_bytes count delivered lines only. All other limits
+/// and text checks apply to every line. Matches are provisional until finish.
+pub fn feed_first(
+    mut s: Records,
+    set: Literals,
+    chunk: Bytes,
+) -> Result[Option[(u64, Record, Hit)], RecordError] {
+    advance(mut s)?
+    let base = s.offset
+    let n = order.min(list.len(chunk), s.limits.input_bytes - base)
+    let mut at = strip_bom(mut s, chunk, n)?
+    if at == n || s.start < s.offset {
+        let Some(used) = fragment(mut s, chunk, at, n)? else {
+            s.closed = false
+            return Ok(None)
+        }
+        if let Some(hit) = first_hit(set, s.data, 0) {
+            let row = deliver(mut s)?
+            s.closed = false
+            return Ok(Some((used, row, hit)))
+        }
+        list.clear(mut s.data)
+        s.start = s.offset
+        at = used
+    }
+    let per_line = set.has_lf || (s.policy == Text && set.has_cr)
+    let found = if per_line {
+        None
+    } else {
+        first_hit(set, list.slice(chunk, 0, n), at)
+    }
+    if s.policy == Raw && !per_line {
+        let target = match found {
+            Some(hit) => hit.start,
+            None => n,
+        }
+        if target - at > 128 {
+            at = raw_start(chunk, at, target, s.limits)?
+        }
+    }
+    let limit = order.min(s.limits.record_bytes, s.limits.scratch_bytes)
+    while at < n {
+        let Some(lf) = terminator(chunk, at, n, limit) else {
+            s.start = base + at
+            s.offset = s.start
+            append_fragment(mut s, chunk, at, n)?
+            if n < list.len(chunk) {
+                return Error(InputLimit)
+            }
+            s.closed = false
+            return Ok(None)
+        }
+        let end = if s.policy == Text && lf > at && chunk[lf - 1] == b'\r' {
+            lf - 1
+        } else {
+            lf
+        }
+        if end - at > limit {
+            return Error(size_error(s.limits))
+        }
+        let data = list.slice(chunk, at, end)
+        validate_record(s.policy, data)?
+        let mut matched: Option[Hit] = None
+        if per_line {
+            matched = first_hit(set, data, 0)
+        } else if let Some(hit) = found {
+            if hit.start <= end {
+                matched = Some(Hit(pattern: hit.pattern, start: hit.start - at, end: hit.end - at))
+            }
+        }
+        if let Some(hit) = matched {
+            payload(mut s, data)?
+            s.start = base + at
+            s.offset = base + lf + 1
+            let row = deliver(mut s)?
+            s.closed = false
+            return Ok(Some((lf + 1, row, hit)))
+        }
+        at = lf + 1
+    }
+    if n < list.len(chunk) {
+        return Error(InputLimit)
+    }
+    s.offset = base + n
+    s.start = s.offset
+    s.closed = false
+    Ok(None)
+}
+
+/// Checks upstream and the final unterminated line, returning its first
+/// relative hit if present. Only delivered lines consume records/output_bytes.
+pub fn finish_first(
+    mut s: Records,
+    set: Literals,
+    upstream: Result[(), ()],
+) -> Result[Option[(Record, Hit)], RecordError] {
+    close_records(mut s, upstream)?
+    if list.is_empty(s.data) {
+        return Ok(None)
+    }
+    let Some(hit) = first_hit(set, s.data, 0) else {
+        return Ok(None)
+    }
+    Ok(Some((deliver(mut s)?, hit)))
 }

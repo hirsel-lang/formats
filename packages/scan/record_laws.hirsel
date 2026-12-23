@@ -246,3 +246,190 @@ fn only_finish_commits_records() -> Result[(), ()] {
     assert(scan.finish(mut empty, Error(())) == Error(Upstream))
     Ok(())
 }
+
+fn debit(mut limits: scan.RecordLimits, row: scan.Record) -> Result[(), scan.RecordError] {
+    if limits.records == 0 {
+        return Error(CountLimit)
+    }
+    if row.end - row.start > limits.output_bytes {
+        return Error(OutputLimit)
+    }
+    limits.records -= 1
+    limits.output_bytes -= row.end - row.start
+    Ok(())
+}
+
+fn line_search(
+    mut plain: scan.Records,
+    set: scan.Literals,
+    data: Bytes,
+    mut limits: scan.RecordLimits,
+) -> Result[Option[(u64, scan.Record, scan.Hit)], scan.RecordError] {
+    let mut at = 0u64
+    while let Line(used, row) = scan.feed(mut plain, list.slice(data, at, list.len(data)))? {
+        at += used
+        if let Some(
+            hit,
+        ) = result.unwrap(scan.first(set, scan.record_bytes(plain), 0, limits.record_bytes)) {
+            debit(mut limits, row)?
+            return Ok(Some((at, row, hit)))
+        }
+    }
+    Ok(None)
+}
+
+fn line_end(
+    mut plain: scan.Records,
+    set: scan.Literals,
+    upstream: Result[(), ()],
+    mut limits: scan.RecordLimits,
+) -> Result[Option[(scan.Record, scan.Hit)], scan.RecordError] {
+    if let Some(row) = scan.finish(mut plain, upstream)? {
+        if let Some(
+            hit,
+        ) = result.unwrap(scan.first(set, scan.record_bytes(plain), 0, limits.record_bytes)) {
+            debit(mut limits, row)?
+            return Ok(Some((row, hit)))
+        }
+    }
+    Ok(None)
+}
+
+fn compare_search(
+    input: Bytes,
+    set: scan.Literals,
+    policy: scan.RecordPolicy,
+    budget: scan.RecordLimits,
+    cuts: List[u64],
+    upstream: Result[(), ()],
+) {
+    let mut limits = budget
+    let mut unfiltered = budget
+    unfiltered.records = list.len(input)
+    unfiltered.output_bytes = list.len(input)
+    let mut plain = scan.records(policy, unfiltered)
+    let mut filtered = scan.records(policy, budget)
+    let mut at = 0u64
+    for end in cuts {
+        loop {
+            let data = list.slice(input, at, end)
+            let expected = line_search(mut plain, set, data, mut limits)
+            let got = scan.feed_first(mut filtered, set, data)
+            assert(got == expected)
+            if let Ok(Some((used, _, _))) = got {
+                assert(used > 0 && used <= end - at)
+                assert(scan.record_bytes(filtered) == scan.record_bytes(plain))
+                at += used
+            } else {
+                assert(list.is_empty(scan.record_bytes(filtered)))
+                if let Error(_) = got {
+                    assert(scan.finish_first(mut filtered, set, Ok(())) == Error(Closed))
+                    return
+                }
+                at = end
+                break
+            }
+        }
+    }
+    let final = scan.finish_first(mut filtered, set, upstream)
+    assert(final == line_end(mut plain, set, upstream, mut limits))
+    if let Ok(Some(_)) = final {
+        assert(scan.record_bytes(filtered) == scan.record_bytes(plain))
+    } else {
+        assert(list.is_empty(scan.record_bytes(filtered)))
+    }
+    assert(scan.feed_first(mut filtered, set, b"") == Error(Closed))
+}
+
+fn search_cuts(input: Bytes, set: scan.Literals, limits: scan.RecordLimits) {
+    let n = list.len(input)
+    for policy in [scan.Raw, scan.Text] {
+        let mut cuts: List[u64] = []
+        for cut in 0u64 .. n + 1 {
+            compare_search(input, set, policy, limits, [cut, n], Ok(()))
+            list.push(mut cuts, cut)
+        }
+        compare_search(input, set, policy, limits, cuts, Ok(()))
+        compare_search(input, set, policy, limits, [n], Error(()))
+    }
+}
+
+@test
+fn record_first_chunk_invariance() -> Result[(), ()] {
+    let input = b"\xef\xbb\xbf\nno\r\nabaaba\n\nz\rq\nlast"
+    let sets: List[
+        List[Bytes],
+    ] = [
+        [],
+        [b""],
+        [b"aba", b"", b"ab"],
+        [b"aba", b"ab", b"last"],
+        [b"\xef\xbb\xbf"],
+        [b"\n", b"a\n", b"last"],
+        [b"\r", b"\r\n", b"q"],
+        [b"\r", b"q"],
+    ]
+    for patterns in sets {
+        let set = result.unwrap(scan.compile(clone(patterns), 4, 16))
+        search_cuts(input, set, bounds(64))
+        search_cuts(b"", set, bounds(0))
+    }
+    let set = result.unwrap(scan.compile([b"a"], 1, 1))
+    for sample in [
+        b"a\nx\0\na\n",
+        b"a\n\xff\na\n",
+        b"\xef\xbb",
+        b"a\nz\xe2",
+        b"\xc2\xa2\na\r\n\r",
+        b"a\n\xff\0",
+    ] {
+        search_cuts(sample, set, bounds(32))
+    }
+    let mut limits = bounds(64)
+    limits.output_bytes = 2
+    limits.records = 2
+    search_cuts(b"no\na\nno\na\na", set, limits)
+    search_cuts(b"no\na\nno\naa\n", set, limits)
+    limits.record_bytes = 3
+    search_cuts(b"a\nxxxx\na\n", set, limits)
+    search_cuts(b"a\nxxx\r\na\n", set, limits)
+    limits.scratch_bytes = 2
+    search_cuts(b"a\nxxx\na\n", set, limits)
+    limits.input_bytes = 5
+    search_cuts(b"a\nx\na\n", set, limits)
+    let mut long: Bytes = []
+    for _ in 0u64 .. 5 {
+        list.fill(mut long, 34, b'x')
+        list.push(mut long, b'\n')
+    }
+    list.append(mut long, b"aaaa\nx\na")
+    limits = bounds(list.len(long))
+    limits.record_bytes = 34
+    search_cuts(long, set, limits)
+    limits.record_bytes = 33
+    search_cuts(long, set, limits)
+    Ok(())
+}
+
+@test
+fn mixed_record_search() -> Result[(), ()] {
+    let set = result.unwrap(scan.compile([b"ab", b"a"], 2, 3))
+    let mut s = scan.records(Text, bounds(64))
+    assert(scan.feed(mut s, b"\xef\xbb\xbfxa") == Ok(NeedInput))
+    let hit = scan.Hit(pattern: 0, start: 1, end: 3)
+    assert(
+        scan.feed_first(mut s, set, b"bab\r\nno\n")
+            == Ok(Some((5, scan.Record(start: 3, end: 8), hit))),
+    )
+    assert(scan.record_bytes(s) == b"xabab")
+    assert(scan.feed(mut s, b"no\n") == Ok(Line(3, scan.Record(start: 10, end: 12))))
+    assert(scan.feed_first(mut s, set, b"q\nza") == Ok(None))
+    assert(scan.feed(mut s, b"b\n") == Ok(Line(2, scan.Record(start: 15, end: 18))))
+    assert(scan.record_bytes(s) == b"zab")
+    assert(scan.feed(mut s, b"xab") == Ok(NeedInput))
+    assert(
+        scan.finish_first(mut s, set, Ok(())) == Ok(Some((scan.Record(start: 19, end: 22), hit))),
+    )
+    assert(scan.record_bytes(s) == b"xab")
+    Ok(())
+}
