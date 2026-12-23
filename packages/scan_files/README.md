@@ -35,8 +35,17 @@ error. A sibling with the same name prefix remains visible.
 `open_regular(root, path)` pins each parent in turn and opens a regular
 leaf for reading. A link substituted at any depth is refused. The caller
 owns the returned file and can use `std.file.close` to observe close errors.
-The current host keeps each narrowed Dir open until exit, including those
-used to open a nested file. This limits use on deep or large trees.
+
+**Descriptor limit.** `run` is not ready for large nested trees until the
+runtime provides `open_regular_at`. Each call to `dir.narrow_component`
+retains a descriptor until process exit, even for a previously visited
+parent. For files under `a/b/c/`, that costs three descriptors per file,
+in addition to the temporary descriptor for the leaf. With one worker,
+standard input, output and error, one root Dir and a 1,024-descriptor
+limit, **339 files succeed and file 340 fails**. Opening leaf number
+`n` needs `4 + 3 × n + 1` descriptors. The three parents of file 340
+alone bring the total to 1,024. Other open descriptors and concurrent
+reads can cause earlier failures. `open_files` limits regular files only.
 
 ## Parallel literal search
 
@@ -63,17 +72,20 @@ stops delivery, cancels and joins outstanding workers, and returns
 `Ok(Stopped)`. `Ok(Complete)` means the walk ended, including any refusals
 already delivered. A driver refusal or failed worker returns `Error`.
 
-Each batch admits at most the smaller of `workers` and `open_files` regular
-files. Each task reserves `worker_bytes` for its path, buffers
-and result. If a later spawn lacks a core or reservation, the
-driver joins the oldest task before retrying. The first task never waits
-on a later result. A directory or listing error drains the batch first.
+At most the smaller of `workers` and `open_files` files run concurrently.
+Each task reserves `worker_bytes` for its path, buffers and result.
+Whenever a task finishes, its worker slot can start the next file even if
+an earlier file is still running. If a spawn lacks a core or reservation,
+the driver waits for a running task to finish before retrying. It delivers
+all earlier files before a directory decision or listing error.
 
 `queued_bytes` is the logical budget for pending paths and outcomes.
 Each slot reserves the String and Outcome headers plus the charge-v1
-sequence charges for its path bytes and the maximum hit list. If the
-next slot cannot fit, the driver drains earlier files first. A slot too
-large even alone gives `QueueLimit`. Task reservations, the shared pattern
+sequence charges for its path bytes and the maximum hit list. The driver
+holds this reservation until delivery, even for an early result. If the
+next file cannot fit, admission waits for ordered delivery to free space.
+The oldest file already has room to finish. A slot too large even alone
+gives `QueueLimit`. Task reservations, the shared pattern
 table, traversal state and scheduler bookkeeping are separate. Worker
 count, open file count, chunk size and worker byte budget must be positive.
 
@@ -83,11 +95,12 @@ count, open file count, chunk size and worker byte budget must be positive.
 same discovery decisions, queue reservations and literal search without
 filesystem or task grants. Map each path to a `Recording` of byte chunks,
 an optional final I/O error and a completion rank. A missing file gives
-`Read(NotFound)`. Smaller ranks finish first within a batch. Ties follow
-walk order. Replay models file results and scheduling, not host task
+`Read(NotFound)`. The running file with the smallest rank finishes
+next. Ties follow walk order. Replay models file results and scheduling, not host task
 allocation failures. The report records the finish reason, peak reserved
 file slots and bytes, out-of-order completions and remaining slots
-discarded at consumer stop.
+discarded at consumer stop. Discarded slots include completed results
+still waiting for delivery.
 
 Run `hirsel test packages/scan_files --all --frozen` for the stream and
 recorded laws. From the workspace root, `hirsel run tools/scan_walk --frozen`

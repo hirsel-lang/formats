@@ -125,11 +125,9 @@ fn live(
                 fail("unexpected file refusal")
             }
             assert(path == paths[n])
-            if n == 0 {
-                assert(
-                    int.widen(available - cores.available(grant)) == order.min(workers, 4u64) - 1,
-                )
-            }
+            let loans: u64 = int.widen(available - cores.available(grant))
+            assert(loans < order.min(workers, limits.open_files))
+            assert(loans <= list.len(paths) - n - 1)
             if n < 2 {
                 assert(
                     list.len(hits) == 1

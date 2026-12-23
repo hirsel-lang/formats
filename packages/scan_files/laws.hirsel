@@ -321,20 +321,69 @@ fn scan_chunk_and_worker_invariance() -> Result[(), ()] waits {
         for cut in 0u64 .. 6 {
             let full = scenario(set, cut, budget, 9)
             assert(full.peak_open == order.min(workers, 6u64))
-            assert(
-                full.early
-                    == (
-                        if workers == 2 {
-                            3u64
-                        } else {
-                            full.peak_open - 1
-                        }
-                    ),
-            )
+            let early = if workers == 1 {
+                0u64
+            } else {
+                5u64
+            }
+            assert(full.early == early)
             let stopped = scenario(set, cut, budget, 1)
-            assert(stopped.cancelled == full.peak_open - 1)
+            assert(stopped.early == early && stopped.cancelled == early)
             let _ = scenario(set, cut, budget, 3)
             let _ = scenario(set, cut, budget, 7)
+        }
+    }
+    Ok(())
+}
+
+@test
+fn rolling_admission() -> Result[(), ()] waits {
+    let set = shared.new(result.unwrap(scan.compile([b"a"], 1, 1)))
+    let paths: List[String] = ["a", "b", "c", "d", "e"]
+    let mut files: Map[String, scan_files.Recording] = map.new()
+    for path in paths {
+        let rank = if path == "a" {
+            9u64
+        } else {
+            1u64
+        }
+        map.insert(mut files, string.from(path), record([b"a"], None, rank))
+    }
+    let mut budget = limits(8)
+    budget.open_files = 2
+    let slot = bytes[scan_files.Outcome]
+        + bytes[String]
+        + option.unwrap(charge.seq(bytes[scan.Hit], budget.hits))
+        + option.unwrap(charge.seq(1, 1))
+    for capacity in [2u64, 3u64, 5u64] {
+        budget.queued_bytes = capacity * slot
+        for stop in [true, false] {
+            let mut seen: List[String] = []
+            let report = result
+                .unwrap(scan_files.simulate(
+                [file("a"), file("b"), file("c"), file("d"), file("e")],
+                files,
+                set,
+                budget,
+                descend,
+                fn(path: String, result: scan_files.Outcome) -> bool waits {
+                    let Ok(hits) = result else {
+                        fail("unexpected refusal")
+                    }
+                    assert(hits == [scan.Hit(pattern: 0, start: 0, end: 1)])
+                    list.push(mut seen, string.from(path))
+                    !stop
+                },
+            ))
+            assert(report.peak_open == 2 && report.peak_queued == capacity * slot)
+            assert(report.early == capacity - 1)
+            if stop {
+                assert(report.finish == Stopped && report.cancelled == capacity - 1)
+                assert(seen == ["a"])
+            } else {
+                assert(report.finish == Complete && report.cancelled == 0)
+                assert(seen == paths)
+            }
         }
     }
     Ok(())

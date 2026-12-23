@@ -66,70 +66,22 @@ fn read_file(
     search(set, data, limits)
 }
 
-fn cancel(mut tasks: Deque[Task[Outcome]]) waits {
-    while let Some(take t) = deque.pop_front(mut tasks) {
-        let _ = std.task.cancel_join(take t)
-    }
+type Slot {
+    path: String,
+    cost: u64
 }
 
-fn live_batch(
-    root: Dir,
-    tasks: Tasks,
-    cores: Cores,
-    set: Shared[scan.Literals],
-    limits: Limits,
-    paths: List[String],
-    emit: scoped fn(String, Outcome) -> bool waits,
-) -> Result[Finish, Refusal] waits {
-    let mut running: Deque[Task[Outcome]] = deque.new()
-    let mut started = 0u64
-    for path in paths {
-        while started < list.len(paths) {
-            match task.spawn_unit_on(
-                tasks,
-                cores,
-                bytes limits.worker_bytes,
-                root,
-                string.from(paths[started]),
-                shared.share(set),
-                limits,
-                read_file,
-            ) {
-                Ok(take t) => {
-                    deque.push_back(mut running, take t)
-                    started += 1
-                },
-                Error((c, _)) => {
-                    if deque.is_empty(running) {
-                        return Error(Spawn(c))
-                    }
-                    break
-                },
-            }
-        }
-        match task.join(option.unwrap(deque.pop_front(mut running))) {
-            Error(take e) => {
-                cancel(mut running)
-                return Error(Worker(take e))
-            },
-            Ok(take outcome) => {
-                if !emit(path, outcome) {
-                    cancel(mut running)
-                    return Ok(Stopped)
-                }
-            },
-        }
-    }
-    Ok(Complete)
-}
+type Joined = Result[Outcome, JoinError]
 
-fn drive(
+fn drive[P](
     mut d: Discovery,
     limits: Limits,
+    mut pool: P,
+    start: scoped fn(mut P, String, u64) -> Result[(), Capacity],
+    finish: scoped fn(mut P, Deque[Slot], u64) -> (u64, Joined) waits,
     descend: scoped fn(String) -> bool,
-    batch: scoped fn(List[String], u64) -> Result[Finish, Refusal] waits,
-    listing: scoped fn(String, Outcome) -> bool waits,
-) -> Result[Finish, Refusal] waits {
+    emit: scoped fn(String, Outcome) -> bool waits,
+) -> Result[Simulation, Refusal] waits {
     let width = order.min(limits.workers, limits.open_files)
     if width == 0 || limits.chunk_bytes == 0 || limits.worker_bytes == 0 {
         return Error(InvalidLimits)
@@ -142,8 +94,12 @@ fn drive(
         return Error(QueueLimit)
     }
     let payload = headers + hits
+    let mut sim = Simulation(finish: Complete, peak_open: 0, peak_queued: 0, early: 0, cancelled: 0)
     let mut queued = 0u64
-    let mut paths: List[String] = []
+    let mut head = 0u64
+    let mut running = 0u64
+    let mut slots: Deque[Slot] = deque.new()
+    let mut ready: Map[u64, Joined] = map.new()
     loop {
         let row = next(mut d)
         let cost = match row {
@@ -157,32 +113,58 @@ fn drive(
             },
             _ => None,
         }
-        let flush = match cost {
-            Some(n) => n > limits.queued_bytes - queued,
-            None => true,
-        }
-        if flush && !list.is_empty(paths) {
-            if batch(paths, queued)? == Stopped {
-                return Ok(Stopped)
+        loop {
+            if let Some(n) = cost {
+                if running < width && n <= limits.queued_bytes - queued {
+                    let Ok(Some(e)) = view row else {
+                        fail("missing file")
+                    }
+                    match start(mut pool, e.name, head + deque.len(slots)) {
+                        Ok(()) => break,
+                        Error(c) => {
+                            if running == 0 {
+                                return Error(Spawn(c))
+                            }
+                        },
+                    }
+                }
             }
-            list.clear(mut paths)
-            queued = 0
+            if running == 0 {
+                break
+            }
+            let (id, joined) = finish(mut pool, slots, head)
+            running -= 1
+            if id != head {
+                sim.early += 1
+            }
+            // Joining releases the worker. Only ordered delivery releases the reservation.
+            map.insert(mut ready, id, take joined)
+            while let Some(take result) = map.remove(mut ready, head) {
+                let outcome = match take result {
+                    Ok(take value) => take value,
+                    Error(take e) => return Error(Worker(take e)),
+                }
+                let slot = option.unwrap(deque.pop_front(mut slots))
+                queued -= slot.cost
+                head += 1
+                if !emit(slot.path, outcome) {
+                    sim.finish = Stopped
+                    sim.cancelled = deque.len(slots)
+                    return Ok(take sim)
+                }
+            }
         }
         match take row {
-            Ok(None) => return Ok(Complete),
+            Ok(None) => return Ok(take sim),
             Ok(Some(std.dir.Entry(kind: File, name: take path))) => {
                 let Some(n) = cost else {
                     return Error(QueueLimit)
                 }
                 queued += n
-                list.push(mut paths, take path)
-                if list.len(paths) == width {
-                    if batch(paths, queued)? == Stopped {
-                        return Ok(Stopped)
-                    }
-                    list.clear(mut paths)
-                    queued = 0
-                }
+                running += 1
+                deque.push_back(mut slots, Slot(path: take path, cost: n))
+                sim.peak_open = order.max(sim.peak_open, running)
+                sim.peak_queued = order.max(sim.peak_queued, queued)
             },
             Ok(Some(e)) => {
                 if !descend(e.name) {
@@ -190,12 +172,17 @@ fn drive(
                 }
             },
             Error(e) => {
-                if !listing(e.path, Error(Listing(e.error))) {
-                    return Ok(Stopped)
+                if !emit(e.path, Error(Listing(e.error))) {
+                    sim.finish = Stopped
+                    return Ok(take sim)
                 }
             },
         }
     }
+}
+
+fn available(grant: Cores) -> u64 {
+    int.widen(cores.available(grant))
 }
 
 /// Deliver one outcome per file or listing refusal. False stops and joins all workers.
@@ -209,15 +196,41 @@ pub fn run(
     emit: scoped fn(String, Outcome) -> bool waits,
 ) -> Result[Finish, Refusal] waits {
     let mut d = discover(root)
-    drive(
+    let mut budget = limits
+    budget.workers = order.min(limits.workers, order.max(1u64, available(cores)))
+    let width = order.max(1u64, order.min(budget.workers, budget.open_files))
+    let mut pending: TaskSet[Outcome] = task.set(width) ?=> |c| Spawn(c)
+    let report = drive(
         mut d,
-        limits,
-        descend,
-        fn(paths: List[String], _queued: u64) -> Result[Finish, Refusal] waits {
-            live_batch(root, tasks, cores, set, limits, paths, emit)
+        budget,
+        mut pending,
+        fn(mut jobs: TaskSet[Outcome], path: String, id: u64) -> Result[(), Capacity] {
+            let t = task.spawn_unit_on(
+                tasks,
+                cores,
+                bytes limits.worker_bytes,
+                root,
+                string.from(path),
+                shared.share(set),
+                limits,
+                read_file,
+            )
+                ?=> |(c, _)| c
+            assert(result.unwrap(task.add(mut jobs, take t)) == id)
+            Ok(())
         },
+        fn(mut jobs: TaskSet[Outcome], _slots: Deque[Slot], _head: u64) -> (u64, Joined) waits {
+            let Done(id, take row) = task.next(mut jobs, Never) else {
+                fail("missing worker")
+            }
+            (id, take row)
+        },
+        descend,
         emit,
     )
+    task.cancel_all(mut pending)
+    while let Done(_, _) = task.next(mut pending, Never) {}
+    Ok((take report)?.finish)
 }
 
 fn recorded_file(set: scan.Literals, limits: Limits, file: Recording) -> Outcome {
@@ -231,55 +244,8 @@ fn recorded_file(set: scan.Literals, limits: Limits, file: Recording) -> Outcome
     search(set, data, limits)
 }
 
-fn recorded_batch(
-    mut sim: Simulation,
-    paths: List[String],
-    queued: u64,
-    files: Map[String, Recording],
-    set: scan.Literals,
-    limits: Limits,
-    emit: scoped fn(String, Outcome) -> bool waits,
-) -> Finish waits {
-    let n = list.len(paths)
-    sim.peak_open = order.max(sim.peak_open, n)
-    sim.peak_queued = order.max(sim.peak_queued, queued)
-    let mut completions: List[(u64, u64)] = []
-    let mut ready: List[Option[Outcome]] = []
-    for i in 0u64 .. n {
-        let rank = match map.get(files, paths[i]) {
-            Some(file) => file.completion,
-            None => 0u64,
-        }
-        list.push(mut completions, (rank, i))
-        list.push(mut ready, None)
-    }
-    list.sort_ordered(mut completions)
-    let mut head = 0u64
-    for (_, i) in completions {
-        if i != head {
-            sim.early += 1
-        }
-        let outcome: Outcome = match map.get(files, paths[i]) {
-            Some(file) => recorded_file(set, limits, file),
-            None => Error(Read(NotFound)),
-        }
-        ready[i] = Some(take outcome)
-        while head < n {
-            let Some(take result) = list.set(mut ready, head, None) else {
-                break
-            }
-            if !emit(paths[head], result) {
-                sim.cancelled = n - head - 1
-                return Stopped
-            }
-            head += 1
-        }
-    }
-    Complete
-}
-
 /// Replay a walk and file reads without host access. Missing paths yield NotFound.
-/// Completion ranks apply within each admitted batch, breaking ties in walk order.
+/// The lowest rank among running files finishes next, breaking ties in walk order.
 pub fn simulate(
     take entries: List[Result[std.dir.Entry, std.dir.WalkError]],
     files: Map[String, Recording],
@@ -289,16 +255,31 @@ pub fn simulate(
     emit: scoped fn(String, Outcome) -> bool waits,
 ) -> Result[Simulation, Refusal] waits {
     let mut d = replay(take entries)
-    let mut sim = Simulation(finish: Complete, peak_open: 0, peak_queued: 0, early: 0, cancelled: 0)
-    let finish = drive(
+    let mut pending: Heap[(u64, u64)] = heap.new()
+    drive(
         mut d,
         limits,
-        descend,
-        fn(paths: List[String], queued: u64) -> Result[Finish, Refusal] waits {
-            Ok(recorded_batch(mut sim, paths, queued, files, set, limits, emit))
+        mut pending,
+        fn(mut jobs: Heap[(u64, u64)], path: String, id: u64) -> Result[(), Capacity] {
+            let rank = match map.get(files, path) {
+                Some(file) => file.completion,
+                None => 0u64,
+            }
+            heap.push(mut jobs, (rank, id))
+            Ok(())
         },
+        fn(mut jobs: Heap[(u64, u64)], slots: Deque[Slot], head: u64) -> (u64, Joined) waits {
+            let (_, id) = option.unwrap(heap.pop(mut jobs))
+            let Some(slot) = deque.get(slots, id - head) else {
+                fail("missing recording slot")
+            }
+            let outcome: Outcome = match map.get(files, slot.path) {
+                Some(file) => recorded_file(set, limits, file),
+                None => Error(Read(NotFound)),
+            }
+            (id, Ok(take outcome))
+        },
+        descend,
         emit,
-    )?
-    sim.finish = finish
-    Ok(take sim)
+    )
 }
