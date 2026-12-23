@@ -63,11 +63,12 @@ literals disable the filter.
 
 Each start that passes is verified, by comparison for one literal and in a
 byte trie for several, which also resolves ties. If near matches make that
-cost more than a fixed multiple of the bytes passed, the rest of the search
-reads each byte once. A compiled set knows which literals stand inside a near
-match that breaks off, so nothing is read again for them. Every search is
-therefore linear in the input, besides a fixed amount for each hit that
-`first_where` offers or `all` returns.
+cost more than a fixed multiple of the bytes passed, the search reads each
+byte once for a stretch in proportion to that cost, then goes back to the
+filter. A compiled set knows which literals stand inside a near match that
+breaks off, so nothing is read again for them. Every search is therefore
+linear in the input, besides a fixed amount for each hit that `first_where`
+offers or `all` returns.
 
 `first` stops when no active prefix can improve the result. Resume at the
 next record to search successive lines without scanning the suffix once per

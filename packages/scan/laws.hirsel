@@ -135,9 +135,13 @@ fn randomized(seed: u64) {
     let mut rng = std.rand.new(seed, 0)
     for i in 0u64 .. 192 {
         let alphabet = [3u64, 256u64, 8u64][i % 3]
+        // Long enough to leave the filter and come back to it, with no empty literal.
+        let long = i % 24 == 0
         let size = std.rand.below(
             mut rng,
-            if i % 4 == 0 {
+            if long {
+                4000
+            } else if i % 4 == 0 {
                 600
             } else {
                 97
@@ -154,8 +158,19 @@ fn randomized(seed: u64) {
         )
         let mut patterns: List[Bytes] = []
         for id in 0u64 .. count {
-            let length = std.rand.below(mut rng, 13)
-            let start = std.rand.below(mut rng, size + 1)
+            let length = if long {
+                1 + std.rand.below(mut rng, 12)
+            } else {
+                std.rand.below(mut rng, 13)
+            }
+            let start = std.rand.below(
+                mut rng,
+                if long {
+                    order.max(size, 1)
+                } else {
+                    size + 1
+                },
+            )
             let pattern = if id % 5 == 4 {
                 clone(patterns[id - 1])
             } else if id % 2 == 0 {
@@ -335,7 +350,7 @@ fn repeated_shared_prefix_recovers_on_last_byte() -> Result[(), ()] {
     assert(scan.all(set, input, 0, 65537, 1) == Ok([hit]))
     compare(set, patterns, input, 65536 - 96)
 
-    for half in [33u64, 150u64] {
+    for half in [4u64, 33u64, 150u64] {
         let mut word: Bytes = []
         for _ in 0u64 .. half {
             list.append(mut word, b"zq")
@@ -362,6 +377,27 @@ fn repeated_shared_prefix_recovers_on_last_byte() -> Result[(), ()] {
                 list.append(mut flood, longer)
                 list.append(mut flood, near)
                 compare(few, one, flood, 0)
+            }
+            // A literal that starts at the very byte where the last near match ends.
+            let mut flood: Bytes = []
+            for _ in 0u64 .. 1500 {
+                list.append(mut flood, b"zq")
+            }
+            list.push(mut flood, b'z')
+            list.append(mut flood, word)
+            compare(few, one, flood, 0)
+            // Long quiet stretches between floods, for the way back to the filter.
+            for gap in 0u64 .. 8 {
+                let mut input: Bytes = []
+                for _ in 0u64 .. 3 {
+                    for _ in 0u64 .. 100 + gap {
+                        list.append(mut input, b"zq")
+                    }
+                    list.fill(mut input, 1500 + 9 * gap, b'.')
+                    list.append(mut input, longer)
+                    list.append(mut input, near)
+                }
+                compare(few, one, input, 0)
             }
         }
     }
