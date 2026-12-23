@@ -1,0 +1,132 @@
+//! Release examples linked about 2.56 MB for records and 2.67 MB for files.
+//! The regex engine accounts for most of the record example. Literal-only
+//! scan and scan_files programs link zero bytes of regex.
+
+pub type Pattern: send + cross = Unicode(Shared[regex.Regex]) | Binary(Shared[regex.ByteRegex])
+
+pub type Limits: key {
+    policy: scan.RecordPolicy,
+    records: scan.RecordLimits,
+    cache_bytes: u64,
+}
+
+/// HitLimit means the file exceeded files.hits. Its result is incomplete,
+/// so callers must never treat the error as an empty match list.
+pub type Error: key = CacheLimit | Record(scan.RecordError) | HitLimit
+
+pub opaque type Records: send {
+    pattern: Pattern,
+    cache: regex.Cache,
+    rows: scan.Records,
+    remaining: u64,
+    output: u64,
+    closed: bool,
+}
+
+fn share(pattern: Pattern) -> Pattern {
+    match pattern {
+        Unicode(re) => Unicode(shared.share(re)),
+        Binary(re) => Binary(shared.share(re)),
+    }
+}
+
+fn scratch(pattern: Pattern, budget: u64) -> Result[regex.Cache, Error] {
+    match pattern {
+        Unicode(re) => {
+            if regex.cache_bytes_with_budget(re, budget) > budget {
+                return Error(CacheLimit)
+            }
+            Ok(regex.cache_with_budget(re, budget))
+        },
+        Binary(re) => {
+            if regex.byte_cache_size(re) > budget {
+                return Error(CacheLimit)
+            }
+            Ok(regex.byte_cache(re))
+        },
+    }
+}
+
+/// One private cache per stream. Only matching lines consume records and output_bytes.
+/// Both feed_first and finish_first return regex.Match offsets relative to the record.
+pub fn records(pattern: Pattern, limits: Limits) -> Result[Records, Error] {
+    let cache = scratch(pattern, limits.cache_bytes)?
+    let mut bounds = limits.records
+    bounds.records = bounds.input_bytes
+    bounds.output_bytes = bounds.input_bytes
+    Ok(Records(
+        pattern: share(pattern),
+        cache: take cache,
+        rows: scan.records(limits.policy, bounds),
+        remaining: limits.records.records,
+        output: limits.records.output_bytes,
+        closed: false,
+    ))
+}
+
+pub fn record_bytes(s: Records) -> View[Bytes] in s noalloc {
+    scan.record_bytes(s.rows)
+}
+
+fn first(mut s: Records) -> Result[Option[regex.Match], Error] {
+    let data = scan.record_bytes(s.rows)
+    let hit = match s.pattern {
+        Unicode(re) => regex.find_bytes(re, mut s.cache, data, 0),
+        Binary(re) => regex.byte_find(re, mut s.cache, data, 0),
+    }
+    if let Some(_) = hit {
+        if s.remaining == 0 {
+            return Error(Record(CountLimit))
+        }
+        if list.len(data) > s.output {
+            return Error(Record(OutputLimit))
+        }
+        s.remaining -= 1
+        s.output -= list.len(data)
+    }
+    Ok(hit)
+}
+
+/// Match complete records only. Some returns bytes consumed, the stream
+/// span and a record-relative match. Feed the suffix after each match.
+pub fn feed_first(
+    mut s: Records,
+    chunk: Bytes,
+) -> Result[Option[(u64, scan.Record, regex.Match)], Error] {
+    if s.closed {
+        return Error(Record(Closed))
+    }
+    s.closed = true
+    let mut at = 0u64
+    while at < list.len(chunk) {
+        let step = scan.feed(mut s.rows, list.slice(chunk, at, list.len(chunk))) ?=> |e| Record(e)
+        let Line(used, row) = step else {
+            break
+        }
+        at += used
+        if let Some(hit) = first(mut s)? {
+            s.closed = false
+            return Ok(Some((at, row, hit)))
+        }
+    }
+    s.closed = false
+    Ok(None)
+}
+
+/// Only success commits the search, including any earlier matches.
+pub fn finish_first(
+    mut s: Records,
+    upstream: Result[(), ()],
+) -> Result[Option[(scan.Record, regex.Match)], Error] {
+    if s.closed {
+        return Error(Record(Closed))
+    }
+    s.closed = true
+    let tail = scan.finish(mut s.rows, upstream) ?=> |e| Record(e)
+    if let Some(row) = tail {
+        if let Some(hit) = first(mut s)? {
+            return Ok(Some((row, hit)))
+        }
+    }
+    Ok(None)
+}

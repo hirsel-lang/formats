@@ -52,6 +52,7 @@ jobs:
         packages/plist
         packages/scan
         packages/scan_files
+        packages/scan_regex
         packages/schema_codegen
         packages/snappy
         packages/toml
@@ -77,6 +78,7 @@ jobs:
         packages/plist
         packages/scan
         packages/scan_files
+        packages/scan_regex
         packages/schema_codegen
         packages/snappy
         packages/toml
@@ -185,6 +187,11 @@ jobs:
         hirsel.ai/scan_files@1/tests/scan_chunk_and_worker_invariance
         hirsel.ai/scan_files@1/tests/skip_replay_and_empty_walk
         hirsel.ai/scan_files@1/tests/truncated_and_over_budget
+        hirsel.ai/scan_regex@1/tests/cache_and_stream_refusals
+        hirsel.ai/scan_regex@1/tests/match_exceeds_record_limit
+        hirsel.ai/scan_regex@1/tests/ordered_budget_refusals
+        hirsel.ai/scan_regex@1/tests/record_chunk_invariance
+        hirsel.ai/scan_regex@1/tests/scan_chunk_and_worker_invariance
         hirsel.ai/schema_codegen@1/laws/identifiers_lowering_keywords_and_collisions
         hirsel.ai/schema_codegen@1/laws/schema_evolution_merging_and_qualification
         hirsel.ai/schema_codegen@1/laws/source_declarations_and_types
@@ -212,7 +219,7 @@ jobs:
         hirsel.ai/yaml@1/laws/conformance
         hirsel.ai/yaml@1/laws/emitted_text
         hirsel.ai/yaml@1/laws/emitted_trees_read_back
-      floors: '{"packages/cbor": 11, "packages/csv": 23, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 5, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 11, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 5, "packages/plist": 6, "packages/scan": 13, "packages/scan_files": 8, "packages/schema_codegen": 5, "packages/toml": 3, "packages/tz": 3, "packages/xml": 7, "packages/yaml": 3}'
+      floors: '{"packages/cbor": 11, "packages/csv": 23, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 5, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 11, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 5, "packages/plist": 6, "packages/scan": 13, "packages/scan_files": 8, "packages/scan_regex": 5, "packages/schema_codegen": 5, "packages/toml": 3, "packages/tz": 3, "packages/xml": 7, "packages/yaml": 3}'
       # The W3C archive is not vendored, so only the corpus job downloads it.
       setup: |
         if [ "$GITHUB_JOB" = laws ]; then

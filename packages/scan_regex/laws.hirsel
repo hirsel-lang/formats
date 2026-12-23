@@ -1,0 +1,308 @@
+fn limits() -> scan_regex.Limits {
+    scan_regex.Limits(
+        policy: Text,
+        records: scan.RecordLimits(
+            input_bytes: 64,
+            record_bytes: 4,
+            scratch_bytes: 8,
+            records: 2,
+            output_bytes: 8,
+        ),
+        cache_bytes: 65536,
+    )
+}
+
+@test
+fn match_exceeds_record_limit() -> Result[(), ()] {
+    let pattern: scan_regex.Pattern = Unicode(shared.new(result.unwrap(regex.new("a+"))))
+    for input in [b"aaaaa", b"aaaaa\n"] {
+        for cut in 0u64 .. list.len(input) + 1 {
+            let mut s = result.unwrap(scan_regex.records(pattern, limits()))
+            let mut refused = false
+            for chunk in [
+                clone(list.slice(input, 0, cut)),
+                clone(list.slice(input, cut, list.len(input))),
+            ] {
+                match scan_regex.feed_first(mut s, chunk) {
+                    Ok(None) => (),
+                    Error(Record(RecordLimit)) => {
+                        refused = true
+                        break
+                    },
+                    _ => return Error(()),
+                }
+            }
+            assert(refused && scan_regex.finish_first(mut s, Ok(())) == Error(Record(Closed)))
+        }
+    }
+    Ok(())
+}
+
+fn bytes_pattern() -> scan_regex.Pattern {
+    let opts = regex.Options(syntax: Extended, longest: true, ignore_case: false, newline: false)
+    Binary(shared.new(result.unwrap(regex.new_bytes(b"\xff+|a+", opts, Ascii))))
+}
+
+@test
+fn record_chunk_invariance() -> Result[(), ()] {
+    let pattern: scan_regex.Pattern = Unicode(shared.new(result.unwrap(regex.new("é+|a+"))))
+    let input = b"\xef\xbb\xbfxx\n\xc3\xa9\xc3\xa9\r\n!aaa"
+    for cut in 0u64 .. list.len(input) + 1 {
+        let mut s = result.unwrap(scan_regex.records(pattern, limits()))
+        let mut at = 0u64
+        let mut count = 0u64
+        for end in [cut, cut, list.len(input)] {
+            if let Some(
+                (used, row, hit),
+            ) = result.unwrap(scan_regex.feed_first(mut s, list.slice(input, at, end))) {
+                assert(at + used == 12 && row == scan.Record(start: 6, end: 10))
+                assert(hit == regex.Match(start: 0, end: 4))
+                assert(scan_regex.record_bytes(s) == b"\xc3\xa9\xc3\xa9")
+                count += 1
+                assert(scan_regex.feed_first(mut s, list.slice(input, at + used, end)) == Ok(None))
+            }
+            at = end
+        }
+        assert(count == 1)
+        assert(
+            scan_regex.finish_first(mut s, Ok(()))
+                == Ok(Some((scan.Record(start: 12, end: 16), regex.Match(start: 1, end: 4)))),
+        )
+        assert(scan_regex.record_bytes(s) == b"!aaa")
+        assert(scan_regex.feed_first(mut s, b"") == Error(Record(Closed)))
+    }
+    Ok(())
+}
+
+@test
+fn cache_and_stream_refusals() -> Result[(), ()] {
+    let text: scan_regex.Pattern = Unicode(shared.new(result.unwrap(regex.new("^a+"))))
+    let raw = bytes_pattern()
+    let mut budget = limits()
+    budget.cache_bytes = 0
+    let Error(CacheLimit) = scan_regex.records(text, budget) else {
+        return Error(())
+    }
+    let Error(CacheLimit) = scan_regex.records(raw, budget) else {
+        return Error(())
+    }
+    let Binary(re) = view raw else {
+        return Error(())
+    }
+    budget.cache_bytes = regex.byte_cache_size(re)
+    budget.policy = Raw
+    let mut s = result.unwrap(scan_regex.records(raw, budget))
+    assert(
+        scan_regex.feed_first(mut s, b"\x00\xff\xff\n")
+            == Ok(Some((4u64, scan.Record(start: 0, end: 3), regex.Match(start: 1, end: 3)))),
+    )
+    assert(scan_regex.finish_first(mut s, Error(())) == Error(Record(Upstream)))
+    assert(scan_regex.finish_first(mut s, Ok(())) == Error(Record(Closed)))
+    let mut bounded = limits()
+    bounded.records.records = 0
+    let mut c = result.unwrap(scan_regex.records(text, bounded))
+    assert(scan_regex.feed_first(mut c, b"bbb\n") == Ok(None))
+    assert(scan_regex.feed_first(mut c, b"a\n") == Error(Record(CountLimit)))
+    bounded.records.records = 1
+    bounded.records.output_bytes = 1
+    let mut o = result.unwrap(scan_regex.records(text, bounded))
+    assert(scan_regex.feed_first(mut o, b"aa") == Ok(None))
+    assert(scan_regex.finish_first(mut o, Ok(())) == Error(Record(OutputLimit)))
+    let mut invalid = result.unwrap(scan_regex.records(text, limits()))
+    assert(scan_regex.feed_first(mut invalid, b"a\xff\n") == Error(Record(InvalidUtf8)))
+    Ok(())
+}
+
+fn file(path: String) -> Result[std.dir.Entry, std.dir.WalkError] {
+    Ok(std.dir.Entry(name: string.from(path), kind: File))
+}
+
+fn budget(workers: u64) -> scan_files.Limits {
+    scan_files.Limits(
+        workers,
+        open_files: 4,
+        queued_bytes: 4096,
+        worker_bytes: 1048576,
+        chunk_bytes: 2,
+        input_bytes: 16,
+        hits: 2,
+    )
+}
+
+fn replay(pattern: scan_regex.Pattern, cut: u64, workers: u64, stop: bool) waits {
+    let walk: List[
+        Result[std.dir.Entry, std.dir.WalkError],
+    ] = [
+        Ok(std.dir.Entry(name: "skip", kind: Directory)),
+        file("skip/ignored"),
+        file("a"),
+        file("b"),
+        file("c"),
+        file("d"),
+        file("e"),
+        Error(std.dir.WalkError(path: "f", error: Io(Denied))),
+    ]
+    let mut files: Map[String, scan_files.Recording] = map.new()
+    let input = b"baaa\nq\n\xff\xff"
+    map.insert(
+        mut files,
+        "a",
+        scan_files.Recording(
+            chunks: [
+                clone(list.slice(input, 0, cut)),
+                b"",
+                clone(list.slice(input, cut, list.len(input))),
+            ],
+            error: None,
+            completion: 9,
+        ),
+    )
+    map.insert(
+        mut files,
+        "b",
+        scan_files.Recording(chunks: [b"a\n", b"aaaa", b"a"], error: None, completion: 1),
+    )
+    map.insert(
+        mut files,
+        "c",
+        scan_files.Recording(chunks: [b"a\n"], error: Some(Denied), completion: 1),
+    )
+    map.insert(mut files, "e", scan_files.Recording(chunks: [b"ok"], error: None, completion: 2))
+    let mut bounds = limits()
+    bounds.policy = Raw
+    let mut seen: List[String] = []
+    let sim = result
+        .unwrap(scan_regex.simulate(
+        take walk,
+        files,
+        pattern,
+        bounds,
+        budget(workers),
+        fn(path: String) -> bool {
+            path != "skip"
+        },
+        fn(path: String, result: scan_regex.Outcome) -> bool waits {
+            list.push(mut seen, string.from(path))
+            match result {
+                Ok(hits) => {
+                    if path == "a" {
+                        assert(
+                            hits
+                                == [
+                                    scan.Hit(pattern: 0, start: 1, end: 4),
+                                    scan.Hit(pattern: 0, start: 7, end: 9),
+                                ],
+                        )
+                    } else {
+                        assert(path == "e" && list.is_empty(hits))
+                    }
+                },
+                Error(Search(Record(RecordLimit))) => assert(path == "b"),
+                Error(Read(Denied)) => assert(path == "c"),
+                Error(Read(NotFound)) => assert(path == "d"),
+                Error(Listing(Io(Denied))) => assert(path == "f"),
+                _ => fail("unexpected result"),
+            }
+            !stop
+        },
+    ))
+    assert(sim.peak_open == order.min(workers, 4u64) && sim.peak_queued <= 4096)
+    let early = if workers == 1 {
+        0u64
+    } else {
+        4u64
+    }
+    assert(sim.early == early)
+    if stop {
+        assert(seen == ["a"] && sim.finish == Stopped && sim.cancelled == early)
+    } else {
+        assert(
+            seen == ["a", "b", "c", "d", "e", "f"] && sim.finish == Complete && sim.cancelled == 0,
+        )
+    }
+}
+
+@test
+fn scan_chunk_and_worker_invariance() -> Result[(), ()] waits {
+    let pattern = bytes_pattern()
+    for workers in [1u64, 2u64, 12u64] {
+        for cut in 0u64 .. 10 {
+            replay(pattern, cut, workers, false)
+            replay(pattern, cut, workers, true)
+        }
+    }
+    Ok(())
+}
+
+@test
+fn ordered_budget_refusals() -> Result[(), ()] waits {
+    let pattern: scan_regex.Pattern = Unicode(shared.new(result.unwrap(regex.new("a*"))))
+    let mut files: Map[String, scan_files.Recording] = map.new()
+    map.insert(mut files, "a", scan_files.Recording(chunks: [b"\n"], error: None, completion: 4))
+    map.insert(mut files, "b", scan_files.Recording(chunks: [b"\n\n"], error: None, completion: 1))
+    map.insert(
+        mut files,
+        "c",
+        scan_files.Recording(chunks: [b"aa", b"a"], error: None, completion: 1),
+    )
+    map.insert(mut files, "d", scan_files.Recording(chunks: [], error: None, completion: 1))
+    let mut cap = budget(8)
+    cap.hits = 1
+    cap.input_bytes = 2
+    let slot = bytes[scan_regex.Outcome]
+        + bytes[String]
+        + option.unwrap(charge.seq(bytes[scan.Hit], 1))
+        + option.unwrap(charge.seq(1, 1))
+    for slots in [1u64, 2u64, 3u64] {
+        cap.queued_bytes = slots * slot
+        let mut seen: List[String] = []
+        let sim = result
+            .unwrap(scan_regex.simulate(
+            [file("a"), file("b"), file("c"), file("d")],
+            files,
+            pattern,
+            limits(),
+            cap,
+            fn(_path: String) -> bool {
+                true
+            },
+            fn(path: String, result: scan_regex.Outcome) -> bool waits {
+                list.push(mut seen, string.from(path))
+                match result {
+                    Ok(hits) => {
+                        if path == "a" {
+                            assert(hits == [scan.Hit(pattern: 0, start: 0, end: 0)])
+                        } else {
+                            assert(path == "d" && list.is_empty(hits))
+                        }
+                    },
+                    Error(Search(HitLimit)) => assert(path == "b"),
+                    Error(Search(Record(InputLimit))) => assert(path == "c"),
+                    _ => fail("unexpected result"),
+                }
+                true
+            },
+        ))
+        assert(seen == ["a", "b", "c", "d"])
+        assert(sim.peak_queued == slots * slot && sim.early == slots - 1 && sim.finish == Complete)
+    }
+    cap.queued_bytes = slot - 1
+    let Error(
+        QueueLimit,
+    ) = scan_regex.simulate(
+        [file("a")],
+        files,
+        pattern,
+        limits(),
+        cap,
+        fn(_path: String) -> bool {
+            true
+        },
+        fn(_path: String, _result: scan_regex.Outcome) -> bool waits {
+            fail("unexpected delivery")
+        },
+    ) else {
+        return Error(())
+    }
+    Ok(())
+}

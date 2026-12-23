@@ -1,0 +1,128 @@
+pub type Outcome = scan_files.FileOutcome[Error]
+
+type Query: cross {
+    pattern: Pattern,
+    limits: Limits,
+}
+
+type FileScan {
+    stream: Records,
+    hits: List[scan.Hit],
+    limit: u64,
+}
+
+fn begin(pattern: Pattern, limits: Limits, files: scan_files.Limits) -> Result[FileScan, Error] {
+    let mut budget = limits
+    budget.records.input_bytes = order.min(limits.records.input_bytes, files.input_bytes)
+    Ok(FileScan(stream: records(pattern, budget)?, hits: [], limit: files.hits))
+}
+
+fn push(mut s: FileScan, row: scan.Record, hit: regex.Match) -> Result[(), Error] {
+    if list.len(s.hits) == s.limit {
+        return Error(HitLimit)
+    }
+    list.push(
+        mut s.hits,
+        scan.Hit(pattern: 0, start: row.start + hit.start, end: row.start + hit.end),
+    )
+    Ok(())
+}
+
+fn append(mut s: FileScan, data: Bytes) -> Result[(), Error] {
+    let mut at = 0u64
+    while at < list.len(data) {
+        let Some(
+            (used, row, hit),
+        ) = feed_first(mut s.stream, list.slice(data, at, list.len(data)))? else {
+            break
+        }
+        push(mut s, row, hit)?
+        at += used
+    }
+    Ok(())
+}
+
+fn complete(take s: FileScan) -> Outcome {
+    let mut file = take s
+    if let Some((row, hit)) = finish_first(mut file.stream, Ok(())) ?=> |e| Search(e) {
+        push(mut file, row, hit) ?=> |e| Search(e)
+    }
+    if list.capacity(file.hits) > file.limit {
+        return Ok(clone(file.hits))
+    }
+    Ok(replace(mut file.hits, []))
+}
+
+fn read_file(
+    take root: Dir,
+    take path: String,
+    take query: Query,
+    take files: scan_files.Limits,
+) -> Outcome waits {
+    let mut f = scan_files.open_regular(root, path) ?=> |e| Read(e)
+    let mut s = begin(query.pattern, query.limits, files) ?=> |e| Search(e)
+    let mut data: Bytes = list.with_capacity(files.chunk_bytes)
+    loop {
+        list.clear(mut data)
+        if (std.file.read_into(mut f, mut data) ?=> |e| Read(e)) == 0 {
+            break
+        }
+        append(mut s, data) ?=> |e| Search(e)
+    }
+    std.file.close(take f) ?=> |e| Read(e)
+    complete(take s)
+}
+
+/// Deliver the first match of each matching record with absolute byte offsets.
+pub fn run(
+    root: Dir,
+    tasks: Tasks,
+    cores: Cores,
+    pattern: Pattern,
+    limits: Limits,
+    files: scan_files.Limits,
+    descend: scoped fn(String) -> bool,
+    emit: scoped fn(String, Outcome) -> bool waits,
+) -> Result[scan_files.Finish, scan_files.Refusal] waits {
+    scan_files.run_with(
+        root,
+        tasks,
+        cores,
+        files,
+        fn() -> Query {
+            Query(pattern: share(pattern), limits)
+        },
+        read_file,
+        descend,
+        emit,
+    )
+}
+
+/// Replay a walk and recorded chunks with the same reader and delivery policy.
+pub fn simulate(
+    take entries: List[Result[std.dir.Entry, std.dir.WalkError]],
+    recordings: Map[String, scan_files.Recording],
+    pattern: Pattern,
+    limits: Limits,
+    files: scan_files.Limits,
+    descend: scoped fn(String) -> bool,
+    emit: scoped fn(String, Outcome) -> bool waits,
+) -> Result[scan_files.Simulation, scan_files.Refusal] waits {
+    scan_files.simulate_with(
+        take entries,
+        recordings,
+        files,
+        fn(file: scan_files.Recording) -> Outcome {
+            let mut s = begin(pattern, limits, files) ?=> |e| Search(e)
+            for data in file.chunks {
+                append(mut s, data) ?=> |e| Search(e)
+            }
+            if let Some(e) = file.error {
+                return Error(Read(e))
+            }
+            complete(take s)
+        },
+        descend,
+        emit,
+    )
+}

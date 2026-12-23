@@ -106,3 +106,17 @@ Run `hirsel test packages/scan_files --all --frozen` for the stream and
 recorded laws. From the workspace root, `hirsel run tools/scan_walk --frozen`
 also checks live skips, links at multiple depths, ordered parallel hits,
 core refunds on stop and replay after deleting the temporary tree.
+
+## Custom file readers
+
+`run_with` and `simulate_with` share the scheduler with literal search.
+A reader returns `FileOutcome[E]`, either a list of hits or a
+`FileFailure[E]` distinguishing listing, read and search errors. Use a
+fixed-size search error and return a list whose capacity fits `hits` so
+the queued result fits its reservation.
+
+`run_with` calls `prepare()` for each spawn attempt, including retries.
+The worker receives the root, path, prepared input and limits. It owns
+opening the file, enforcing read and hit budgets, and checking completion.
+`simulate_with` gives the replay reader a recorded file when it completes.
+Missing paths produce `Read(NotFound)` without calling that reader.

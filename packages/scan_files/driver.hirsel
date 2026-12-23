@@ -8,9 +8,13 @@ pub type Limits {
     hits: u64
 }
 
-pub type Failure = Listing(std.file.Error) | Read(IoError) | Search(scan.Error)
+pub type FileFailure[E]: send + cross = Listing(std.file.Error) | Read(IoError) | Search(E)
 
-pub type Outcome = Result[List[scan.Hit], Failure]
+pub type FileOutcome[E] = Result[List[scan.Hit], FileFailure[E]]
+
+pub type Failure = FileFailure[scan.Error]
+
+pub type Outcome = FileOutcome[scan.Error]
 
 pub type Finish: key = Complete | Stopped
 
@@ -71,18 +75,18 @@ type Slot {
     cost: u64
 }
 
-type Joined = Result[Outcome, JoinError]
+type Joined[E] = Result[FileOutcome[E], JoinError]
 
-fn drive[D, P](
+fn drive[D, P, E](
     mut d: D,
     advance: scoped fn(mut D) -> Result[Option[std.dir.Entry], std.dir.WalkError] waits,
     prune: scoped fn(mut D),
     limits: Limits,
     mut pool: P,
     start: scoped fn(mut P, String, u64) -> Result[(), Capacity],
-    finish: scoped fn(mut P, Deque[Slot], u64) -> (u64, Joined) waits,
+    finish: scoped fn(mut P, Deque[Slot], u64) -> (u64, Joined[E]) waits,
     descend: scoped fn(String) -> bool,
-    emit: scoped fn(String, Outcome) -> bool waits,
+    emit: scoped fn(String, FileOutcome[E]) -> bool waits,
 ) -> Result[Simulation, Refusal] waits {
     let width = order.min(limits.workers, limits.open_files)
     if width == 0 || limits.chunk_bytes == 0 || limits.worker_bytes == 0 {
@@ -91,7 +95,7 @@ fn drive[D, P](
     let Some(hits) = charge.seq(bytes[scan.Hit], limits.hits) else {
         return Error(QueueLimit)
     }
-    let headers = bytes[Outcome] + bytes[String]
+    let headers = bytes[FileOutcome[E]] + bytes[String]
     if headers > limits.queued_bytes || hits > limits.queued_bytes - headers {
         return Error(QueueLimit)
     }
@@ -101,7 +105,7 @@ fn drive[D, P](
     let mut head = 0u64
     let mut running = 0u64
     let mut slots: Deque[Slot] = deque.new()
-    let mut ready: Map[u64, Joined] = map.new()
+    let mut ready: Map[u64, Joined[E]] = map.new()
     loop {
         let row = searchable(mut d, advance)
         let cost = match row {
@@ -197,33 +201,63 @@ pub fn run(
     descend: scoped fn(String) -> bool,
     emit: scoped fn(String, Outcome) -> bool waits,
 ) -> Result[Finish, Refusal] waits {
+    run_with(
+        root,
+        tasks,
+        cores,
+        limits,
+        fn() -> Shared[scan.Literals] {
+            shared.share(set)
+        },
+        read_file,
+        descend,
+        emit,
+    )
+}
+
+/// Prepare an owned input for each admitted file. The reader runs in its own
+/// unit and must return at most limits.hits hits with capacity bounded likewise.
+pub fn run_with[Q: cross, E: cross](
+    root: Dir,
+    tasks: Tasks,
+    cores: Cores,
+    limits: Limits,
+    prepare: scoped fn() -> Q,
+    read: fn(take Dir, take String, take Q, take Limits) -> FileOutcome[E] waits,
+    descend: scoped fn(String) -> bool,
+    emit: scoped fn(String, FileOutcome[E]) -> bool waits,
+) -> Result[Finish, Refusal] waits {
     let mut d = std.dir.walk(root, None)
     let mut budget = limits
     budget.workers = order.min(limits.workers, order.max(1u64, available(cores)))
     let width = order.max(1u64, order.min(budget.workers, budget.open_files))
-    let mut pending: TaskSet[Outcome] = task.set(width) ?=> |c| Spawn(c)
+    let mut pending: TaskSet[FileOutcome[E]] = task.set(width) ?=> |c| Spawn(c)
     let report = drive(
         mut d,
         std.dir.next,
         std.dir.skip,
         budget,
         mut pending,
-        fn(mut jobs: TaskSet[Outcome], path: String, id: u64) -> Result[(), Capacity] {
+        fn(mut jobs: TaskSet[FileOutcome[E]], path: String, id: u64) -> Result[(), Capacity] {
             let t = task.spawn_unit_on(
                 tasks,
                 cores,
                 bytes limits.worker_bytes,
                 root,
                 string.from(path),
-                shared.share(set),
+                prepare(),
                 limits,
-                read_file,
+                read,
             )
                 ?=> |(c, _)| c
             assert(result.unwrap(task.add(mut jobs, take t)) == id)
             Ok(())
         },
-        fn(mut jobs: TaskSet[Outcome], _slots: Deque[Slot], _head: u64) -> (u64, Joined) waits {
+        fn(
+            mut jobs: TaskSet[FileOutcome[E]],
+            _slots: Deque[Slot],
+            _head: u64,
+        ) -> (u64, Joined[E]) waits {
             let Done(id, take row) = task.next(mut jobs, Never) else {
                 fail("missing worker")
             }
@@ -258,6 +292,27 @@ pub fn simulate(
     descend: scoped fn(String) -> bool,
     emit: scoped fn(String, Outcome) -> bool waits,
 ) -> Result[Simulation, Refusal] waits {
+    simulate_with(
+        take entries,
+        files,
+        limits,
+        fn(file: Recording) -> Outcome {
+            recorded_file(set, limits, file)
+        },
+        descend,
+        emit,
+    )
+}
+
+/// Replay the same admission and delivery rules with a recorded file reader.
+pub fn simulate_with[E](
+    take entries: List[Result[std.dir.Entry, std.dir.WalkError]],
+    files: Map[String, Recording],
+    limits: Limits,
+    read: scoped fn(Recording) -> FileOutcome[E],
+    descend: scoped fn(String) -> bool,
+    emit: scoped fn(String, FileOutcome[E]) -> bool waits,
+) -> Result[Simulation, Refusal] waits {
     let mut d = replay(take entries)
     let mut pending: Heap[(u64, u64)] = heap.new()
     drive(
@@ -274,13 +329,13 @@ pub fn simulate(
             heap.push(mut jobs, (rank, id))
             Ok(())
         },
-        fn(mut jobs: Heap[(u64, u64)], slots: Deque[Slot], head: u64) -> (u64, Joined) waits {
+        fn(mut jobs: Heap[(u64, u64)], slots: Deque[Slot], head: u64) -> (u64, Joined[E]) waits {
             let (_, id) = option.unwrap(heap.pop(mut jobs))
             let Some(slot) = deque.get(slots, id - head) else {
                 fail("missing recording slot")
             }
-            let outcome: Outcome = match map.get(files, slot.path) {
-                Some(file) => recorded_file(set, limits, file),
+            let outcome: FileOutcome[E] = match map.get(files, slot.path) {
+                Some(file) => read(file),
                 None => Error(Read(NotFound)),
             }
             (id, Ok(take outcome))

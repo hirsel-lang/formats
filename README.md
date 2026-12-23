@@ -15,6 +15,7 @@ Public Hirsel format packages. Each member is its own registry package.
 | [hirsel.ai/plist](packages/plist/) | Apple XML and binary property lists |
 | [hirsel.ai/scan](packages/scan/) | Bounded literal search over bytes with leftmost-first and overlapping matches |
 | [hirsel.ai/scan_files](packages/scan_files/) | Bounded gzip and zstd streams, ordered parallel file scans and replay |
+| [hirsel.ai/scan_regex](packages/scan_regex/) | Bounded regular expression search over records, streams and files |
 | [hirsel.ai/schema_codegen](packages/schema_codegen/) | Hirsel declaration and `desk@1` token generator from `std.codec.Schema` descriptions |
 | [hirsel.ai/snappy](packages/snappy/) | Bounded raw Snappy block decoder |
 | [hirsel.ai/toml](packages/toml/) | TOML 1.0 parser and writer |

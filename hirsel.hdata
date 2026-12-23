@@ -11,6 +11,7 @@ pkg_v1.Workspace(
         "packages/plist",
         "packages/scan",
         "packages/scan_files",
+        "packages/scan_regex",
         "packages/schema_codegen",
         "packages/snappy",
         "packages/toml",
