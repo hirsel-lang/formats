@@ -100,7 +100,17 @@ fn tz_variable_rules_match_date() {
     ] = [
         (
             "CET-1CEST,M3.5.0,M10.5.0/3",
-            [(1774745999, 3600), (1774746000, 7200), (1792889999, 7200), (1792890000, 3600)],
+            [
+                (1774745999, 3600),
+                (1774746000, 7200),
+                (1792889999, 7200),
+                (1792890000, 3600),
+                // Long before and after the years whose changes are listed.
+                (-631152000, 3600),
+                (-615254400, 7200),
+                (4118083200, 7200),
+                (4133980800, 3600),
+            ],
         ),
         (
             "NST3:30NDT,M3.2.0,M11.1.0",
@@ -183,6 +193,13 @@ fn local_time_matches_the_c_library() {
         ("Australia/Lord_Howe", 1767225600, 39600, true, "+11"),
         ("America/Sao_Paulo", 1797950302, -10800, false, "-03"),
         ("America/New_York", 2000000000, -14400, true, "EDT"),
+        // Winter time came a week before the end of summer time in the zone's footer.
+        ("America/Ojinaga", 1667116800, -21600, false, "CST"),
+        // Only the abbreviation and the season change.
+        ("America/Vancouver", 1793523599, -25200, true, "PDT"),
+        ("America/Vancouver", 1793523600, -25200, false, "MST"),
+        // Nobody lived there yet.
+        ("Antarctica/Troll", 0, 0, false, "-00"),
         ("CET-1CEST,M3.5.0,M10.5.0/3", 1784109600, 7200, true, "CEST"),
         ("NST3:30NDT,M3.2.0,M11.1.0", 1797950302, -12600, false, "NST"),
         ("<+1030>-10:30<+11>-11,M10.1.0,M4.1.0", 1767225600, 39600, true, "+11"),

@@ -43,15 +43,18 @@ pub type LocalTime {
 
 type Transition {
     at: i64,
-    kind: u8
+    kind: u16
 }
 
 pub opaque type Zone: send {
+    // The file's changes, then those the footer gives up to LAST_LISTED.
     changes: List[Transition],
     types: List[LocalType],
     // The abbreviations, each up to a zero byte.
     names: Bytes,
-    footer: Option[Footer]
+    footer: Option[Footer],
+    // Whether the footer also holds before the first change.
+    ruled: bool
 }
 
 const DAY_SECONDS: i64 = 86400
@@ -67,14 +70,6 @@ fn floor_mod(n: i64, divisor: i64) -> i64 {
 
 fn local_type(z: Zone, seconds: i64) -> Result[LocalType, Error] {
     let count = list.len(z.changes)
-    if count == 0 || seconds >= z.changes[count - 1].at {
-        if let Some(rule) = z.footer {
-            return Ok(footer_type(rule, seconds))
-        }
-        if count != 0 {
-            return Error(Unspecified)
-        }
-    }
     let mut lo = 0u64
     let mut hi = count
     while lo < hi {
@@ -83,6 +78,14 @@ fn local_type(z: Zone, seconds: i64) -> Result[LocalType, Error] {
             lo = mid + 1
         } else {
             hi = mid
+        }
+    }
+    if lo == count || lo == 0 && z.ruled {
+        if let Some(rule) = z.footer {
+            return Ok(footer_type(rule, seconds))
+        }
+        if count != 0 {
+            return Error(Unspecified)
         }
     }
     let index: u64 = if lo == 0 {
@@ -106,12 +109,10 @@ pub fn offset_at(z: Zone, utc: std.time.Timestamp) -> Result[i32, Error] {
     utc_offset(z, std.time.unix_secs(utc))
 }
 
-/// The offset, the season and the abbreviation in force at utc.
+/// The offset, the season and the abbreviation in force at utc. Where local time is unspecified,
+/// this is UTC with the abbreviation `-00`, as RFC 9636 suggests for display.
 pub fn local_at(z: Zone, utc: std.time.Timestamp) -> Result[LocalTime, Error] {
     let found = local_type(z, std.time.unix_secs(utc))?
-    if !found.known {
-        return Error(Unspecified)
-    }
     let start: u64 = int.widen(found.name)
     let end = option.unwrap_or(
         std.list.find_byte(z.names, start, list.len(z.names), 0),
@@ -207,12 +208,6 @@ pub fn from_local(z: Zone, civil: std.time.Civil) -> Result[Resolution, Error] {
     let mut found = Matches(early: None, late: None, unknown: false)
     for entry in z.types {
         candidate(z, mut found, wall, entry.offset)?
-    }
-    if let Some(rule) = z.footer {
-        candidate(z, mut found, wall, rule.standard.offset)?
-        if let Some(season) = rule.season {
-            candidate(z, mut found, wall, season.daylight.offset)?
-        }
     }
     let nanos = std.time.nanos(civil)
     if let Some(first) = found.early {

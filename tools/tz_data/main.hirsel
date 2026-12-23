@@ -1,7 +1,7 @@
 // Pack the zic output for the pinned IANA tzdata release into packages/tz/data.hirsel (--write),
 // or verify that the committed database holds exactly that packed index (--check). WORK is a
 // directory under the repository holding the pinned tzdata.tar.gz, its extracted `version` file
-// and the `zones` directory written by `zic -b slim -d zones` (see packages/tz/README.md).
+// and the `zones` directory written by that release's own zic (see packages/tz/README.md).
 // From the repository root: hirsel run tools/tz_data --frozen -- --check WORK
 
 const VERSION: String = "2026f"
@@ -81,6 +81,9 @@ fn pack(zones: Dir) -> Result[(Bytes, u64, u64), String] waits {
             || n > MAX_RECORD
             || !(list.slice(data, 0, 5) == b"TZif2" || list.slice(data, 0, 5) == b"TZif3") {
             return Error("unsupported TZif record \(name)")
+        }
+        if let Error(_) = tz.zone.parse(data) {
+            return Error("zones/\(name) breaks RFC 9636")
         }
         let mut at: Option[u64] = None
         for (seen, pos) in records {

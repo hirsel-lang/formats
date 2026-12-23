@@ -4,7 +4,10 @@ pkg_v1.Package(
     min_hirsel: "0.6.0",
     charge: ChargeV1,
     sources: [("main.hirsel", "main")],
-    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    dependencies: [
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        ("tz", Path(package: "hirsel.ai/tz", major: 1, path: "../../packages/tz", authority: [Dir])),
+    ],
     program: Some(Program(module: Some("main"), grants: Some([Stderr, Dir(".")]))),
     build: Some(Build(root_limit: Some(1073741824))),
 )

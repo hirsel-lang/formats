@@ -18,6 +18,11 @@ type Footer: key {
 
 const MAX_FOOTER: u64 = 255
 
+// A footer's changes are listed from 1970 up to this year, so that finding one takes no calendar.
+const LISTED_BEFORE: u16 = 2100
+
+const LISTED_BEFORE_SECONDS: i64 = 4102444800
+
 fn next_is(raw: Bytes, at: u64, byte: u8) -> bool {
     at < list.len(raw) && raw[at] == byte
 }
@@ -278,4 +283,48 @@ fn footer_type(footer: Footer, seconds: i64) -> LocalType {
     } else {
         footer.standard
     }
+}
+
+// Adds the footer's types, and its changes after the last one in the file.
+fn list_changes(
+    mut changes: List[Transition],
+    mut types: List[LocalType],
+    footer: Footer,
+) -> Result[(), Error] {
+    let standard: u16 = int.narrow(list.len(types))
+    list.push(mut types, footer.standard)
+    let Some(season) = footer.season else {
+        return Ok(())
+    }
+    list.push(mut types, season.daylight)
+    let told = list.len(changes)
+    let last = if told == 0 {
+        0
+    } else {
+        changes[told - 1].at
+    }
+    let Some(day) = std.time.from_days(int.div_floor(last, DAY_SECONDS)) else {
+        return Ok(())
+    }
+    let standard_offset: i64 = int.widen(footer.standard.offset)
+    let daylight_offset: i64 = int.widen(season.daylight.offset)
+    // Rule times reach a week into the years beside their own.
+    for y in order.max(std.time.year(day), 1) - 1 .. LISTED_BEFORE + 1 {
+        let start = rule_days(y, season.start.day) * DAY_SECONDS
+            + season.start.clock -
+            standard_offset
+        let end = rule_days(y, season.end.day) * DAY_SECONDS + season.end.clock - daylight_offset
+        for (at, kind) in [(end, standard), (start, standard + 1)] {
+            if at <= last || at >= LISTED_BEFORE_SECONDS {
+                continue
+            }
+            // Where both fall on one second, summer time comes last and so holds.
+            let mut place = list.len(changes)
+            while place > told && (changes[place - 1].at, changes[place - 1].kind) > (at, kind) {
+                place -= 1
+            }
+            list.insert(mut changes, place, Transition(at, kind))
+        }
+    }
+    Ok(())
 }
