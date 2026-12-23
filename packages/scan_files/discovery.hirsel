@@ -39,7 +39,14 @@ fn entry(mut d: Discovery) -> Result[Option[std.dir.Entry], std.dir.WalkError] w
 
 /// Yield directories and regular files. After a listing error the walk can resume.
 pub fn next(mut d: Discovery) -> Result[Option[std.dir.Entry], std.dir.WalkError] waits {
-    while let Some(take e) = entry(mut d)? {
+    searchable(mut d, entry)
+}
+
+fn searchable[D](
+    mut d: D,
+    advance: scoped fn(mut D) -> Result[Option[std.dir.Entry], std.dir.WalkError] waits,
+) -> Result[Option[std.dir.Entry], std.dir.WalkError] waits {
+    while let Some(take e) = advance(mut d)? {
         match e.kind {
             File | Directory => return Ok(Some(take e)),
             _ => (),

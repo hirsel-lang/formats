@@ -53,6 +53,8 @@ pub fn main(root: Dir, tasks: Tasks, cores: Cores) -> Result[(), Exit] waits {
     for path in ["b", "c", "d"] {
         result.unwrap(std.file.write(d, path, b"ababa"))
     }
+    result.unwrap(std.dir.create_dir(d, "ignored"))
+    result.unwrap(std.file.write(d, "ignored/hidden", b"aba"))
     let set = shared.new(result.unwrap(scan.compile([b"i", b"aba"], 2, 4)))
     for workers in [1u64, 2u64, 8u64] {
         live(d, tasks, cores, set, workers, false)
@@ -117,8 +119,8 @@ fn live(
         grant,
         set,
         limits,
-        fn(_path: String) -> bool {
-            true
+        fn(path: String) -> bool {
+            path != "ignored"
         },
         fn(path: String, out: scan_files.Outcome) -> bool waits {
             let Ok(hits) = out else {

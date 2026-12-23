@@ -73,8 +73,10 @@ type Slot {
 
 type Joined = Result[Outcome, JoinError]
 
-fn drive[P](
-    mut d: Discovery,
+fn drive[D, P](
+    mut d: D,
+    advance: scoped fn(mut D) -> Result[Option[std.dir.Entry], std.dir.WalkError] waits,
+    prune: scoped fn(mut D),
     limits: Limits,
     mut pool: P,
     start: scoped fn(mut P, String, u64) -> Result[(), Capacity],
@@ -101,7 +103,7 @@ fn drive[P](
     let mut slots: Deque[Slot] = deque.new()
     let mut ready: Map[u64, Joined] = map.new()
     loop {
-        let row = next(mut d)
+        let row = searchable(mut d, advance)
         let cost = match row {
             Ok(Some(std.dir.Entry(kind: File, name: path))) => {
                 let name = option.unwrap(charge.seq(1, string.byte_len(path)))
@@ -168,7 +170,7 @@ fn drive[P](
             },
             Ok(Some(e)) => {
                 if !descend(e.name) {
-                    skip(mut d)
+                    prune(mut d)
                 }
             },
             Error(e) => {
@@ -195,13 +197,15 @@ pub fn run(
     descend: scoped fn(String) -> bool,
     emit: scoped fn(String, Outcome) -> bool waits,
 ) -> Result[Finish, Refusal] waits {
-    let mut d = discover(root)
+    let mut d = std.dir.walk(root, None)
     let mut budget = limits
     budget.workers = order.min(limits.workers, order.max(1u64, available(cores)))
     let width = order.max(1u64, order.min(budget.workers, budget.open_files))
     let mut pending: TaskSet[Outcome] = task.set(width) ?=> |c| Spawn(c)
     let report = drive(
         mut d,
+        std.dir.next,
+        std.dir.skip,
         budget,
         mut pending,
         fn(mut jobs: TaskSet[Outcome], path: String, id: u64) -> Result[(), Capacity] {
@@ -258,6 +262,8 @@ pub fn simulate(
     let mut pending: Heap[(u64, u64)] = heap.new()
     drive(
         mut d,
+        entry,
+        skip,
         limits,
         mut pending,
         fn(mut jobs: Heap[(u64, u64)], path: String, id: u64) -> Result[(), Capacity] {
