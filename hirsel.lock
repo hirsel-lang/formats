@@ -79,6 +79,13 @@ pkg_v1.Lock(
             ),
             edges: ["std@1"],
         )),
+        ("hirsel.ai/scan_files@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "packages/scan_files",
+            ),
+            edges: ["std@1"],
+        )),
         ("hirsel.ai/schema_codegen@1", LockRow(
             kind: Member(
                 version: "1.0.0",
@@ -134,6 +141,13 @@ pkg_v1.Lock(
                 dir: "tools/csv_spectrum",
             ),
             edges: ["std@1"],
+        )),
+        ("local/scan_walk@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "tools/scan_walk",
+            ),
+            edges: ["hirsel.ai/scan_files@1", "std@1"],
         )),
         ("local/snappy_decode@1", LockRow(
             kind: Member(

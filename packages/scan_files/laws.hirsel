@@ -1,0 +1,198 @@
+fn joined(format: scan_files.Format) -> (Bytes, u64) {
+    let mut wire: Bytes = list.new()
+    let second = match format {
+        Gzip => {
+            list.append(
+                mut wire,
+                b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff\x4b\x4c\x4a\x06\x00\xc2\x41\x24\x35\x03\x00\x00\x00",
+            )
+            b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff\xcb\x48\xcd\xc9\xc9\x07\x00\x86\xa6\x10\x36\x05\x00\x00\x00"
+        },
+        Zstd => {
+            list.append(mut wire, b"\x28\xb5\x2f\xfd\x20\x03\x19\x00\x00abc")
+            b"\x28\xb5\x2f\xfd\x20\x05\x2b\x00\x00!"
+        },
+    }
+    let boundary = list.len(wire)
+    list.append(mut wire, second)
+    (take wire, boundary)
+}
+
+fn feed(mut s: scan_files.Stream, mut got: Bytes, chunk: Bytes, eof: bool) {
+    let mut out: Bytes = list.with_capacity(1)
+    let mut at = 0u64
+    loop {
+        let p = result
+            .unwrap(scan_files.decode(mut s, mut out, list.slice(chunk, at, list.len(chunk)), eof))
+        assert(p.produced == list.len(out))
+        list.append(mut got, out)
+        list.clear(mut out)
+        at += p.consumed
+        if p.stop != NeedOutput {
+            assert(at == list.len(chunk))
+            assert((p.stop == Done) == eof)
+            break
+        }
+        assert(p.produced > 0)
+    }
+}
+
+@test
+fn joined_streams_at_every_cut() -> Result[(), ()] {
+    let formats: List[scan_files.Format] = [Gzip, Zstd]
+    for format in formats {
+        let (wire, _) = joined(format)
+        let n = list.len(wire)
+        let want = if format == Gzip {
+            b"abchello"
+        } else {
+            b"abc!!!!!"
+        }
+        for cut in 0u64 .. n + 1 {
+            let mut s = result.unwrap(scan_files.stream(format, n, 8, 32768))
+            let mut got: Bytes = list.new()
+            feed(mut s, mut got, list.slice(wire, 0, cut), false)
+            feed(mut s, mut got, b"", false)
+            feed(mut s, mut got, list.slice(wire, cut, n), true)
+            assert(got == want)
+            let Error(Closed) = scan_files.decode(mut s, mut got, b"", true) else {
+                fail("completed stream reopened")
+            }
+        }
+        let mut s = result.unwrap(scan_files.stream(format, n, 8, 32768))
+        let mut got: Bytes = list.new()
+        for i in 0u64 .. n {
+            feed(mut s, mut got, list.slice(wire, i, i + 1), false)
+        }
+        feed(mut s, mut got, b"", true)
+        assert(got == want)
+    }
+    Ok(())
+}
+
+@test
+fn truncated_and_over_budget() -> Result[(), ()] {
+    let formats: List[scan_files.Format] = [Gzip, Zstd]
+    for format in formats {
+        let (wire, boundary) = joined(format)
+        let n = list.len(wire)
+        for end in 0u64 .. n {
+            if end == boundary {
+                continue
+            }
+            let mut s = result.unwrap(scan_files.stream(format, n, 8, 32768))
+            let mut out: Bytes = list.with_capacity(16)
+            let Error(
+                Truncated,
+            ) = scan_files.decode(mut s, mut out, list.slice(wire, 0, end), true) else {
+                fail("incomplete member")
+            }
+            let Error(Closed) = scan_files.decode(mut s, mut out, b"", true) else {
+                fail("failed stream reopened")
+            }
+        }
+        let mut s = result.unwrap(scan_files.stream(format, n, 7, 32768))
+        let mut out: Bytes = list.with_capacity(16)
+        feed(mut s, mut out, list.slice(wire, 0, boundary), false)
+        assert(out == b"abc")
+        list.clear(mut out)
+        let Error(
+            OutputLimit,
+        ) = scan_files.decode(mut s, mut out, list.slice(wire, boundary, n), true) else {
+            fail("output budget reset")
+        }
+        assert(list.len(out) <= 4)
+        let mut short = result.unwrap(scan_files.stream(format, n - 1, 8, 32768))
+        feed(mut short, mut out, list.slice(wire, 0, boundary), false)
+        let Error(
+            InputLimit,
+        ) = scan_files.decode(mut short, mut out, list.slice(wire, boundary, n), true) else {
+            fail("input budget reset")
+        }
+    }
+    let Error(WindowLimit(32768)) = scan_files.stream(Gzip, 100, 8, 32767) else {
+        fail("gzip history")
+    }
+    let (wire, _) = joined(Zstd)
+    let mut s = result.unwrap(scan_files.stream(Zstd, 100, 8, 4))
+    let mut out: Bytes = list.with_capacity(16)
+    let Error(WindowLimit(5)) = scan_files.decode(mut s, mut out, wire, true) else {
+        fail("second window")
+    }
+    assert(out == b"abc")
+    Ok(())
+}
+
+fn ordered(mut d: scan_files.Discovery) waits {
+    for expected in ["a/b", "a.txt", "z"] {
+        let Ok(Some(path)) = scan_files.next(mut d) else {
+            fail("missing file")
+        }
+        assert(path == expected)
+    }
+    let Ok(None) = scan_files.next(mut d) else {
+        fail("extra file")
+    }
+}
+
+@test
+fn recorded_walk() -> Result[(), ()] waits {
+    let mut d = scan_files
+        .replay([
+        Ok(std.dir.Entry(name: "a", kind: Directory)),
+        Ok(std.dir.Entry(name: "a/b", kind: File)),
+        Ok(std.dir.Entry(name: "a.txt", kind: File)),
+        Ok(std.dir.Entry(name: "link", kind: Symlink)),
+        Ok(std.dir.Entry(name: "pipe", kind: Other)),
+        Ok(std.dir.Entry(name: "z", kind: File)),
+    ])
+    ordered(mut d)
+    let mut failed = scan_files
+        .replay([
+        Error(std.dir.WalkError(path: "a", error: Io(NotFound))),
+        Ok(std.dir.Entry(name: "b", kind: File)),
+    ])
+    let Error(e) = scan_files.next(mut failed) else {
+        fail("lost listing refusal")
+    }
+    assert(e.path == "a")
+    let Io(NotFound) = e.error else {
+        fail("wrong listing refusal")
+    }
+    let Ok(Some(b)) = scan_files.next(mut failed) else {
+        fail("lost sibling after refusal")
+    }
+    assert(b == "b")
+    Ok(())
+}
+
+@test
+fn final_checks_and_empty_frames() -> Result[(), ()] {
+    let (wire, _) = joined(Gzip)
+    let n = list.len(wire)
+    let mut s = result.unwrap(scan_files.stream(Gzip, n, 8, 32768))
+    let mut got: Bytes = list.new()
+    feed(mut s, mut got, list.slice(wire, 0, n - 1), false)
+    assert(got == b"abchello")
+    let Error(GzipData(Checksum)) = scan_files.decode(mut s, mut got, b"\x01", true) else {
+        fail("bad final size committed")
+    }
+    let Error(Closed) = scan_files.decode(mut s, mut got, b"\x00", true) else {
+        fail("corrected trailer reopened stream")
+    }
+
+    let empty: List[
+        (scan_files.Format, Bytes),
+    ] = [
+        (Gzip, b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00"),
+        (Zstd, b"\x28\xb5\x2f\xfd\x20\x00\x01\x00\x00"),
+    ]
+    for (format, frame) in empty {
+        let mut stream = result.unwrap(scan_files.stream(format, 2 * list.len(frame), 0, 32768))
+        let mut out: Bytes = list.new()
+        feed(mut stream, mut out, frame, false)
+        feed(mut stream, mut out, frame, true)
+        assert(list.is_empty(out))
+    }
+    Ok(())
+}

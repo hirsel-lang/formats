@@ -1,0 +1,46 @@
+fn ordered(mut d: scan_files.Discovery) waits {
+    for expected in ["a/b", "a.txt", "z"] {
+        let Ok(Some(path)) = scan_files.next(mut d) else {
+            fail("missing file")
+        }
+        assert(path == expected)
+    }
+    let Ok(None) = scan_files.next(mut d) else {
+        fail("extra file")
+    }
+}
+
+pub fn main(root: Dir) -> Result[(), Exit] waits {
+    let mut name = string.with_capacity(40)
+    let d = result.unwrap(std.dir.create_temp(root, mut name))
+    result.unwrap(std.file.write(d, "z", b"last"))
+    result.unwrap(std.file.write(d, "a.txt", b"middle"))
+    result.unwrap(std.dir.create_dir(d, "a"))
+    result.unwrap(std.file.write(d, "a/b", b"first"))
+    result.unwrap(std.dir.create_link(d, result.unwrap(std.dir.component(b"link")), b"a"))
+    result.unwrap(std.dir.create_link(d, result.unwrap(std.dir.component(b"alias")), b"z"))
+    let mut original = std.dir.walk(d, None)
+    let mut entries: List[Result[std.dir.Entry, std.dir.WalkError]] = []
+    while let Some(take e) = result.unwrap(std.dir.next(mut original)) {
+        list.push(mut entries, Ok(take e))
+    }
+    let mut walk = scan_files.discover(d)
+    ordered(mut walk)
+    let mut f = result.unwrap(scan_files.open_regular(d, "z"))
+    let mut buf: Bytes = list.with_capacity(8)
+    let _ = result.unwrap(std.file.read_into(mut f, mut buf))
+    assert(buf == b"last")
+    result.unwrap(std.file.close(take f))
+    result.unwrap(std.file.remove(d, "z"))
+    result.unwrap(std.dir.create_link(d, result.unwrap(std.dir.component(b"z")), b"a.txt"))
+    let Error(Denied) = scan_files.open_regular(d, "z") else {
+        fail("followed a replacement link")
+    }
+    let Error(Denied) = scan_files.open_regular(d, "alias") else {
+        fail("opened symbolic link")
+    }
+    result.unwrap(std.dir.remove_all(root, name))
+    let mut recorded = scan_files.replay(take entries)
+    ordered(mut recorded)
+    Ok(())
+}

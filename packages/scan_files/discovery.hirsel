@@ -1,0 +1,44 @@
+type Source = Live(std.dir.Walker) | Recorded(List[Result[std.dir.Entry, std.dir.WalkError]])
+
+pub opaque type Discovery {
+    source: Source
+}
+
+/// Walk below root in preorder, with siblings in byte order.
+pub fn discover(root: Dir) -> Discovery {
+    Discovery(source: Live(std.dir.walk(root, None)))
+}
+
+/// Supply entries and listing errors in the order observed by the walk.
+pub fn replay(take entries: List[Result[std.dir.Entry, std.dir.WalkError]]) -> Discovery {
+    let mut pending = take entries
+    list.reverse(mut pending)
+    Discovery(source: Recorded(take pending))
+}
+
+fn entry(mut d: Discovery) -> Result[Option[std.dir.Entry], std.dir.WalkError] waits {
+    match d.source {
+        Live(mut w) => std.dir.next(mut w),
+        Recorded(mut rows) => match list.pop(mut rows) {
+            None => Ok(None),
+            Some(Ok(take e)) => Ok(Some(take e)),
+            Some(Error(take e)) => Error(take e),
+        },
+    }
+}
+
+/// Yield only regular file paths. After a listing error the walk can resume.
+pub fn next(mut d: Discovery) -> Result[Option[String], std.dir.WalkError] waits {
+    while let Some(take e) = entry(mut d)? {
+        if let std.dir.Entry(name: take path, kind: File) = take e {
+            return Ok(Some(take path))
+        }
+    }
+    Ok(None)
+}
+
+/// Pin one direct child of parent at use time, refusing links and special files.
+pub fn open_regular(parent: Dir, name: String) -> Result[HostFile, IoError] waits {
+    let component = std.dir.component(clone(string.as_bytes(name))) ?=> |_| Denied
+    std.dir.open_regular(parent, component)
+}

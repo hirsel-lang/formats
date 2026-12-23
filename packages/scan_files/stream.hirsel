@@ -1,0 +1,129 @@
+pub type Format: key = Gzip | Zstd
+
+pub type Error: key =
+    InputLimit
+    | OutputLimit
+    | WindowLimit(u64)
+    | Truncated
+    | GzipData(std.flate.FlateError)
+    | ZstdData(std.zstd.ZstdError)
+    | Closed
+
+type Decoder: send = Inflate(std.flate.Decoder) | Frames(std.zstd.Decoder)
+
+pub opaque type Stream: send {
+    decoder: Decoder,
+    input_left: u64,
+    output_left: u64,
+    boundary: bool,
+    closed: bool
+}
+
+/// Both byte budgets cover the entire stream. Gzip needs a fixed 32 KiB history.
+/// Zstd checks the declared window of each frame.
+pub fn stream(
+    format: Format,
+    max_input: u64,
+    max_output: u64,
+    max_window: u64,
+) -> Result[Stream, Error] {
+    let decoder: Decoder = match format {
+        Gzip => {
+            if max_window < 32768 {
+                return Error(WindowLimit(32768))
+            }
+            Inflate(std.flate.decoder(Gzip))
+        },
+        Zstd => Frames(std.zstd.decoder(max_window, max_output, None)),
+    }
+    Ok(Stream(
+        decoder: take decoder,
+        input_left: max_input,
+        output_left: max_output,
+        boundary: false,
+        closed: false,
+    ))
+}
+
+fn step(mut s: Stream, mut out: Bytes, input: Bytes, at: u64) -> Result[std.flate.Step, Error] {
+    match s.decoder {
+        Inflate(mut d) => {
+            match std.flate.decode_step_bounded(
+                mut d,
+                mut out,
+                input,
+                at,
+                list.len(input),
+                s.output_left,
+            ) {
+                Ok(p) => Ok(p),
+                Error(TooLarge) => Error(OutputLimit),
+                Error(e) => Error(GzipData(e)),
+            }
+        },
+        Frames(mut d) => {
+            match std.zstd.decode_step(mut d, mut out, input, at, list.len(input)) {
+                Ok(p) => Ok(p),
+                Error(TooLarge) => Error(OutputLimit),
+                Error(WindowTooLarge(n)) => Error(WindowLimit(n)),
+                Error(e) => Error(ZstdData(e)),
+            }
+        },
+    }
+}
+
+/// Append into spare capacity. On NeedOutput drain the buffer and resubmit
+/// the unconsumed suffix (even if empty) with the same eof flag. Only Done
+/// commits the stream. Done and errors seal it.
+pub fn decode(
+    mut s: Stream,
+    mut out: Bytes,
+    input: Bytes,
+    eof: bool,
+) -> Result[std.flate.Step, Error] {
+    if s.closed {
+        return Error(Closed)
+    }
+    s.closed = true
+    if list.len(input) > s.input_left {
+        return Error(InputLimit)
+    }
+    let start = list.len(out)
+    let mut at = 0u64
+    let mut stop: std.flate.Stop = NeedInput
+    loop {
+        if s.boundary {
+            if at == list.len(input) {
+                if eof {
+                    stop = Done
+                }
+                break
+            }
+            if let Inflate(mut d) = s.decoder {
+                std.flate.next_member(mut d)
+            }
+            s.boundary = false
+        }
+        let p = step(mut s, mut out, input, at)?
+        at += p.consumed
+        s.output_left -= p.produced
+        match p.stop {
+            Done => {
+                s.boundary = true
+            },
+            NeedOutput => {
+                stop = NeedOutput
+                break
+            },
+            NeedInput => {
+                if eof {
+                    return Error(Truncated)
+                }
+                break
+            },
+        }
+    }
+    s.input_left -= at
+    s.closed = stop == Done
+    Ok(std.flate.Step(consumed: at, produced: list.len(out) - start, stop: stop))
+}
