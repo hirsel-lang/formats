@@ -24,22 +24,6 @@ jobs:
       package-store: vendor
       checks: |
         (ulimit -n 1024 && hirsel run tools/scan_walk --frozen --package-store vendor)
-        work="$RUNNER_TEMP/consumer-check"
-        mkdir "$work"
-        git clone --quiet "$GITHUB_WORKSPACE" "$work/source"
-        git clone --quiet https://github.com/hirsel-lang/testing "$work/ci-testing"
-        git -C "$work/ci-testing" checkout --quiet 516edd8ed74a8e92c295a4a7864a60cb02273264
-        cd "$work"
-        hirsel run ci-testing/tools/consumer --frozen --dir . -- init source/examples/consumer
-        for p in cbor dotenv fasta ids ini jsonl plist schema_codegen; do
-          hirsel pack "source/packages/$p" --frozen --package-store source/vendor -o "consumer/$p.hpkg" > "consumer/${p^^}.pack"
-        done
-        hirsel run ci-testing/tools/consumer --frozen --dir consumer -- stage CBOR DOTENV FASTA IDS INI JSONL PLIST SCHEMA_CODEGEN
-        hirsel lock consumer --package-store source/vendor
-        hirsel build consumer --frozen --package-store source/vendor --set build.root_limit=268435456 -o check-consumer
-        ./check-consumer
-        hirsel audit consumer --frozen --package-store source/vendor --json > consumer/audit.json
-        hirsel run ci-testing/tools/consumer --frozen --dir consumer -- audit formats
       paths: |
         packages/cbor
         packages/csv
@@ -245,3 +229,41 @@ jobs:
         hirsel.ai/xml@2/tests/xmlconf_malformed_dtd_refusals
         hirsel.ai/xml@2/tests/xmlconf_syntax_refusals
         hirsel.ai/xml@2/tests/xml_contract
+
+  consumer:
+    name: packed consumer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: hirsel-lang/testing
+          ref: 83d31398269812a9f7840365d90351ae4df495cb
+          path: ci-testing
+          persist-credentials: false
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@cb2721d8d03a49262cef300103c831ff777bc34f
+        with:
+          seed: bootstrap-f6e2ac89
+          sha256: 2f310795e2eb3fce91500b24ed748910ea4832680ce69d81d5a9fe9891bf8eb1
+      - name: Run the packed consumer and check its authority
+        run: |
+          cp -r source/examples/consumer consumer
+          hirsel pack source/packages/cbor --frozen --package-store source/vendor -o consumer/cbor.hpkg > consumer/packed.txt
+          hirsel pack source/packages/dotenv --frozen --package-store source/vendor -o consumer/dotenv.hpkg >> consumer/packed.txt
+          hirsel pack source/packages/fasta --frozen --package-store source/vendor -o consumer/fasta.hpkg >> consumer/packed.txt
+          hirsel pack source/packages/ids --frozen --package-store source/vendor -o consumer/ids.hpkg >> consumer/packed.txt
+          hirsel pack source/packages/ini --frozen --package-store source/vendor -o consumer/ini.hpkg >> consumer/packed.txt
+          hirsel pack source/packages/jsonl --frozen --package-store source/vendor -o consumer/jsonl.hpkg >> consumer/packed.txt
+          hirsel pack source/packages/plist --frozen --package-store source/vendor -o consumer/plist.hpkg >> consumer/packed.txt
+          hirsel pack source/packages/schema_codegen --frozen --package-store source/vendor -o consumer/schema_codegen.hpkg >> consumer/packed.txt
+          cd consumer
+          hirsel add cbor.hpkg dotenv.hpkg fasta.hpkg ids.hpkg ini.hpkg jsonl.hpkg plist.hpkg schema_codegen.hpkg --package-store ../source/vendor
+          hirsel build . --frozen --package-store ../source/vendor --set build.root_limit=268435456 -o check-consumer
+          ./check-consumer
+          hirsel audit . --frozen --package-store ../source/vendor --json > audit.json
+          cd ..
+          hirsel run ci-testing/tools/consumer --frozen --dir consumer -- formats
