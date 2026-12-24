@@ -124,7 +124,7 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/tz@1", LockRow(
             kind: Member(
-                version: "1.3.0",
+                version: "1.3.1",
                 dir: "packages/tz",
             ),
             edges: ["std@1"],

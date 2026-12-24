@@ -55,7 +55,7 @@ pub fn version() -> String {
 pub fn embedded() -> Result[Database, Error] {
     let decoded: Result[Result[Bytes, std.flate.Error], Capacity] = bound bytes (5 * MAX_DATABASE) {
         let mut raw: Bytes = list.new()
-        match std.flate.decode(mut raw, Zlib, compressed_data(), MAX_DATABASE) {
+        match unpack(mut raw, MAX_DATABASE) {
             Ok(()) => Ok(take raw),
             Error(e) => Error(e),
         }
