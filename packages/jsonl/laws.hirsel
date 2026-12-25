@@ -85,3 +85,275 @@ fn boundaries_and_atomic_records() -> Result[(), ()] {
     assert(buf == b"0\n")
     Ok(())
 }
+
+fn reason_tag(r: jsonl.Reason) -> u64 {
+    match r {
+        Blank => 1,
+        LineLimit => 2,
+        DepthLimit => 3,
+        InvalidUtf8 => 4,
+        BareCr => 5,
+        Json(Syntax(_)) => 6,
+        Json(NotFinite(_)) => 7,
+        Json(Depth) => 8,
+        Json(_) => 9,
+        Closed => 10,
+    }
+}
+
+fn jsonl_fuzz_piece(at: u64) -> Bytes {
+    match at {
+        0 => b"null",
+        1 => b"true",
+        2 => b"false",
+        3 => b"0",
+        4 => b"-1.50e+2",
+        5 => b"\"hi\\n\\\"[\"",
+        6 => b"{\"a\":1,\"b\":[true,null]}",
+        7 => b"[1,2,3]",
+        8 => b"\n",
+        9 => b"\r\n",
+        10 => b"\r",
+        11 => b" ",
+        12 => b"\t",
+        13 => b"[[[[[]]]]]",
+        14 => b"{bad",
+        15 => b"1e999",
+        16 => b"\xff\xfe",
+        17 => b"\xef\xbb\xbf1",
+        18 => b"\x00",
+        _ => b"\"\xc3\xa9\xf0\x9f\x98\x80\"",
+    }
+}
+
+fn values_canonical_equal(a: List[json_value.JsonValue], b: List[json_value.JsonValue]) -> bool {
+    if list.len(a) != list.len(b) {
+        return false
+    }
+    for i in 0u64 .. list.len(a) {
+        if !json_value.equal(a[i], b[i]) {
+            return false
+        }
+    }
+    true
+}
+
+fn run_chunked_check(
+    input: Bytes,
+    opts: jsonl.Options,
+    mut rng: std.rand.Pcg,
+    one_byte: bool,
+) -> (Result[(), jsonl.Error], List[json_value.JsonValue]) {
+    let mut d = jsonl.decoder(opts)
+    let mut out: List[json_value.JsonValue] = list.new()
+    let mut at = 0u64
+    let mut res: Result[(), jsonl.Error] = Ok(())
+    while at < list.len(input) && result.is_ok(res) {
+        let step = if one_byte {
+            1u64
+        } else {
+            std.rand.below(mut rng, 9)
+        }
+        let end = order.min(at + step, list.len(input))
+        res = jsonl.feed(mut d, list.slice(input, at, end), mut out)
+        at = end
+    }
+    if result.is_ok(res) {
+        res = jsonl.finish(mut d, mut out)
+    }
+    // Decoder must now be permanently closed (both after finish and after error).
+    let saved_len = list.len(out)
+    let Error(e1) = jsonl.feed(mut d, b"1\n", mut out) else {
+        fail("closed JSONL decoder accepted feed")
+    }
+    assert(reason_tag(e1.reason) == 10 && list.len(out) == saved_len)
+    let Error(e2) = jsonl.finish(mut d, mut out) else {
+        fail("closed JSONL decoder accepted finish")
+    }
+    assert(reason_tag(e2.reason) == 10 && list.len(out) == saved_len)
+    (take res, take out)
+}
+
+fn check_jsonl_invariance(input: Bytes, opts: jsonl.Options, mut rng: std.rand.Pcg) {
+    let mut whole_d = jsonl.decoder(opts)
+    let mut whole_out: List[json_value.JsonValue] = list.new()
+    let whole_res = match jsonl.feed(mut whole_d, input, mut whole_out) {
+        Ok(()) => jsonl.finish(mut whole_d, mut whole_out),
+        Error(take e) => Error(take e),
+    }
+
+    let (rand_res, rand_out) = run_chunked_check(input, opts, mut rng, false)
+    let (byte_res, byte_out) = run_chunked_check(input, opts, mut rng, true)
+
+    assert(values_canonical_equal(whole_out, rand_out))
+    assert(values_canonical_equal(whole_out, byte_out))
+    match (whole_res, rand_res, byte_res) {
+        (Ok(()), Ok(()), Ok(())) => {
+            // Canonical encode -> decode roundtrip oracle.
+            let encoded = result.unwrap(jsonl.encode(whole_out, opts))
+            let back = result.unwrap(jsonl.decode(encoded, opts))
+            assert(values_canonical_equal(whole_out, back))
+        },
+        (Error(e0), Error(e1), Error(e2)) => {
+            assert(e0.line == e1.line && e0.line == e2.line)
+            assert(reason_tag(e0.reason) == reason_tag(e1.reason))
+            assert(reason_tag(e0.reason) == reason_tag(e2.reason))
+        },
+        _ => fail("JSONL chunk split changed accept/reject outcome"),
+    }
+}
+
+/// bug: Chunk boundary splits change framing, blank-line handling, error line/reason, or
+/// partial-prefix retention, or accepted streams fail canonical encode->decode roundtrip.
+/// oracle: 3-way differential equivalence (whole vs random chunks vs 1-byte chunks) across
+/// 350 raw PRNG byte streams and 350 grammar-guided multi-line streams under both blank modes.
+@test
+fn fuzz_chunk_invariance_and_differential_oracle() -> Result[(), ()] {
+    let mut rng = std.rand.new(0x150a1002u64, 0x51a7u64)
+
+    for i in 0u64 .. 350u64 {
+        let len = std.rand.below(mut rng, 96)
+        let mut raw: Bytes = list.with_capacity(len)
+        for _ in 0u64 .. len {
+            list.push(mut raw, int.narrow(std.rand.below(mut rng, 256)))
+        }
+        let opts = jsonl.Options(
+            line_bytes: 32 + std.rand.below(mut rng, 96),
+            depth: 1 + std.rand.below(mut rng, 6),
+            skip_blank: i % 2 == 0,
+        )
+        check_jsonl_invariance(raw, opts, mut rng)
+    }
+
+    for i in 0u64 .. 350u64 {
+        let count = 1 + std.rand.below(mut rng, 18)
+        let mut raw: Bytes = list.new()
+        for _ in 0u64 .. count {
+            list.append(mut raw, jsonl_fuzz_piece(std.rand.below(mut rng, 20)))
+        }
+        let opts = jsonl.Options(
+            line_bytes: 24 + std.rand.below(mut rng, 128),
+            depth: 1 + std.rand.below(mut rng, 6),
+            skip_blank: i % 2 == 0,
+        )
+        check_jsonl_invariance(raw, opts, mut rng)
+    }
+    Ok(())
+}
+
+fn make_deep_array_value(depth: u64) -> json_value.JsonValue {
+    let mut v = json_value.null()
+    for _ in 0u64 .. depth {
+        let mut xs: List[json_value.JsonValue] = list.new()
+        list.push(mut xs, take v)
+        v = Array(take xs)
+    }
+    take v
+}
+
+/// bug: Deep lines bypass the hard 128-depth cap, unbounded lines buffer past `line_bytes`,
+/// or `jsonl.write` stack-overflows / mutates `out` on programmatic deep or expanding trees.
+/// oracle: Bounded-memory checks under `bound bytes` and exact boundary error assertions.
+@test
+fn adversarial_bombs_depth_line_limit_and_writer_bounds() -> Result[(), ()] {
+    // 1. Deep lines (129, 256, 512) must fail DepthLimit even when options.depth > 128.
+    for depth in [129u64, 256u64, 512u64] {
+        let mut line: Bytes = list.with_capacity(depth * 2 + 1)
+        for _ in 0u64 .. depth {
+            list.push(mut line, b'[')
+        }
+        for _ in 0u64 .. depth {
+            list.push(mut line, b']')
+        }
+        list.push(mut line, b'\n')
+        let opts = jsonl.Options(line_bytes: 4096, depth: 500, skip_blank: false)
+        let Ok(Error(e)) = (
+            bound bytes (65536) {
+                jsonl.decode(line, opts)
+            }
+        ) else {
+            fail("deep JSONL line did not return DepthLimit within 64 KiB")
+        }
+        assert(e.line == 1 && reason_tag(e.reason) == 3)
+    }
+
+    // 2. Unbounded line without LF streamed in chunks must fail LineLimit within 4 KiB.
+    let mut chunk: Bytes = list.with_capacity(256)
+    for _ in 0u64 .. 256u64 {
+        list.push(mut chunk, b'1')
+    }
+    let tight = jsonl.Options(line_bytes: 128, depth: 128, skip_blank: false)
+    let Ok(Error(e)) = (
+        bound bytes (4096) {
+            let mut d = jsonl.decoder(tight)
+            let mut out: List[json_value.JsonValue] = list.new()
+            let mut res: Result[(), jsonl.Error] = Ok(())
+            for _ in 0u64 .. 200u64 {
+                if result.is_ok(res) {
+                    res = jsonl.feed(mut d, chunk, mut out)
+                }
+            }
+            take res
+        }
+    ) else {
+        fail("streaming oversized JSONL line did not trip LineLimit within 4 KiB")
+    }
+    assert(e.line == 1 && reason_tag(e.reason) == 2)
+
+    // 3. Programmatic deep JsonValue and control-escape-expanding string in jsonl.write.
+    let mut sink: Bytes = list.new()
+    list.append(mut sink, b"keep\n")
+    let deep_val = make_deep_array_value(130)
+    let Error(
+        w_deep,
+    ) = jsonl.write(
+        mut sink,
+        deep_val,
+        jsonl.Options(line_bytes: 4096, depth: 500, skip_blank: false),
+        7,
+    ) else {
+        fail("jsonl.write accepted depth-130 programmatic value")
+    }
+    assert(w_deep.line == 7 && reason_tag(w_deep.reason) == 3 && sink == b"keep\n")
+
+    let mut nul_str = string.new()
+    for _ in 0u64 .. 30u64 {
+        string.push(mut nul_str, "\u{0}")
+    }
+    let Error(
+        w_expand,
+    ) = jsonl.write(
+        mut sink,
+        json_value.from_str(nul_str),
+        jsonl.Options(line_bytes: 64, depth: 128, skip_blank: false),
+        8,
+    ) else {
+        fail("jsonl.write accepted control-escaped string exceeding line_bytes")
+    }
+    assert(w_expand.line == 8 && reason_tag(w_expand.reason) == 2 && sink == b"keep\n")
+
+    // 4. Zero depth (scalars ok, containers rejected), zero line_bytes, trailing CR, BOM.
+    let zero_depth = jsonl.Options(line_bytes: 64, depth: 0, skip_blank: false)
+    assert(list.len(result.unwrap(jsonl.decode(b"123\n\"ok\"\ntrue\n", zero_depth))) == 3)
+    let Error(zd_err) = jsonl.decode(b"[]\n", zero_depth) else {
+        fail("depth 0 accepted empty array")
+    }
+    assert(reason_tag(zd_err.reason) == 3)
+
+    let zero_len = jsonl.Options(line_bytes: 0, depth: 128, skip_blank: false)
+    let Error(zl_err) = jsonl.decode(b"1\n", zero_len) else {
+        fail("line_bytes 0 accepted 1-byte line")
+    }
+    assert(reason_tag(zl_err.reason) == 2)
+
+    let Error(eof_cr) = jsonl.decode(b"1\n\r", jsonl.defaults()) else {
+        fail("trailing CR at EOF was accepted")
+    }
+    assert(eof_cr.line == 2 && reason_tag(eof_cr.reason) == 5)
+
+    let Error(bom_err) = jsonl.decode(b"\xef\xbb\xbf1\n", jsonl.defaults()) else {
+        fail("UTF-8 BOM in JSONL was accepted")
+    }
+    assert(bom_err.line == 1 && reason_tag(bom_err.reason) == 6)
+    Ok(())
+}

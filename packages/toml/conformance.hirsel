@@ -593,3 +593,380 @@ fn text_run_boundaries() -> Result[(), ()] {
     }
     Ok(())
 }
+
+fn toml_fuzz_token(at: u64) -> Bytes {
+    match at {
+        0 => b"a",
+        1 => b"b",
+        2 => b" = ",
+        3 => b".",
+        4 => b"[",
+        5 => b"]",
+        6 => b"[[",
+        7 => b"]]",
+        8 => b"{",
+        9 => b"}",
+        10 => b",",
+        11 => b"\n",
+        12 => b"\r\n",
+        13 => b"\r",
+        14 => b" ",
+        15 => b"\t",
+        16 => b"# comment",
+        17 => b"\"",
+        18 => b"\"\"\"",
+        19 => b"'",
+        20 => b"'''",
+        21 => b"\\",
+        22 => b"\\n",
+        23 => b"\\u0041",
+        24 => b"\\uD800",
+        25 => b"\\U00110000",
+        26 => b"\\U0001F600",
+        27 => b"\\ ",
+        28 => b"true",
+        29 => b"false",
+        30 => b"0",
+        31 => b"-0.0",
+        32 => b"+inf",
+        33 => b"-nan",
+        34 => b"9223372036854775808",
+        35 => b"-9223372036854775808",
+        36 => b"0x7f_ff",
+        37 => b"0o77",
+        38 => b"0b1010",
+        39 => b"1e309",
+        40 => b"1979-05-27T07:32:00Z",
+        41 => b"1979-05-27 07:32:00.999999999-00:00",
+        42 => b"23:59:60",
+        43 => b"2024-02-29",
+        44 => b"\xef\xbb\xbf",
+        45 => b"\x00",
+        46 => b"\x80\xff",
+        _ => b"\"a.b\"",
+    }
+}
+
+fn verify_toml_roundtrip_if_valid(input: Bytes, budget: toml.Limits) {
+    let Ok(doc) = toml.parse(input, budget) else {
+        return
+    }
+    let mut first: Bytes = list.new()
+    result.unwrap(toml.serialize(mut first, doc, budget))
+    let Ok(back) = toml.parse(first, budget) else {
+        refuse_round("fuzz valid input failed to re-parse after serialize", take first)
+    }
+    if !result.unwrap(toml.equal(doc, back, budget.steps)) {
+        refuse_round("fuzz valid input tree drifted after roundtrip", take first)
+    }
+    let mut second: Bytes = list.new()
+    result.unwrap(toml.serialize(mut second, back, budget))
+    if first != second {
+        refuse_round("TOML serializer output was not idempotent", take second)
+    }
+}
+
+/// bug: Arbitrary or adversarial TOML bytes trigger a panic, OOB read, infinite loop, or
+/// produce a parsed document whose serialized output fails to roundtrip idempotently.
+/// oracle: Total error/value parsing across 400 raw PRNG byte streams, 500 grammar-guided
+/// token streams, prefix truncations, and 200 mutations, with canonical roundtrip check.
+@test
+fn fuzz_arbitrary_and_grammar_toml_never_panic_and_roundtrip() -> Result[(), ()] {
+    let mut rng = std.rand.new(0x7011a5500001u64, 0x51a7u64)
+    let budget = toml.Limits(byte_limit: 65536, depth: 64, steps: 2000000)
+
+    // 400 arbitrary raw PRNG byte streams (with optional UTF-8 BOM prefix).
+    for i in 0u64 .. 400u64 {
+        let len = std.rand.below(mut rng, 192)
+        let mut raw: Bytes = list.with_capacity(len + 3)
+        if i % 5 == 0 {
+            list.append(mut raw, b"\xef\xbb\xbf")
+        }
+        for _ in 0u64 .. len {
+            list.push(mut raw, int.narrow(std.rand.below(mut rng, 256)))
+        }
+        verify_toml_roundtrip_if_valid(raw, budget)
+    }
+
+    // 500 grammar-guided adversarial TOML token streams.
+    for _ in 0u64 .. 500u64 {
+        let tokens = 1 + std.rand.below(mut rng, 32)
+        let mut raw: Bytes = list.new()
+        for _ in 0u64 .. tokens {
+            list.append(mut raw, toml_fuzz_token(std.rand.below(mut rng, 48)))
+        }
+        verify_toml_roundtrip_if_valid(raw, budget)
+    }
+
+    // Prefix truncations and 200 random mutations of rich valid TOML documents.
+    let seeds: List[
+        Bytes,
+    ] = [
+        b"a = 1\nb = [1, 2, { x = \"hi\\n\", y = -0.0 }]\n[[arr]]\nd = 2024-02-29T23:59:60.123456789-07:30\n[[arr]]\ns = '''\nraw\\n'''''\n",
+        b"[a.b]\n\"k.1\" = \"\"\"\nline1\n\"\"\\\"end\"\"\"\n[a]\nc.d = [inf, -inf, nan, -9223372036854775808]\n",
+    ]
+    for seed in seeds {
+        verify_toml_roundtrip_if_valid(seed, budget)
+        for cut in 0u64 .. list.len(seed) {
+            let mut prefix: Bytes = list.with_capacity(cut)
+            list.append(mut prefix, list.slice(seed, 0, cut))
+            verify_toml_roundtrip_if_valid(prefix, budget)
+        }
+    }
+    for i in 0u64 .. 200u64 {
+        let base = seeds[i % list.len(seeds)]
+        let mut mutated: Bytes = list.with_capacity(list.len(base))
+        list.append(mut mutated, base)
+        let flips = 1 + std.rand.below(mut rng, 4)
+        for _ in 0u64 .. flips {
+            let pos = std.rand.below(mut rng, list.len(mutated))
+            let bit: u8 = int.narrow(1u64 << std.rand.below(mut rng, 8))
+            mutated[pos] = mutated[pos] ^ bit
+        }
+        verify_toml_roundtrip_if_valid(mutated, budget)
+    }
+    Ok(())
+}
+
+fn bytes_from(raw: Bytes) -> Bytes {
+    let mut out: Bytes = list.with_capacity(list.len(raw))
+    list.append(mut out, raw)
+    out
+}
+
+fn repeat_bytes(piece: Bytes, count: u64) -> Bytes {
+    let mut out: Bytes = list.with_capacity(list.len(piece) * count)
+    for _ in 0u64 .. count {
+        list.append(mut out, piece)
+    }
+    out
+}
+
+/// bug: Deeply nested arrays/inline-tables/dotted-keys/headers bypass depth limits or blow
+/// memory, serializer ignores byte_limit inside inline tables/flat arrays, or edge-case
+/// escapes/dates/numbers/redefinitions/multiline-quotes are mis-parsed or fail roundtrip.
+/// oracle: Depth limit enforcement under `bound bytes`, tight `ByteLimit` enforcement under
+/// `bound bytes`, TOML 1.0.0 error-class assertions, and tricky multiline string roundtrips.
+@test
+fn adversarial_depth_redefinition_escape_and_limit_bombs() -> Result[(), ()] {
+    let budget = toml.limits()
+    let depths: List[u64] = [65, 128, 256]
+
+    // 1. Deep nesting across all 5 syntactic constructs must hit Error(Depth(_)) with bounded memory.
+    for d in depths {
+        // Nested arrays: a = [[[...]]]
+        let mut arr_bomb = bytes_from(b"a = ")
+        list.append(mut arr_bomb, repeat_bytes(b"[", d))
+        list.append(mut arr_bomb, b"1")
+        list.append(mut arr_bomb, repeat_bytes(b"]", d))
+        let Ok(Error(Depth(_))) = (
+            bound bytes (131072) {
+                toml.parse(arr_bomb, budget)
+            }
+        ) else {
+            fail("TOML deep array bomb did not hit Depth cleanly within 128 KiB")
+        }
+
+        // Nested inline tables: a = {a={a=...}}
+        let mut tbl_bomb = bytes_from(b"a = ")
+        list.append(mut tbl_bomb, repeat_bytes(b"{a=", d))
+        list.append(mut tbl_bomb, b"1")
+        list.append(mut tbl_bomb, repeat_bytes(b"}", d))
+        let Ok(Error(Depth(_))) = (
+            bound bytes (131072) {
+                toml.parse(tbl_bomb, budget)
+            }
+        ) else {
+            fail("TOML deep inline table bomb did not hit Depth cleanly within 128 KiB")
+        }
+
+        // Deep dotted key: a.a.a... = 1
+        let mut dot_bomb: Bytes = repeat_bytes(b"a.", d)
+        list.append(mut dot_bomb, b"z = 1\n")
+        let Ok(Error(Depth(_))) = (
+            bound bytes (131072) {
+                toml.parse(dot_bomb, budget)
+            }
+        ) else {
+            fail("TOML deep dotted key bomb did not hit Depth cleanly within 128 KiB")
+        }
+
+        // Deep table header: [a.a.a...]
+        let mut hdr_bomb = bytes_from(b"[")
+        list.append(mut hdr_bomb, repeat_bytes(b"a.", d))
+        list.append(mut hdr_bomb, b"z]\n")
+        let Ok(Error(Depth(_))) = (
+            bound bytes (131072) {
+                toml.parse(hdr_bomb, budget)
+            }
+        ) else {
+            fail("TOML deep header bomb did not hit Depth cleanly within 128 KiB")
+        }
+
+        // Deep array-of-tables header: [[a.a.a...]]
+        let mut aot_bomb = bytes_from(b"[[")
+        list.append(mut aot_bomb, repeat_bytes(b"a.", d))
+        list.append(mut aot_bomb, b"z]]\n")
+        let Ok(Error(Depth(_))) = (
+            bound bytes (131072) {
+                toml.parse(aot_bomb, budget)
+            }
+        ) else {
+            fail("TOML deep array-of-tables bomb did not hit Depth cleanly within 128 KiB")
+        }
+    }
+
+    // 2. Serializer ByteLimit inside inline tables and flat arrays must stop early (not OOM).
+    let mut big_inline = bytes_from(b"x = [1, { ")
+    for i in 0u64 .. 200u64 {
+        if i > 0 {
+            list.append(mut big_inline, b", ")
+        }
+        list.append(mut big_inline, b"k")
+        list.push(mut big_inline, b'0' + int.narrow(i / 100))
+        list.push(mut big_inline, b'0' + int.narrow((i / 10) % 10))
+        list.push(mut big_inline, b'0' + int.narrow(i % 10))
+        list.append(mut big_inline, b" = \"0123456789abcdef\"")
+    }
+    list.append(mut big_inline, b" }]\n")
+    let inline_doc = result.unwrap(toml.parse(big_inline, budget))
+    let tight = toml.Limits(byte_limit: 128, depth: 64, steps: 2000000)
+    let Ok(Error(ByteLimit)) = (
+        bound bytes (4096) {
+            let mut out: Bytes = list.new()
+            toml.serialize(mut out, inline_doc, tight)
+        }
+    ) else {
+        fail("TOML serialize of large inline table did not enforce ByteLimit within 4 KiB")
+    }
+
+    let mut big_flat_arr = bytes_from(b"x = [1, { a = [")
+    for i in 0u64 .. 600u64 {
+        if i > 0 {
+            list.append(mut big_flat_arr, b", ")
+        }
+        list.append(mut big_flat_arr, b"123456789")
+    }
+    list.append(mut big_flat_arr, b"] }]\n")
+    let flat_arr_doc = result.unwrap(toml.parse(big_flat_arr, budget))
+    let Ok(Error(ByteLimit)) = (
+        bound bytes (4096) {
+            let mut out: Bytes = list.new()
+            toml.serialize(mut out, flat_arr_doc, tight)
+        }
+    ) else {
+        fail("TOML serialize of large flat array did not enforce ByteLimit within 4 KiB")
+    }
+
+    // 3. Surrogate & invalid unicode escapes must fail with InvalidEscape.
+    let bad_escapes: List[
+        Bytes,
+    ] = [
+        b"a = \"\\uD800\"\n",
+        b"a = \"\\uDFFF\"\n",
+        b"a = \"\\U0000D800\"\n",
+        b"a = \"\\U00110000\"\n",
+        b"a = \"\\UFFFFFFFF\"\n",
+        b"a = \"\\x41\"\n",
+        b"a = \"\"\"\\ \t x\"\"\"\n",
+    ]
+    for raw in bad_escapes {
+        let Error(InvalidEscape(_)) = toml.parse(raw, budget) else {
+            fail("TOML bad escape did not return InvalidEscape")
+        }
+    }
+
+    // 4. Bare CR, NUL, invalid UTF-8, invalid dates/times/offsets, number ranges, redefinitions.
+    let bad_syntax: List[
+        Bytes,
+    ] = [
+        b"a = \"hi\r\"\n",
+        b"a = 'hi\r'\n",
+        b"a = '''hi\r'''\n",
+        b"a = 1 # bad\rcomment\n",
+        b"a = 1 # bad\x00comment\n",
+        b"a = \"\x00\"\n",
+        b"a = 1900-02-29\n",
+        b"a = 2024-02-30\n",
+        b"a = 2024-13-01\n",
+        b"a = 24:00:00\n",
+        b"a = 23:60:00\n",
+        b"a = 23:59:61\n",
+        b"a = 2024-01-01T00:00:00+24:00\n",
+        b"a = 2024-01-01T00:00:00+00:60\n",
+        b"a = +0x1\n",
+        b"a = -0b1\n",
+        b"a = 01\n",
+        b"a = 1__0\n",
+        b"a = 1._0\n",
+    ]
+    for raw in bad_syntax {
+        let Error(Syntax(_)) = toml.parse(raw, budget) else {
+            fail("TOML invalid syntax input did not return Syntax")
+        }
+    }
+    let bad_ranges: List[
+        Bytes,
+    ] = [
+        b"a = 9223372036854775808\n",
+        b"a = -9223372036854775809\n",
+        b"a = 0x8000000000000000\n",
+        b"a = 1e309\n",
+        b"a = -1e309\n",
+    ]
+    for raw in bad_ranges {
+        let Error(NumberRange(_)) = toml.parse(raw, budget) else {
+            fail("TOML out-of-range number did not return NumberRange")
+        }
+    }
+    let bad_redefs: List[
+        Bytes,
+    ] = [
+        b"a = { b = 1 }\na.c = 2\n",
+        b"a.b = 1\n[a]\nc = 2\n",
+        b"[a.b]\nx = 1\n[a]\nb.y = 2\n",
+        b"a = []\n[[a]]\n",
+        b"[[a]]\nb = 1\n[a]\nc = 2\n",
+    ]
+    for raw in bad_redefs {
+        let Error(Redefined(_)) = toml.parse(raw, budget) else {
+            fail("TOML redefinition did not return Redefined")
+        }
+    }
+
+    // 5. Tricky multiline strings with trailing quotes/backslashes/newlines must roundtrip.
+    let tricky_strings: List[
+        String,
+    ] = [
+        "\n\"",
+        "\n\"\"",
+        "\n\"\"\"",
+        "\n\"\"\"\"",
+        "\n\"\"\"\"\"",
+        "\n'",
+        "\n''",
+        "\n'''",
+        "\n''''",
+        "\n'''''",
+        "\n\\",
+        "\n'''\\",
+        "\n\"\"\"'''\\",
+        "\r\n\"\"",
+        "\n\"\"\"'''''\r\n\"\"",
+        "\"\"\"\"\"",
+        "'''''",
+    ]
+    for s in tricky_strings {
+        let mut doc = toml.new()
+        let _ = option.unwrap(toml.insert(mut doc, 0, string.from("s"), Text(string.from(s))))
+        let mut encoded: Bytes = list.new()
+        result.unwrap(toml.serialize(mut encoded, doc, budget))
+        let Ok(back) = toml.parse(encoded, budget) else {
+            refuse_round("tricky string failed to re-parse", take encoded)
+        }
+        if !result.unwrap(toml.equal(doc, back, budget.steps)) {
+            refuse_round("tricky string changed value on roundtrip", take encoded)
+        }
+    }
+    Ok(())
+}

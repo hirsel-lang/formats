@@ -1414,3 +1414,286 @@ fn large_csv_streaming_parity_and_bounded_memory() -> Result[(), ()] {
     )?
     Ok(())
 }
+
+fn csv_fuzz_piece(at: u64) -> Bytes {
+    match at {
+        0 => b",",
+        1 => b";",
+        2 => b"\t",
+        3 => b"|",
+        4 => b"\"",
+        5 => b"\"\"",
+        6 => b"\n",
+        7 => b"\r\n",
+        8 => b"\r",
+        9 => b"a",
+        10 => b"0042",
+        11 => b" ",
+        12 => b"\"a,b\"",
+        13 => b"\"x\"\"y\"",
+        14 => b"\"line1\r\nline2\"",
+        15 => b"\x00",
+        16 => b"\xff",
+        17 => b"\xc3\xa9",
+        18 => b"\xef\xbb\xbf",
+        _ => b"\"\"",
+    }
+}
+
+fn run_csv_chunked(
+    raw: Bytes,
+    d: csv.Dialect,
+    caps: csv.Limits,
+    mut rng: std.rand.Pcg,
+    one_byte: bool,
+) -> (Result[(), csv.ReadError], List[csv.Row]) {
+    let mut r = csv.reader(d, caps)
+    let mut out: List[csv.Row] = list.new()
+    let mut at = 0u64
+    let mut res: Result[(), csv.ReadError] = Ok(())
+    while at < list.len(raw) && result.is_ok(res) {
+        let step = if one_byte {
+            1u64
+        } else {
+            std.rand.below(mut rng, 9)
+        }
+        let end = order.min(at + step, list.len(raw))
+        res = csv.feed(mut r, list.slice(raw, at, end), mut out)
+        at = end
+    }
+    if result.is_ok(res) {
+        res = csv.finish(mut r, mut out)
+    }
+    // Fail-closed invariant after finish or any error.
+    let saved = list.len(out)
+    assert(csv.feed(mut r, b"a,b\n", mut out) == Error(Finished))
+    assert(csv.finish(mut r, mut out) == Error(Finished))
+    assert(list.len(out) == saved)
+    (take res, take out)
+}
+
+fn check_csv_differential(raw: Bytes, d: csv.Dialect, caps: csv.Limits, mut rng: std.rand.Pcg) {
+    let _ = csv.detect(raw)
+
+    let mut whole_r = csv.reader(d, caps)
+    let mut whole_out: List[csv.Row] = list.new()
+    let whole_res = match csv.feed(mut whole_r, raw, mut whole_out) {
+        Ok(()) => csv.finish(mut whole_r, mut whole_out),
+        Error(e) => Error(e),
+    }
+
+    let (rand_res, rand_out) = run_csv_chunked(raw, d, caps, mut rng, false)
+    let (byte_res, byte_out) = run_csv_chunked(raw, d, caps, mut rng, true)
+
+    assert(whole_res == rand_res && whole_res == byte_res)
+    assert(whole_out == rand_out && whole_out == byte_out)
+
+    if result.is_ok(whole_res) {
+        // Verify cell spans against raw input and writer -> reader roundtrip.
+        let mut rewritten = string.new()
+        let mut w = csv.writer(d)
+        for row_idx in 0u64 .. list.len(whole_out) {
+            let row = whole_out[row_idx]
+            assert(row.row == row_idx + 1)
+            for col_idx in 0u64 .. list.len(row.cells) {
+                let cell = row.cells[col_idx]
+                assert(cell.row == row.row && cell.column == col_idx + 1)
+                let mut decoded = string.new()
+                result
+                    .unwrap(csv.field_text(
+                    raw,
+                    csv.Field(span: cell.span, quoted: cell.quoted),
+                    mut decoded,
+                ))
+                assert(decoded == cell.value)
+                csv.field(mut w, mut rewritten, cell.value)
+            }
+            csv.end(mut w, mut rewritten)
+        }
+        let back = result.unwrap(csv.rows(string.as_bytes(rewritten), d, csv.default_limits()))
+        assert(list.len(back) == list.len(whole_out))
+        for i in 0u64 .. list.len(whole_out) {
+            assert(list.len(back[i].cells) == list.len(whole_out[i].cells))
+            for j in 0u64 .. list.len(whole_out[i].cells) {
+                assert(back[i].cells[j].value == whole_out[i].cells[j].value)
+            }
+        }
+    }
+}
+
+/// bug: Arbitrary or adversarial CSV inputs panic, desynchronize chunked vs whole-buffer
+/// streaming (`rows`/`feed`/`finish`), corrupt cumulative spans, or fail writer roundtrip.
+/// oracle: 3-way differential parity (whole vs random chunks vs 1-byte chunks) across 350 raw
+/// PRNG inputs and 350 grammar-guided inputs, plus `field_text` span and writer roundtrip.
+@test
+fn fuzz_record_reader_detect_and_chunk_invariance() -> Result[(), ()] {
+    let mut rng = std.rand.new(0xc5f00001u64, 0x51a7u64)
+    let delims: List[u8] = [44u8, 9u8, 59u8, 124u8]
+
+    for i in 0u64 .. 350u64 {
+        let len = std.rand.below(mut rng, 96)
+        let mut raw: Bytes = list.with_capacity(len)
+        for _ in 0u64 .. len {
+            list.push(mut raw, int.narrow(std.rand.below(mut rng, 256)))
+        }
+        let d = dialect(delims[i % 4], i % 2 == 0)
+        let caps = csv.Limits(
+            max_rows: 16,
+            max_columns: 16,
+            max_field_bytes: 128,
+            max_total_bytes: 1024,
+        )
+        check_csv_differential(raw, d, caps, mut rng)
+    }
+
+    for i in 0u64 .. 350u64 {
+        let count = 1 + std.rand.below(mut rng, 24)
+        let mut raw: Bytes = list.new()
+        for _ in 0u64 .. count {
+            list.append(mut raw, csv_fuzz_piece(std.rand.below(mut rng, 20)))
+        }
+        let d = dialect(delims[i % 4], i % 2 == 0)
+        let caps = csv.Limits(
+            max_rows: 16,
+            max_columns: 16,
+            max_field_bytes: 128,
+            max_total_bytes: 2048,
+        )
+        check_csv_differential(raw, d, caps, mut rng)
+    }
+    Ok(())
+}
+
+fn random_csv_cell(mut rng: std.rand.Pcg) -> String {
+    let parts = std.rand.below(mut rng, 6)
+    let mut out = string.new()
+    for _ in 0u64 .. parts {
+        let p = match std.rand.below(mut rng, 16) {
+            0 => "a",
+            1 => "0042",
+            2 => ",",
+            3 => ";",
+            4 => "\t",
+            5 => "|",
+            6 => "\"",
+            7 => "\"\"",
+            8 => "\n",
+            9 => "\r",
+            10 => "\r\n",
+            11 => " ",
+            12 => "\u{0}",
+            13 => "é",
+            14 => "😀",
+            _ => "\u{feff}",
+        }
+        string.push(mut out, p)
+    }
+    take out
+}
+
+/// bug: Random tables with edge characters fail writer->reader roundtrip across dialects, or
+/// zero/tight limits allow unbounded allocation or fail to stop cleanly.
+/// oracle: 180 random tables across 6 dialects checked against both low-level `record` and
+/// streaming `Reader`, plus zero-limit and bounded-memory assertions.
+@test
+fn fuzz_random_tables_writer_roundtrip_and_limit_matrix() -> Result[(), ()] {
+    let mut rng = std.rand.new(0xc5f00002u64, 0x51a7u64)
+    let dialects: List[
+        csv.Dialect,
+    ] = [
+        dialect(44, false),
+        dialect(44, true),
+        dialect(59, false),
+        dialect(59, true),
+        dialect(9, false),
+        dialect(124, true),
+    ]
+
+    for i in 0u64 .. 180u64 {
+        let d = dialects[i % list.len(dialects)]
+        let nrows = std.rand.below(mut rng, 8)
+        let mut table: List[List[String]] = list.new()
+        for _ in 0u64 .. nrows {
+            let ncols = std.rand.below(mut rng, 6)
+            let mut row: List[String] = list.new()
+            for _ in 0u64 .. ncols {
+                list.push(mut row, random_csv_cell(mut rng))
+            }
+            list.push(mut table, take row)
+        }
+        let encoded = result.unwrap(write_rows(table, d))
+        let raw = string.as_bytes(encoded)
+        holds(read_is(raw, d, table), "random table failed record roundtrip")?
+        let parsed = result.unwrap(stream_rows_by_step(raw, d, csv.default_limits(), 5))
+        holds(list.len(parsed) == list.len(table), "random table row count mismatch")?
+        for r in 0u64 .. list.len(table) {
+            holds(
+                list.len(parsed[r].cells) == list.len(table[r]),
+                "random table col count mismatch",
+            )?
+            for c in 0u64 .. list.len(table[r]) {
+                holds(parsed[r].cells[c].value == table[r][c], "random table cell value mismatch")?
+            }
+        }
+    }
+
+    // Zero limits and bounded memory enforcement.
+    let d = dialect(44, false)
+    let zero_rows = csv.Limits(max_rows: 0, max_columns: 8, max_field_bytes: 8, max_total_bytes: 64)
+    holds(csv.rows(b"", d, zero_rows) == Ok(list.new()), "zero max_rows accepts empty input")?
+    holds(csv.rows(b"\n", d, zero_rows) == Error(RowLimit(0)), "zero max_rows rejects blank line")?
+
+    let zero_cols = csv.Limits(max_rows: 8, max_columns: 0, max_field_bytes: 8, max_total_bytes: 64)
+    holds(result.is_ok(csv.rows(b"\n", d, zero_cols)), "zero max_columns accepts zero-field row")?
+    holds(
+        csv.rows(b"\"\"\n", d, zero_cols) == Error(ColumnLimit(0)),
+        "zero max_columns rejects sole empty field",
+    )?
+
+    let zero_field = csv.Limits(
+        max_rows: 8,
+        max_columns: 8,
+        max_field_bytes: 0,
+        max_total_bytes: 64,
+    )
+    holds(
+        result.is_ok(csv.rows(b",\"\"\n", d, zero_field)),
+        "zero max_field_bytes accepts empty fields",
+    )?
+    holds(
+        csv.rows(b"a\n", d, zero_field) == Error(FieldBytesLimit(0)),
+        "zero max_field_bytes rejects 1-byte field",
+    )?
+
+    let zero_total = csv.Limits(max_rows: 8, max_columns: 8, max_field_bytes: 8, max_total_bytes: 0)
+    holds(
+        csv.rows(b"", d, zero_total) == Ok(list.new()),
+        "zero max_total_bytes accepts empty input",
+    )?
+    holds(
+        csv.rows(b"a", d, zero_total) == Error(TotalBytesLimit(0)),
+        "zero max_total_bytes rejects 1-byte input",
+    )?
+
+    // Rejecting a giant chunk past max_total_bytes must not allocate the chunk inside Reader.
+    let mut big_chunk: Bytes = list.with_capacity(16384)
+    for _ in 0u64 .. 16384u64 {
+        list.push(mut big_chunk, b'a')
+    }
+    let small_total = csv.Limits(
+        max_rows: 8,
+        max_columns: 8,
+        max_field_bytes: 64,
+        max_total_bytes: 64,
+    )
+    let Ok(Error(TotalBytesLimit(64))) = (
+        bound bytes (4096) {
+            let mut r = csv.reader(d, small_total)
+            let mut out: List[csv.Row] = list.new()
+            csv.feed(mut r, big_chunk, mut out)
+        }
+    ) else {
+        fail("oversized CSV chunk allocated beyond 4 KiB before TotalBytesLimit")
+    }
+    Ok(())
+}

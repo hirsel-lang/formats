@@ -414,6 +414,19 @@ fn find_closing_brace(b: Bytes, start_at: u64) -> Option[u64] noalloc {
     None
 }
 
+fn charge_bytes(
+    mut total_bytes: u64,
+    add: u64,
+    limits: Limits,
+    line: u64,
+) -> Result[(), Error] noalloc {
+    if add > limits.byte_limit || total_bytes > limits.byte_limit - add {
+        return Error(Error(line, reason: ByteLimit))
+    }
+    total_bytes += add
+    Ok(())
+}
+
 fn resolve_var(
     name: String,
     entries: List[Entry],
@@ -424,6 +437,7 @@ fn resolve_var(
     depth: u64,
     mut visiting: List[String],
     mut resolved: Map[String, String],
+    mut total_bytes: u64,
 ) -> Result[Option[String], Error] {
     if let Some(cached) = map.get(resolved, name) {
         return Ok(Some(string.from(cached)))
@@ -450,6 +464,7 @@ fn resolve_var(
                 depth + 1,
                 mut visiting,
                 mut resolved,
+                mut total_bytes,
             )?
         }
         let _ = list.pop(mut visiting)
@@ -472,26 +487,31 @@ fn expand_text(
     depth: u64,
     mut visiting: List[String],
     mut resolved: Map[String, String],
+    mut total_bytes: u64,
 ) -> Result[String, Error] {
     if depth > limits.max_depth {
         return Error(Error(line, reason: DepthLimit))
     }
     let b = string.as_bytes(text)
     let n = list.len(b)
-    let mut out: Bytes = list.with_capacity(n)
+    let cap = order.min(n, limits.byte_limit)
+    let mut out: Bytes = list.with_capacity(cap)
     let mut at = 0u64
     while at < n {
         if b[at] == b'\\' && at + 1 < n && b[at + 1] == b'$' {
+            charge_bytes(mut total_bytes, 1, limits, line)?
             list.push(mut out, b'$')
             at += 2
             continue
         }
         if b[at] != b'$' {
+            charge_bytes(mut total_bytes, 1, limits, line)?
             list.push(mut out, b[at])
             at += 1
             continue
         }
         if at + 1 >= n {
+            charge_bytes(mut total_bytes, 1, limits, line)?
             list.push(mut out, b'$')
             at += 1
             continue
@@ -534,6 +554,7 @@ fn expand_text(
                 depth,
                 mut visiting,
                 mut resolved,
+                mut total_bytes,
             )?
             let replacement = match found {
                 Some(v) => if has_default && default_if_empty && string.byte_len(v) == 0 {
@@ -547,6 +568,7 @@ fn expand_text(
                         depth + 1,
                         mut visiting,
                         mut resolved,
+                        mut total_bytes,
                     )?
                 } else {
                     string.from(v)
@@ -562,15 +584,14 @@ fn expand_text(
                         depth + 1,
                         mut visiting,
                         mut resolved,
+                        mut total_bytes,
                     )?
                 } else {
                     string.new()
                 },
             }
             let rep_bytes = string.as_bytes(replacement)
-            if list.len(out) + list.len(rep_bytes) > limits.byte_limit {
-                return Error(Error(line, reason: ByteLimit))
-            }
+            charge_bytes(mut total_bytes, list.len(rep_bytes), limits, line)?
             list.append(mut out, rep_bytes)
             at = close + 1
             continue
@@ -592,17 +613,17 @@ fn expand_text(
                 depth,
                 mut visiting,
                 mut resolved,
+                mut total_bytes,
             )?
             if let Some(v) = found {
                 let rep_bytes = string.as_bytes(v)
-                if list.len(out) + list.len(rep_bytes) > limits.byte_limit {
-                    return Error(Error(line, reason: ByteLimit))
-                }
+                charge_bytes(mut total_bytes, list.len(rep_bytes), limits, line)?
                 list.append(mut out, rep_bytes)
             }
             at = name_end
             continue
         }
+        charge_bytes(mut total_bytes, 1, limits, line)?
         list.push(mut out, b'$')
         at += 1
     }
@@ -630,9 +651,11 @@ pub fn expand_with(
     let mut resolved: Map[String, String] = map.new()
     let mut visiting: List[String] = list.new()
     let mut out: List[Entry] = list.with_capacity(list.len(entries))
+    let mut total_bytes = 0u64
     for i in 0u64 .. list.len(entries) {
         let e = entries[i]
         let value = if e.quote == Single || e.quote == Backtick {
+            charge_bytes(mut total_bytes, string.byte_len(e.value), limits, e.line)?
             string.from(e.value)
         } else {
             let is_latest = match map.get(by_key, e.key) {
@@ -654,6 +677,7 @@ pub fn expand_with(
                         0,
                         mut visiting,
                         mut resolved,
+                        mut total_bytes,
                     )?
                     let _ = list.pop(mut visiting)
                     map.insert(mut resolved, string.from(e.key), string.from(v))
@@ -670,6 +694,7 @@ pub fn expand_with(
                     0,
                     mut visiting,
                     mut resolved,
+                    mut total_bytes,
                 )?
             }
         }

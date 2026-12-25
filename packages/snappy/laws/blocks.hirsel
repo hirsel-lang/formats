@@ -152,3 +152,316 @@ pub fn overlapping_copy_before_literal() -> Result[(), String] {
     }
     Ok(())
 }
+
+// Independent byte-by-byte Snappy block reference decoder used as a differential oracle.
+fn ref_decode(data: Bytes, max_output: u64) -> Result[Bytes, snappy.Fault] {
+    let mut at = 0u64
+    let mut length = 0u64
+    let mut shift = 0u64
+    loop {
+        if at >= list.len(data) {
+            return Error(Truncated)
+        }
+        let x = data[at]
+        at += 1
+        if shift == 28 && x > 0x0f {
+            return Error(LengthOverflow)
+        }
+        length |= int.widen(x & 0x7f) << shift
+        if x & 0x80 == 0 {
+            break
+        }
+        shift += 7
+    }
+    if length > max_output {
+        return Error(OutputLimit)
+    }
+    let mut out: Bytes = list.new()
+    let end = list.len(data)
+    while at < end {
+        let tag = data[at]
+        at += 1
+        let kind = tag & 3
+        if kind == 0 {
+            let short: u64 = int.widen(tag >> 2)
+            let n = if short < 60 {
+                short + 1
+            } else {
+                let extra = short - 59
+                if extra > end - at {
+                    return Error(Truncated)
+                }
+                let mut raw_len = 0u64
+                for i in 0u64 .. extra {
+                    raw_len |= int.widen(data[at + i]) << (8 * i)
+                }
+                at += extra
+                raw_len + 1
+            }
+            if n > end - at {
+                return Error(Truncated)
+            }
+            if n > length - list.len(out) {
+                return Error(LengthMismatch)
+            }
+            for i in 0u64 .. n {
+                list.push(mut out, data[at + i])
+            }
+            at += n
+        } else {
+            let (size, offset) = if kind == 1 {
+                if 1 > end - at {
+                    return Error(Truncated)
+                }
+                let low: u64 = int.widen(data[at])
+                at += 1
+                let high: u64 = int.widen(tag >> 5)
+                (4u64 + int.widen((tag >> 2) & 7), (high << 8) | low)
+            } else if kind == 2 {
+                if 2 > end - at {
+                    return Error(Truncated)
+                }
+                let off: u64 = int.widen(data[at]) | (int.widen(data[at + 1]) << 8)
+                at += 2
+                (1u64 + int.widen(tag >> 2), off)
+            } else {
+                if 4 > end - at {
+                    return Error(Truncated)
+                }
+                let off: u64 = int.widen(data[at])
+                    | (int.widen(data[at + 1]) << 8)
+                    | (int.widen(data[at + 2]) << 16)
+                    | (int.widen(data[at + 3]) << 24)
+                at += 4
+                (1u64 + int.widen(tag >> 2), off)
+            }
+            if offset == 0 || offset > list.len(out) {
+                return Error(InvalidOffset)
+            }
+            if size > length - list.len(out) {
+                return Error(LengthMismatch)
+            }
+            for _ in 0u64 .. size {
+                let b = out[list.len(out) - offset]
+                list.push(mut out, b)
+            }
+        }
+    }
+    if list.len(out) != length {
+        return Error(LengthMismatch)
+    }
+    Ok(take out)
+}
+
+fn push_varint(mut out: Bytes, value: u64) {
+    let mut n = value
+    loop {
+        let low: u8 = int.narrow(n & 0x7f)
+        n >>= 7
+        if n == 0 {
+            list.push(mut out, low)
+            return
+        }
+        list.push(mut out, low | 0x80)
+    }
+}
+
+fn push_literal_encoded(mut out: Bytes, chunk: Bytes, form: u64) {
+    let n = list.len(chunk)
+    if n == 0 {
+        return
+    }
+    let m = n - 1
+    if form == 0 && m < 60 {
+        list.push(mut out, int.narrow(m << 2))
+    } else if form <= 1 && m <= 0xff {
+        list.push(mut out, 60 << 2)
+        list.push(mut out, int.narrow(m))
+    } else if form <= 2 && m <= 0xffff {
+        list.push(mut out, 61 << 2)
+        list.push(mut out, int.narrow(m & 0xff))
+        list.push(mut out, int.narrow((m >> 8) & 0xff))
+    } else if form <= 3 && m <= 0xffffff {
+        list.push(mut out, 62 << 2)
+        list.push(mut out, int.narrow(m & 0xff))
+        list.push(mut out, int.narrow((m >> 8) & 0xff))
+        list.push(mut out, int.narrow((m >> 16) & 0xff))
+    } else {
+        list.push(mut out, 63 << 2)
+        list.push(mut out, int.narrow(m & 0xff))
+        list.push(mut out, int.narrow((m >> 8) & 0xff))
+        list.push(mut out, int.narrow((m >> 16) & 0xff))
+        list.push(mut out, int.narrow((m >> 24) & 0xff))
+    }
+    list.append(mut out, chunk)
+}
+
+@test
+pub fn fuzz_differential_and_roundtrip_oracle() -> Result[(), String] {
+    let mut rng = std.rand.new(0x5a4ea9910001u64, 1)
+    // 1. Arbitrary PRNG byte streams: differential check against independent reference decoder.
+    for case_i in 0u64 .. 600 {
+        let len = if case_i < 64 {
+            case_i
+        } else {
+            std.rand.below(mut rng, 96)
+        }
+        let mut block: Bytes = list.new()
+        for _ in 0u64 .. len {
+            list.push(mut block, int.narrow(std.rand.below(mut rng, 256)))
+        }
+        let limit = match case_i % 5 {
+            0 => 0u64,
+            1 => 16u64,
+            2 => 256u64,
+            3 => 4096u64,
+            _ => 65536u64,
+        }
+        let got = snappy.decode(block, limit)
+        let want = ref_decode(block, limit)
+        if got != want {
+            return Error("arbitrary PRNG block diverged from reference decoder")
+        }
+        if let Ok(decoded) = got {
+            if snappy.declared_length(block) != Ok(list.len(decoded)) {
+                return Error("declared_length disagreed with decoded length")
+            }
+            if list.len(decoded) > 0
+                && snappy.decode(block, list.len(decoded) - 1) != Error(OutputLimit) {
+                return Error("output limit off by one")
+            }
+        }
+    }
+    // 2. Structured random valid blocks covering all literal forms and copy-1/2/3 overlapping runs,
+    //    plus exhaustive prefix truncation and single-byte mutations against the reference oracle.
+    for _ in 0u64 .. 160 {
+        let mut plain: Bytes = list.new()
+        let mut ops: Bytes = list.new()
+        let steps = 1 + std.rand.below(mut rng, 18)
+        for _ in 0u64 .. steps {
+            let produced = list.len(plain)
+            if produced == 0 || std.rand.below(mut rng, 3) == 0 {
+                let n = 1 + std.rand.below(mut rng, 72)
+                let mut lit: Bytes = list.new()
+                for _ in 0u64 .. n {
+                    let b: u8 = int.narrow(std.rand.below(mut rng, 256))
+                    list.push(mut lit, b)
+                    list.push(mut plain, b)
+                }
+                push_literal_encoded(mut ops, lit, std.rand.below(mut rng, 5))
+            } else {
+                let offset = 1 + std.rand.below(mut rng, produced)
+                let kind = if offset <= 2047 && std.rand.below(mut rng, 3) == 0 {
+                    1u64
+                } else if offset <= 65535 && std.rand.below(mut rng, 2) == 0 {
+                    2u64
+                } else {
+                    3u64
+                }
+                let size = if kind == 1 {
+                    4 + std.rand.below(mut rng, 8)
+                } else {
+                    1 + std.rand.below(mut rng, 64)
+                }
+                if kind == 1 {
+                    let tag: u8 = int.narrow(1 | ((size - 4) << 2) | ((offset >> 8) << 5))
+                    list.push(mut ops, tag)
+                    list.push(mut ops, int.narrow(offset & 0xff))
+                } else if kind == 2 {
+                    list.push(mut ops, int.narrow(2 | ((size - 1) << 2)))
+                    list.push(mut ops, int.narrow(offset & 0xff))
+                    list.push(mut ops, int.narrow((offset >> 8) & 0xff))
+                } else {
+                    list.push(mut ops, int.narrow(3 | ((size - 1) << 2)))
+                    list.push(mut ops, int.narrow(offset & 0xff))
+                    list.push(mut ops, int.narrow((offset >> 8) & 0xff))
+                    list.push(mut ops, int.narrow((offset >> 16) & 0xff))
+                    list.push(mut ops, int.narrow((offset >> 24) & 0xff))
+                }
+                for _ in 0u64 .. size {
+                    let b = plain[list.len(plain) - offset]
+                    list.push(mut plain, b)
+                }
+            }
+        }
+        let mut block: Bytes = list.new()
+        push_varint(mut block, list.len(plain))
+        list.append(mut block, ops)
+        let got = snappy.decode(block, list.len(plain)) ?=> |_| "structured block refused"
+        if got != plain {
+            return Error("structured block roundtrip mismatch")
+        }
+        // Every proper prefix must fail identically to the reference decoder.
+        for cut in 0u64 .. list.len(block) {
+            let prefix = list.slice(block, 0, cut)
+            let p_got = snappy.decode(prefix, list.len(plain) + 64)
+            let p_want = ref_decode(prefix, list.len(plain) + 64)
+            if p_got != p_want {
+                return Error("prefix truncation diverged from reference decoder")
+            }
+            if let Ok(_) = p_got {
+                return Error("proper prefix of valid block accepted")
+            }
+        }
+        // Mutated variants (byte flips, byte inserts, byte deletes) must agree with reference.
+        for _ in 0u64 .. 8 {
+            let mut mutated = clone(block)
+            let pos = std.rand.below(mut rng, list.len(mutated))
+            mutated[pos] ^= int.narrow(1 + std.rand.below(mut rng, 255))
+            if snappy.decode(mutated, 4096) != ref_decode(mutated, 4096) {
+                return Error("mutated block diverged from reference decoder")
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn upfront_allocation_and_decompression_bombs() -> Result[(), String] {
+    // Crafted tiny blocks declaring huge uncompressed sizes must not allocate upfront
+    // even when the caller supplies a generous max_output ceiling.
+    let huge_headers: List[
+        Bytes,
+    ] = [
+        [255, 255, 255, 255, 15],
+        [255, 255, 255, 255, 15, 0, 65],
+        [128, 128, 128, 128, 1],
+        [128, 128, 128, 128, 1, 252, 255, 255, 255, 255],
+        [128, 128, 128, 64, 0, 65, 254, 1, 0],
+    ]
+    for block in huge_headers {
+        let bounded: Result[Result[Bytes, snappy.Fault], Capacity] = bound bytes (16384) {
+            snappy.decode(block, 4294967295u64)
+        }
+        match take bounded {
+            Ok(Error(LengthMismatch)) => {},
+            Ok(Error(Truncated)) => {},
+            Ok(Ok(_)) => return Error("crafted huge header unexpectedly decoded"),
+            Ok(Error(_)) => return Error("unexpected fault for crafted huge header"),
+            Error(_) => return Error("upfront allocation bomb exceeded 16 KiB budget"),
+        }
+    }
+    // Real decompression bomb: 1 literal byte + 1024 back-to-back 64-byte copies at offset 1
+    // expands ~3 KiB of input into 65,537 bytes. OutputLimit must stop it before allocating.
+    let mut bomb: Bytes = list.new()
+    push_varint(mut bomb, 65537)
+    list.push(mut bomb, 0)
+    list.push(mut bomb, b'Z')
+    for _ in 0u64 .. 1024 {
+        list.push(mut bomb, 254)
+        list.push(mut bomb, 1)
+        list.push(mut bomb, 0)
+    }
+    let blocked: Result[Result[Bytes, snappy.Fault], Capacity] = bound bytes (4096) {
+        snappy.decode(bomb, 65536)
+    }
+    match take blocked {
+        Ok(Error(OutputLimit)) => {},
+        _ => return Error("decompression bomb did not stop at OutputLimit within 4 KiB"),
+    }
+    let ok = snappy.decode(bomb, 65537) ?=> |_| "valid bomb within limit refused"
+    if list.len(ok) != 65537 || ok[0] != b'Z' || ok[65536] != b'Z' {
+        return Error("decompression bomb output wrong")
+    }
+    Ok(())
+}

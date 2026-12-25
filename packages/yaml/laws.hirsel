@@ -659,3 +659,272 @@ fn text_run_boundaries() -> Result[(), ()] {
     }
     Ok(())
 }
+
+@test
+fn fuzz_adversarial_inputs_and_canonical_roundtrip() -> Result[(), String] {
+    let mut rng = std.rand.new(0x7a41f001u64, 41)
+    let tight = yaml.Limits(input_bytes: 4096, allocation_bytes: 262144, steps: 200000, depth: 32)
+    let alphabet: List[
+        String,
+    ] = [
+        " ",
+        "  ",
+        "\t",
+        "\n",
+        "\r\n",
+        "\r",
+        ":",
+        ": ",
+        "-",
+        "- ",
+        "?",
+        "? ",
+        ",",
+        "[",
+        "]",
+        "{",
+        "}",
+        "#",
+        " #",
+        "&a",
+        "*a",
+        "&b",
+        "*b",
+        "!",
+        "!!str",
+        "!!int",
+        "!!float",
+        "!!null",
+        "!!bool",
+        "!!seq",
+        "!!map",
+        "!<tag:yaml.org,2002:str>",
+        "|",
+        "|2-",
+        ">+",
+        ">-",
+        "'",
+        "''",
+        "\"",
+        "\\\"",
+        "\\n",
+        "\\0",
+        "\\u0041",
+        "\\uD800",
+        "\\\n",
+        "---",
+        "...",
+        "%YAML 1.2",
+        "%TAG !t! tag:yaml.org,2002:",
+        "a",
+        "0",
+        "0x10",
+        "0o17",
+        ".inf",
+        "-.inf",
+        ".nan",
+        "true",
+        "null",
+        "~",
+        "\u{feff}",
+        "é",
+        "🐑",
+    ]
+    // 1. 700 grammar-guided adversarial YAML documents + 300 raw ASCII/UTF-8 PRNG strings.
+    for case_i in 0u64 .. 1000 {
+        let mut s = string.new()
+        if case_i < 700 {
+            let count = 1 + std.rand.below(mut rng, 18)
+            for _ in 0u64 .. count {
+                string.push(mut s, alphabet[std.rand.below(mut rng, list.len(alphabet))])
+            }
+        } else {
+            let count = std.rand.below(mut rng, 96)
+            for _ in 0u64 .. count {
+                let code = std.rand.below(mut rng, 132)
+                if code < 128 {
+                    if let Some(c) = char.from_u32(int.narrow(code)) {
+                        string.push_char(mut s, c)
+                    }
+                } else if code == 128 {
+                    string.push(mut s, "\u{85}")
+                } else if code == 129 {
+                    string.push(mut s, "\u{feff}")
+                } else if code == 130 {
+                    string.push(mut s, "\u{2028}")
+                } else {
+                    string.push(mut s, "🐑")
+                }
+            }
+        }
+        if let Ok(docs) = yaml.parse_with(s, tight) {
+            let mut out: Bytes = list.new()
+            let Ok(()) = yaml.emit(mut out, docs, yaml.defaults()) else {
+                return Error("parsed fuzzed YAML failed emit: \(s)")
+            }
+            let Ok(text1) = string.from_utf8(clone(out)) else {
+                return Error("emitted YAML is not valid UTF-8")
+            }
+            let Ok(docs2) = yaml.parse(text1) else {
+                return Error("emitted YAML failed to re-parse:\n\(text1)\nfrom:\n\(s)")
+            }
+            if list.len(docs2) != list.len(docs) {
+                return Error("document count changed on roundtrip:\n\(text1)")
+            }
+            for i in 0u64 .. list.len(docs) {
+                if !yaml.equal(docs[i], docs2[i]) {
+                    return Error("YAML roundtrip tree mismatch:\n\(text1)\nfrom:\n\(s)")
+                }
+            }
+            let mut out2: Bytes = list.new()
+            let Ok(()) = yaml.emit(mut out2, docs2, yaml.defaults()) else {
+                return Error("second emit failed")
+            }
+            if list.compare_bytes(out, out2) != Equal {
+                return Error("canonical YAML emit was not idempotent")
+            }
+        }
+    }
+    // 2. Targeted mutations and prefix truncations of rich valid YAML samples.
+    let seeds: List[
+        String,
+    ] = [
+        "%YAML 1.2\n---\n&a\nk: &b\n  - 1\n  - *b\n",
+        "---\n? [a, b]\n: {c: 1, d: |2-\n   line1\n  line2\n}\n...\n---\n\"esc\\n\\u0041\\U0001F411\"\n",
+        "a: &x [1, 2]\nb: *x\nc: {? [1]: 2, '3': .nan, 4: -.inf}\n",
+        "\"foo\\\nbar\": 1\n",
+        "\"foo\\\na: b\n",
+    ]
+    for seed in seeds {
+        let raw = string.as_bytes(seed)
+        let n = list.len(raw)
+        for cut in 0u64 .. n {
+            if let Ok(prefix) = string.from_utf8(clone(list.slice(raw, 0, cut))) {
+                let _ = yaml.parse_with(prefix, tight)
+            }
+        }
+        for _ in 0u64 .. 40 {
+            let mut buf = clone(raw)
+            if list.len(buf) > 0 {
+                let pos = std.rand.below(mut rng, list.len(buf))
+                buf[pos] = int.narrow(32 + std.rand.below(mut rng, 95))
+            }
+            if let Ok(mutated) = string.from_utf8(take buf) {
+                if let Ok(docs) = yaml.parse_with(mutated, tight) {
+                    let mut out: Bytes = list.new()
+                    let Ok(()) = yaml.emit(mut out, docs, yaml.defaults()) else {
+                        return Error("mutated YAML parsed but failed emit")
+                    }
+                    let Ok(text1) = string.from_utf8(take out) else {
+                        return Error("mutated YAML emit not UTF-8")
+                    }
+                    let Ok(docs2) = yaml.parse(text1) else {
+                        return Error("mutated YAML emit failed re-parse:\n\(text1)")
+                    }
+                    if list.len(docs2) != list.len(docs) {
+                        return Error("mutated YAML roundtrip doc count mismatch")
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
+fn adversarial_bombs_depth_aliases_and_edge_cases() -> Result[(), String] {
+    let caps = yaml.defaults()
+    // 1. Deep nesting bombs across flow sequences, flow mappings, block sequences, block mappings,
+    //    and explicit keys (depth 65..256) must hit DepthLimit cleanly.
+    for depth in [65u64, 128u64, 256u64] {
+        let mut flow_seq = string.new()
+        let mut flow_map = string.new()
+        let mut block_seq = string.new()
+        let mut block_map = string.new()
+        for i in 0u64 .. depth {
+            string.push_char(mut flow_seq, '[')
+            string.push(mut flow_map, "{a:")
+            string.push(mut block_seq, "- ")
+            for _ in 0u64 .. i {
+                string.push(mut block_map, "  ")
+            }
+            string.push(mut block_map, "a:\n")
+        }
+        string.push_char(mut flow_seq, '1')
+        string.push_char(mut flow_map, '1')
+        string.push_char(mut block_seq, '1')
+        for _ in 0u64 .. depth {
+            string.push_char(mut flow_seq, ']')
+            string.push_char(mut flow_map, '}')
+        }
+        for bomb in [flow_seq, flow_map, block_seq, block_map] {
+            match yaml.parse_with(bomb, caps) {
+                Error(DepthLimit) | Error(StepLimit) | Error(ByteLimit) => {},
+                _ => return Error("deep YAML nesting bomb was not rejected with resource limit"),
+            }
+        }
+    }
+    // 2. Cyclic aliases, self-referencing map keys, unknown aliases, and shadowed anchors.
+    for cyclic in ["&a [*a]", "&a {k: *a}", "&a {? *a : 1}", "&a\n- *a\n", "- &a\n  k: *a\n"] {
+        if let Error(RecursiveAlias(_)) = yaml.parse(cyclic) {} else {
+            return Error("cyclic alias not reported as RecursiveAlias: \(cyclic)")
+        }
+    }
+    if let Error(UnknownAlias(_)) = yaml.parse("*missing") {} else {
+        return Error("unknown alias was not refused")
+    }
+    // 3. Surrogate escapes, out-of-range escapes, huge integers/floats, duplicate semantic keys,
+    //    and control chars.
+    for bad in [
+        "\"\\uD800\"",
+        "\"\\uDFFF\"",
+        "\"\\U00110000\"",
+        "\"\\UFFFFFFFF\"",
+        "\"\\xZZ\"",
+        "\"unterminated",
+        "'unterminated",
+        "{0: a, +0: b}",
+        "{0: a, -0: b}",
+        "{0: a, 0x0: b}",
+        "{0: a, 0o0: b}",
+        "{.nan: a, .NaN: b}",
+        "%YAML 1.2\n%YAML 1.2\n---\na",
+        "a\u{0}b",
+        "a\u{1}b",
+        "a\u{ffff}b",
+        "a: |\n\tbadtab\n",
+        "|2\n \tbadtab\n",
+        "\"foo\\\nbar\": 1\n",
+    ] {
+        if let Ok(_) = yaml.parse(bad) {
+            return Error("adversarial invalid YAML was accepted: \(bad)")
+        }
+    }
+    // Root literal block scalar with leading tab content (indent 0) is valid YAML 1.2 and roundtrips.
+    let tab_docs = yaml.parse("|\n\tcontent\n") ?=> |_| "valid root tab literal refused"
+    if list.len(tab_docs) != 1 || !yaml.equal(tab_docs[0], Text("\tcontent\n")) {
+        return Error("root tab literal parsed wrong value")
+    }
+    // Huge hex integer and overflowing floats parse deterministically and roundtrip cleanly.
+    let mut big_hex = string.from("0x")
+    for _ in 0u64 .. 128 {
+        string.push_char(mut big_hex, 'f')
+    }
+    let docs = yaml.parse(big_hex) ?=> |_| "large hex integer refused"
+    let mut emitted: Bytes = list.new()
+    yaml.emit(mut emitted, docs, caps) ?=> |_| "large hex integer failed emit"
+    let docs2 = yaml.parse(result.unwrap(string.from_utf8(take emitted))) ?=> |_| "reparse failed"
+    if !yaml.equal(docs[0], docs2[0]) {
+        return Error("large hex integer roundtrip mismatch")
+    }
+    let overflow_floats = yaml.parse("[1e999999, -1e999999, 1e-999999, -0.0, 0.0]")
+        ?=> |_| "float edges refused"
+    let mut f_out: Bytes = list.new()
+    yaml.emit(mut f_out, overflow_floats, caps) ?=> |_| "float edges emit failed"
+    let overflow_floats2 = yaml.parse(result.unwrap(string.from_utf8(take f_out)))
+        ?=> |_| "float edges reparse failed"
+    if !yaml.equal(overflow_floats[0], overflow_floats2[0]) {
+        return Error("float edges roundtrip mismatch")
+    }
+    Ok(())
+}

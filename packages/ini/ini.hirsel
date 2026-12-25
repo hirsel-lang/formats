@@ -94,6 +94,9 @@ fn is_valid_key(key: String) -> bool noalloc {
     if is_hspace(b[0]) || is_hspace(b[n - 1]) {
         return false
     }
+    if n >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf {
+        return false
+    }
     for ch in b {
         if ch < 0x20
             || ch == 0x7f
@@ -448,12 +451,12 @@ fn parse_text(source: String, limits: Limits) -> Result[Document, Error] {
                 idx
             },
         }
-        if total_entries >= limits.max_entries {
-            return Error(Error(line: start_line, reason: EntryLimit))
-        }
         if let Some(i) = map.get(index.keys[sec_idx], key) {
             doc.sections[sec_idx].entries[i].value = take value
         } else {
+            if total_entries >= limits.max_entries {
+                return Error(Error(line: start_line, reason: EntryLimit))
+            }
             let i = list.len(doc.sections[sec_idx].entries)
             map.insert(mut index.keys[sec_idx], clone(key), i)
             list.push(mut doc.sections[sec_idx].entries, Entry(key: take key, value: take value))

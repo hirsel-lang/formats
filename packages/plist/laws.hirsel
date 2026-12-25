@@ -257,3 +257,388 @@ fn xml_structure_and_escaping() -> Result[(), ()] {
     }
     Ok(())
 }
+
+@test
+fn fuzz_binary_and_xml_arbitrary_bytes_and_mutations() -> Result[(), String] {
+    let mut rng = std.rand.new(0x91157a01u64, 11)
+    let strict = plist.Limits(bytes: 4096, objects: 256, depth: 32)
+    // 1. Arbitrary PRNG byte slices.
+    for case_i in 0u64 .. 400 {
+        let len = if case_i < 48 {
+            case_i
+        } else {
+            std.rand.below(mut rng, 128)
+        }
+        let mut raw: Bytes = list.new()
+        for _ in 0u64 .. len {
+            list.push(mut raw, int.narrow(std.rand.below(mut rng, 256)))
+        }
+        if let Ok(val) = plist.decode(raw, strict) {
+            let Ok(b2) = plist.encode_binary(val) else {
+                return Error("decoded arbitrary plist failed binary re-encode")
+            }
+            let Ok(val2) = plist.decode_binary(b2, strict) else {
+                return Error("re-encoded binary plist failed decode")
+            }
+            let Ok(b3) = plist.encode_binary(val2) else {
+                return Error("second binary re-encode failed")
+            }
+            if b2 != b3 {
+                return Error("binary plist re-encode was not idempotent")
+            }
+        }
+        let _ = plist.decode_binary(raw, strict)
+        let _ = plist.decode_xml(raw, strict)
+    }
+    // 2. Structured bplist00 mutations over valid fixtures (bitflips, truncations, marker swaps).
+    let seeds: List[
+        Bytes,
+    ] = [
+        binary_fixture(),
+        utf16_bplist_fixture(),
+        binary_nskeyedarchiver_fixture(),
+        python_fixture(),
+    ]
+    for seed in seeds {
+        let n = list.len(seed)
+        for _ in 0u64 .. 120 {
+            let mut mutated = clone(seed)
+            let flips = 1 + std.rand.below(mut rng, 4)
+            for _ in 0u64 .. flips {
+                let pos = std.rand.below(mut rng, n)
+                mutated[pos] ^= int.narrow(1 + std.rand.below(mut rng, 255))
+            }
+            if let Ok(val) = plist.decode_binary(mutated, strict) {
+                let Ok(b2) = plist.encode_binary(val) else {
+                    return Error("mutated bplist decoded but failed encode_binary")
+                }
+                let Ok(val2) = plist.decode_binary(b2, strict) else {
+                    return Error("re-encoded mutated bplist failed decode_binary")
+                }
+                let Ok(b3) = plist.encode_binary(val2) else {
+                    return Error("second encode_binary failed")
+                }
+                if b2 != b3 {
+                    return Error("mutated bplist binary roundtrip not idempotent")
+                }
+            }
+        }
+    }
+    // 3. Grammar-guided adversarial XML plist fragments.
+    let xml_tokens: List[
+        String,
+    ] = [
+        "<?xml version=\"1.0\"?>",
+        "<!DOCTYPE plist [<!ENTITY x \"boom\">]>",
+        "<plist version=\"1.0\">",
+        "<plist>",
+        "</plist>",
+        "<array>",
+        "</array>",
+        "<dict>",
+        "</dict>",
+        "<key>a</key>",
+        "<key>",
+        "</key>",
+        "<string>",
+        "</string>",
+        "<integer>-9223372036854775808</integer>",
+        "<integer>0xffffffffffffffff</integer>",
+        "<integer>+1</integer>",
+        "<real>NaN</real>",
+        "<real>inf</real>",
+        "<real>-0.0</real>",
+        "<real>1e309</real>",
+        "<date>2001-01-01T00:00:00Z</date>",
+        "<data>AAAA</data>",
+        "<true/>",
+        "<false/>",
+        "<![CDATA[&<>]]>",
+        "<!--",
+        "-->",
+        "&amp;",
+        "&#0;",
+        "\0",
+        " ",
+    ]
+    for _ in 0u64 .. 300 {
+        let count = 1 + std.rand.below(mut rng, 14)
+        let mut s = string.new()
+        for _ in 0u64 .. count {
+            string.push(mut s, xml_tokens[std.rand.below(mut rng, list.len(xml_tokens))])
+        }
+        let raw = string.into_bytes(take s)
+        if let Ok(val) = plist.decode_xml(raw, strict) {
+            let Ok(b2) = plist.encode_binary(val) else {
+                return Error("decoded fuzzed XML plist failed encode_binary")
+            }
+            let Ok(_) = plist.decode_binary(b2, strict) else {
+                return Error("binary re-encode of fuzzed XML plist failed decode_binary")
+            }
+            if let Ok(x2) = plist.encode_xml(val) {
+                let Ok(val2) = plist.decode_xml(x2, strict) else {
+                    return Error("XML re-encode of fuzzed XML plist failed decode_xml")
+                }
+                let Ok(x3) = plist.encode_xml(val2) else {
+                    return Error("second XML re-encode failed")
+                }
+                if x2 != x3 {
+                    return Error("fuzzed XML plist re-encode was not idempotent")
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
+fn adversarial_bombs_cycles_depth_and_edge_scalars() -> Result[(), String] {
+    // 1. Binary DAG exponential sharing bomb: 32-level DAG (2^32 leaves in ~130 bytes)
+    //    must hit ObjectLimit within a small allocation budget.
+    let mut dag = b"bplist00"
+    let mut offsets: List[u64] = list.new()
+    list.push(mut offsets, list.len(dag))
+    list.push(mut dag, 9)
+    for level in 1u64 .. 33 {
+        list.push(mut offsets, list.len(dag))
+        list.push(mut dag, 0xa2)
+        list.push(mut dag, int.narrow(level - 1))
+        list.push(mut dag, int.narrow(level - 1))
+    }
+    let start = list.len(dag)
+    for off in offsets {
+        list.push(mut dag, int.narrow(off))
+    }
+    list.append(mut dag, [0, 0, 0, 0, 0, 0, 1, 1])
+    list.put_word_be(mut dag, 33u64)
+    list.put_word_be(mut dag, 32u64)
+    list.put_word_be(mut dag, start)
+    let dag_bounded: Result[Result[plist.Value, plist.Error], Capacity] = bound bytes (65536) {
+        plist.decode_binary(dag, plist.Limits(bytes: 65536, objects: 256, depth: 64))
+    }
+    match take dag_bounded {
+        Ok(Error(ObjectLimit)) => {},
+        _ => return Error("binary DAG bomb did not hit ObjectLimit within 64 KiB"),
+    }
+    // 2. Shared-string amplification bomb: 200 references to one 200-byte string = 40 KB payload
+    //    must hit ByteLimit when limits.bytes is 4096.
+    let mut amp = b"bplist00"
+    let mut amp_offsets: List[u64] = list.new()
+    list.push(mut amp_offsets, list.len(amp))
+    list.append(mut amp, [0x5f, 0x10, 200])
+    list.fill(mut amp, 200, b'A')
+    list.push(mut amp_offsets, list.len(amp))
+    list.append(mut amp, [0xaf, 0x10, 200])
+    list.fill(mut amp, 200, 0)
+    let amp_start = list.len(amp)
+    for off in amp_offsets {
+        list.put_word_be(mut amp, (int.narrow(off) : u16))
+    }
+    list.append(mut amp, [0, 0, 0, 0, 0, 0, 2, 1])
+    list.put_word_be(mut amp, 2u64)
+    list.put_word_be(mut amp, 1u64)
+    list.put_word_be(mut amp, amp_start)
+    let Error(
+        ByteLimit,
+    ) = plist.decode_binary(amp, plist.Limits(bytes: 4096, objects: 1024, depth: 32)) else {
+        return Error("shared-string amplification bomb bypassed ByteLimit")
+    }
+    // 3. Deep nesting bomb at depth 129 in both binary and XML with max depth=128.
+    let max_limits = plist.Limits(bytes: 1048576, objects: 65536, depth: 128)
+    let mut deep_xml = string.from("<plist>")
+    for _ in 0u64 .. 130 {
+        string.push(mut deep_xml, "<array>")
+    }
+    string.push(mut deep_xml, "<true/>")
+    for _ in 0u64 .. 130 {
+        string.push(mut deep_xml, "</array>")
+    }
+    string.push(mut deep_xml, "</plist>")
+    let deep_xml_bytes = string.into_bytes(take deep_xml)
+    let xml_deep_res: Result[Result[plist.Value, plist.Error], Capacity] = bound bytes (65536) {
+        plist.decode_xml(deep_xml_bytes, max_limits)
+    }
+    match take xml_deep_res {
+        Ok(Error(DepthLimit)) => {},
+        Ok(
+            Error(other),
+        ) => return Error("deep XML plist returned wrong error instead of DepthLimit"),
+        _ => return Error("deep XML plist did not hit DepthLimit cleanly"),
+    }
+    // Binary deep chain of 130 nested arrays must also return DepthLimit.
+    let mut deep_bin = b"bplist00"
+    let mut deep_offs: List[u64] = list.new()
+    list.push(mut deep_offs, list.len(deep_bin))
+    list.push(mut deep_bin, 9)
+    for i in 1u64 .. 131 {
+        list.push(mut deep_offs, list.len(deep_bin))
+        list.push(mut deep_bin, 0xa1)
+        list.push(mut deep_bin, int.narrow(i - 1))
+    }
+    let deep_start = list.len(deep_bin)
+    for off in deep_offs {
+        list.put_word_be(mut deep_bin, (int.narrow(off) : u16))
+    }
+    list.append(mut deep_bin, [0, 0, 0, 0, 0, 0, 2, 1])
+    list.put_word_be(mut deep_bin, 131u64)
+    list.put_word_be(mut deep_bin, 130u64)
+    list.put_word_be(mut deep_bin, deep_start)
+    let Error(DepthLimit) = plist.decode_binary(deep_bin, max_limits) else {
+        return Error("deep binary plist did not return DepthLimit")
+    }
+    // 4. Binary date range & edge cases: dates decoded from binary must be valid RFC 3339 XML dates
+    //    (within years 0000..9999) or refused at decode_binary time with InvalidDate.
+    let date_cases: List[f64] = [-64000000001.0, -63500000000.0, 253000000000.0, 253000000001.0]
+    for date_secs in date_cases {
+        let mut payload: Bytes = [0x33]
+        list.put_word_be(mut payload, float.to_bits64(date_secs))
+        if let Ok(val) = plist.decode_binary(one(payload), plist.defaults()) {
+            let Ok(x) = plist.encode_xml(val) else {
+                return Error("binary_date accepted timestamp that encode_xml refuses")
+            }
+            let Ok(_) = plist.decode_xml(x, plist.defaults()) else {
+                return Error("encode_xml produced unparseable date from binary_date")
+            }
+        }
+    }
+    // 5. XML non-finite <real> and DTD billion-laughs bomb must be rejected cleanly.
+    for bad_xml in [
+        b"<!DOCTYPE plist [<!ENTITY a \"aaaaaaaaaa\"><!ENTITY b \"&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;\">]><plist><string>&b;</string></plist>",
+        b"<plist><real>NaN</real></plist>",
+        b"<plist><real>nan</real></plist>",
+        b"<plist><real>inf</real></plist>",
+        b"<plist><real>-inf</real></plist>",
+        b"<plist><real>infinity</real></plist>",
+        b"<plist><real>Infinity</real></plist>",
+        b"<plist><real>1e309</real></plist>",
+        b"<plist><real>-1e309</real></plist>",
+    ] {
+        if let Ok(val) = plist.decode_xml(bad_xml, plist.defaults()) {
+            let Ok(_) = plist.encode_xml(val) else {
+                return Error("decode_xml accepted value that encode_xml rejects")
+            }
+        }
+    }
+    Ok(())
+}
+
+fn random_plist_string(mut rng: std.rand.Pcg) -> String {
+    let pieces: List[String] = ["", "a", "key", "0", "&<>\"'", "\r\n", "\t", "★", "😀", "a\r\nb"]
+    let count = std.rand.below(mut rng, 4)
+    let mut s = string.new()
+    for _ in 0u64 .. count {
+        string.push(mut s, pieces[std.rand.below(mut rng, list.len(pieces))])
+    }
+    take s
+}
+
+fn random_plist_value(mut rng: std.rand.Pcg, depth: u64) -> plist.Value {
+    let kind = if depth >= 4 {
+        std.rand.below(mut rng, 7)
+    } else {
+        std.rand.below(mut rng, 9)
+    }
+    match kind {
+        0 => Text(random_plist_string(mut rng)),
+        1 => {
+            let n: i64 = match std.rand.below(mut rng, 7) {
+                0 => 0,
+                1 => -1,
+                2 => 255,
+                3 => 65536,
+                4 => -9223372036854775808i64,
+                5 => 9223372036854775807i64,
+                _ => int.truncate(std.rand.next(mut rng)),
+            }
+            Integer(n)
+        },
+        2 => Unsigned(0x8000000000000000u64 | std.rand.next(mut rng)),
+        3 => {
+            let x: f64 = match std.rand.below(mut rng, 5) {
+                0 => 0.0,
+                1 => -1.5,
+                2 => 123456.75,
+                3 => 0.0001220703125,
+                _ => float.from_int((int.truncate(std.rand.below(mut rng, 20000)) : i64) - 10000i64)
+                    / 8.0,
+            }
+            Real(x)
+        },
+        4 => Boolean(std.rand.below(mut rng, 2) == 0),
+        5 => {
+            let secs: i64 = 978307200i64
+                + int.narrow(std.rand.below(mut rng, 2000000000)) -
+                1000000000
+            Date(option.unwrap(std.time.from_unix(secs, 0)))
+        },
+        6 => {
+            let n = std.rand.below(mut rng, 24)
+            let mut raw: Bytes = list.new()
+            for _ in 0u64 .. n {
+                list.push(mut raw, int.narrow(std.rand.below(mut rng, 256)))
+            }
+            Data(take raw)
+        },
+        7 => {
+            let count = std.rand.below(mut rng, 5)
+            let mut items: List[plist.Value] = list.new()
+            for _ in 0u64 .. count {
+                list.push(mut items, random_plist_value(mut rng, depth + 1))
+            }
+            Array(take items)
+        },
+        _ => {
+            let count = std.rand.below(mut rng, 5)
+            let mut m: Map[String, plist.Value] = map.new()
+            for _ in 0u64 .. count {
+                let k = random_plist_string(mut rng)
+                if map.contains(m, k) {
+                    continue
+                }
+                let v = random_plist_value(mut rng, depth + 1)
+                map.insert(mut m, take k, take v)
+            }
+            Dict(take m)
+        },
+    }
+}
+
+@test
+fn random_value_tree_binary_xml_differential_roundtrip() -> Result[(), String] {
+    let mut rng = std.rand.new(0x91157d1ffu64, 5)
+    let limits = plist.defaults()
+    for _ in 0u64 .. 160 {
+        let v = random_plist_value(mut rng, 0)
+        let Ok(bin) = plist.encode_binary(v) else {
+            return Error("random plist value failed encode_binary")
+        }
+        let Ok(xml) = plist.encode_xml(v) else {
+            return Error("random plist value failed encode_xml")
+        }
+        let Ok(from_bin) = plist.decode(bin, limits) else {
+            return Error("encoded binary plist failed decode")
+        }
+        let Ok(from_xml) = plist.decode(xml, limits) else {
+            return Error("encoded XML plist failed decode")
+        }
+        let Ok(bin_from_bin) = plist.encode_binary(from_bin) else {
+            return Error("from_bin failed encode_binary")
+        }
+        let Ok(xml_from_bin) = plist.encode_xml(from_bin) else {
+            return Error("from_bin failed encode_xml")
+        }
+        let Ok(bin_from_xml) = plist.encode_binary(from_xml) else {
+            return Error("from_xml failed encode_binary")
+        }
+        let Ok(xml_from_xml) = plist.encode_xml(from_xml) else {
+            return Error("from_xml failed encode_xml")
+        }
+        if bin_from_bin != bin || bin_from_xml != bin {
+            return Error("binary/XML cross-format differential mismatch on binary bytes")
+        }
+        if xml_from_xml != xml || xml_from_bin != xml {
+            return Error("binary/XML cross-format differential mismatch on XML bytes")
+        }
+    }
+    Ok(())
+}

@@ -71,13 +71,16 @@ jobs:
         packages/yaml
       required: |
         hirsel.ai/cbor@1/cbor_laws/a_map_of_many_keys_decodes_within_the_default_limits
+        hirsel.ai/cbor@1/cbor_laws/adversarial_depth_duplicate_keys_and_allocation_bombs
         hirsel.ai/cbor@1/cbor_laws/caller_bounds_are_enforced
         hirsel.ai/cbor@1/cbor_laws/cbor2_generated_rows_decode_to_oracle_shape_and_deterministic_bytes
         hirsel.ai/cbor@1/cbor_laws/duplicate_map_keys_are_refused
+        hirsel.ai/cbor@1/cbor_laws/fuzz_arbitrary_and_mutated_bytes_never_panic_and_roundtrip
         hirsel.ai/cbor@1/cbor_laws/known_tag_accessors_never_interpret_unknown_tags
         hirsel.ai/cbor@1/cbor_laws/malformed_inputs_have_typed_errors
         hirsel.ai/cbor@1/cbor_laws/map_keys_sort_by_encoded_bytes_and_duplicate_construction_is_refused
         hirsel.ai/cbor@1/cbor_laws/preferred_float_encoding_narrows_only_exact_values
+        hirsel.ai/cbor@1/cbor_laws/random_value_tree_canonical_roundtrip_and_exhaustive_half_floats
         hirsel.ai/cbor@1/cbor_laws/rfc8949_appendix_a_rows_decode_and_canonical_rows_roundtrip
         hirsel.ai/cbor@1/cbor_laws/rfc8949_two_byte_simple_values_below_32_are_not_well_formed
         hirsel.ai/cbor@1/cbor_laws/text_string_chunks_must_each_be_valid_utf8
@@ -94,6 +97,8 @@ jobs:
         hirsel.ai/csv@1/csv_laws/detect_reports_ties_and_undetermined
         hirsel.ai/csv@1/csv_laws/every_split
         hirsel.ai/csv@1/csv_laws/field_markers_cross_blocks
+        hirsel.ai/csv@1/csv_laws/fuzz_random_tables_writer_roundtrip_and_limit_matrix
+        hirsel.ai/csv@1/csv_laws/fuzz_record_reader_detect_and_chunk_invariance
         hirsel.ai/csv@1/csv_laws/go_reader
         hirsel.ai/csv@1/csv_laws/go_writer
         hirsel.ai/csv@1/csv_laws/invalid_utf8_is_atomic
@@ -104,15 +109,20 @@ jobs:
         hirsel.ai/csv@1/csv_laws/rows_citations_preserve_coordinates_spans_and_verbatim_values
         hirsel.ai/csv@1/csv_laws/rows_limits_and_fail_closed_reader
         hirsel.ai/csv@1/csv_laws/writer_round_trip
+        hirsel.ai/dotenv@1/laws/adversarial_expansion_bombs_cycles_and_depth_limits
         hirsel.ai/dotenv@1/laws/deterministic_formatting_and_roundtrip
         hirsel.ai/dotenv@1/laws/dotenvy_vectors_and_escapes
+        hirsel.ai/dotenv@1/laws/fuzz_arbitrary_and_grammar_dotenv_parse_expand_roundtrip
         hirsel.ai/dotenv@1/laws/motdotla_dotenv_vectors
         hirsel.ai/dotenv@1/laws/motdotla_multiline_bom_and_line_endings
         hirsel.ai/dotenv@1/laws/pure_expansion_and_cycle_detection
         hirsel.ai/dotenv@1/laws/strict_parse_errors_and_line_numbers
+        hirsel.ai/dotenv@1/laws/text_run_boundaries
         hirsel.ai/fasta@1/laws/default_sixty_columns_and_final_fragment
         hirsel.ai/fasta@1/laws/eof_and_empty_streams
         hirsel.ai/fasta@1/laws/every_split_and_single_bytes
+        hirsel.ai/fasta@1/laws/fuzz_chunk_invariance_and_differential_oracle
+        hirsel.ai/fasta@1/laws/fuzz_writer_roundtrip_and_bounded_header_bombs
         hirsel.ai/fasta@1/laws/limit_counts_payload_across_lines_and_resets_at_each_header
         hirsel.ai/fasta@1/laws/refuse_unframed_data_and_bare_cr
         hirsel.ai/fasta@1/laws/wrap_across_buffers_and_records
@@ -120,33 +130,45 @@ jobs:
         hirsel.ai/ids@1/laws/appendix_a
         hirsel.ai/ids@1/laws/canonical
         hirsel.ai/ids@1/laws/crockford
+        hirsel.ai/ids@1/laws/fuzz_ulid_arbitrary_strings_mutations_monotonic_and_roundtrip
+        hirsel.ai/ids@1/laws/fuzz_uuid_arbitrary_strings_mutations_and_roundtrip
         hirsel.ai/ids@1/laws/generation
         hirsel.ai/ids@1/laws/monotonic
         hirsel.ai/ids@1/laws/spelling_and_variants
+        hirsel.ai/ini@1/laws/adversarial_bom_limits_and_edge_cases
         hirsel.ai/ini@1/laws/bom_line_endings_and_strict_errors
+        hirsel.ai/ini@1/laws/fuzz_arbitrary_and_grammar_ini_roundtrip
         hirsel.ai/ini@1/laws/many_keys_and_sections_parse_within_the_default_limits
         hirsel.ai/ini@1/laws/mutation_deterministic_formatting_and_roundtrip
         hirsel.ai/ini@1/laws/parse_sections_delimiters_comments_and_order
+        hirsel.ai/ini@1/laws/text_run_boundaries
         hirsel.ai/ini@1/laws/typed_accessors_bool_and_int
+        hirsel.ai/json_value@1/laws/adversarial_depth_surrogates_numbers_and_bounded_alloc
         hirsel.ai/json_value@1/laws/allocation_refusals_return_capacity_and_no_partial_tree
         hirsel.ai/json_value@1/laws/clone_keeps_nested_values_independent
         hirsel.ai/json_value@1/laws/depth_counts_containers_and_refuses_the_next
         hirsel.ai/json_value@1/laws/duplicate_decoded_keys_keep_the_last_value
         hirsel.ai/json_value@1/laws/equality_compares_number_spellings_without_rounding
         hirsel.ai/json_value@1/laws/escapes_controls_and_decodes_surrogate_pairs
+        hirsel.ai/json_value@1/laws/fuzz_arbitrary_and_grammar_json_never_panic_and_roundtrip
         hirsel.ai/json_value@1/laws/json_test_suite
         hirsel.ai/json_value@1/laws/malformed_inputs_are_refused_with_offsets
         hirsel.ai/json_value@1/laws/number_builders_validate_and_preserve_spelling
         hirsel.ai/json_value@1/laws/parsed_numbers_keep_the_original_token
         hirsel.ai/json_value@1/laws/renders_sorted_decoded_keys_at_every_level
+        hirsel.ai/jsonl@1/laws/adversarial_bombs_depth_line_limit_and_writer_bounds
         hirsel.ai/jsonl@1/laws/boundaries_and_atomic_records
         hirsel.ai/jsonl@1/laws/every_chunk_boundary
+        hirsel.ai/jsonl@1/laws/fuzz_chunk_invariance_and_differential_oracle
         hirsel.ai/jsonl@1/laws/json_test_suite_at_every_split
         hirsel.ai/jsonl@1/laws/json_test_suite_records_share_a_stream
         hirsel.ai/jsonl@1/laws/physical_lines_and_blank_policy
+        hirsel.ai/plist@1/laws/adversarial_bombs_cycles_depth_and_edge_scalars
         hirsel.ai/plist@1/laws/archive_and_unicode
         hirsel.ai/plist@1/laws/corrupt_tables_and_payloads
         hirsel.ai/plist@1/laws/external_documents
+        hirsel.ai/plist@1/laws/fuzz_binary_and_xml_arbitrary_bytes_and_mutations
+        hirsel.ai/plist@1/laws/random_value_tree_binary_xml_differential_roundtrip
         hirsel.ai/plist@1/laws/scalar_wire_encodings
         hirsel.ai/plist@1/laws/wider_tables_and_shared_objects
         hirsel.ai/plist@1/laws/xml_structure_and_escaping
@@ -181,16 +203,25 @@ jobs:
         hirsel.ai/schema_codegen@1/laws/source_declarations_and_types
         hirsel.ai/schema_codegen@1/laws/source_errors_generic_clash_and_empty
         hirsel.ai/schema_codegen@1/laws/tokens_generation_and_escaping
+        hirsel.ai/snappy@1/blocks/fuzz_differential_and_roundtrip_oracle
         hirsel.ai/snappy@1/blocks/length_and_limits
         hirsel.ai/snappy@1/blocks/overlapping_copy_before_literal
         hirsel.ai/snappy@1/blocks/raw_blocks
+        hirsel.ai/snappy@1/blocks/upfront_allocation_and_decompression_bombs
         hirsel.ai/snappy@1/blocks/wide_offset
+        hirsel.ai/toml@1/conformance/adversarial_depth_redefinition_escape_and_limit_bombs
+        hirsel.ai/toml@1/conformance/fuzz_arbitrary_and_grammar_toml_never_panic_and_roundtrip
+        hirsel.ai/toml@1/conformance/text_run_boundaries
         hirsel.ai/toml@1/conformance/toml_1_0_conformance
         hirsel.ai/toml@1/conformance/toml_output_style
         hirsel.ai/toml@1/conformance/toml_random_documents_round_trip
+        hirsel.ai/tz@1/tests/fuzz_posix_tz_rules_and_lookup_oracle
+        hirsel.ai/tz@1/tests/fuzz_tzif_bytes_mutations_and_transition_traps
         hirsel.ai/tz@1/tests/local_time_matches_the_c_library
         hirsel.ai/tz@1/tests/tz_variable_rules_match_date
         hirsel.ai/tz@1/tests/tzif_zoneinfo_conformance
+        hirsel.ai/xml@2/tests/adversarial_bombs_encoding_and_escape_traps
+        hirsel.ai/xml@2/tests/fuzz_differential_pull_stream_dom_and_roundtrip
         hirsel.ai/xml@2/tests/stream_boundaries
         hirsel.ai/xml@2/tests/stream_limits
         hirsel.ai/xml@2/tests/stream_memory_refusals_are_errors
@@ -199,11 +230,15 @@ jobs:
         hirsel.ai/xml@2/tests/stream_shape_limits
         hirsel.ai/xml@2/tests/stream_tags_do_not_depend_on_pieces
         hirsel.ai/xml@2/tests/stream_text_does_not_depend_on_pieces_or_position
+        hirsel.ai/xml@2/tests/text_run_boundaries
         hirsel.ai/xml@2/tests/xml_contract
+        hirsel.ai/yaml@1/laws/adversarial_bombs_depth_aliases_and_edge_cases
         hirsel.ai/yaml@1/laws/conformance
         hirsel.ai/yaml@1/laws/emitted_text
         hirsel.ai/yaml@1/laws/emitted_trees_read_back
-      floors: '{"packages/cbor": 11, "packages/csv": 23, "packages/dotenv": 6, "packages/fasta": 7, "packages/ids": 6, "packages/ini": 5, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 11, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 5, "packages/plist": 6, "packages/scan": 13, "packages/scan_files": 8, "packages/scan_regex": 5, "packages/schema_codegen": 5, "packages/toml": 3, "packages/tz": 3, "packages/xml": 7, "packages/yaml": 3}'
+        hirsel.ai/yaml@1/laws/fuzz_adversarial_inputs_and_canonical_roundtrip
+        hirsel.ai/yaml@1/laws/text_run_boundaries
+      floors: '{"packages/cbor": 14, "packages/csv": 25, "packages/dotenv": 9, "packages/fasta": 9, "packages/ids": 8, "packages/ini": 8, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 13, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 7, "packages/plist": 9, "packages/scan": 13, "packages/scan_files": 8, "packages/scan_regex": 5, "packages/schema_codegen": 5, "packages/snappy": 6, "packages/toml": 6, "packages/tz": 5, "packages/xml": 12, "packages/yaml": 6}'
       # The W3C archive is not vendored, so only the corpus job downloads it.
       setup: |
         if [ "$GITHUB_JOB" = laws ]; then
@@ -224,6 +259,8 @@ jobs:
       corpus: .xmlconf/stage/xml
       corpus-timeout: 300
       corpus-required: |
+        hirsel.ai/xml@2/tests/adversarial_bombs_encoding_and_escape_traps
+        hirsel.ai/xml@2/tests/fuzz_differential_pull_stream_dom_and_roundtrip
         hirsel.ai/xml@2/tests/stream_boundaries
         hirsel.ai/xml@2/tests/stream_limits
         hirsel.ai/xml@2/tests/stream_memory_refusals_are_errors
@@ -232,6 +269,7 @@ jobs:
         hirsel.ai/xml@2/tests/stream_shape_limits
         hirsel.ai/xml@2/tests/stream_tags_do_not_depend_on_pieces
         hirsel.ai/xml@2/tests/stream_text_does_not_depend_on_pieces_or_position
+        hirsel.ai/xml@2/tests/text_run_boundaries
         hirsel.ai/xml@2/tests/xmlconf_canonical_output
         hirsel.ai/xml@2/tests/xmlconf_dtd_refusals
         hirsel.ai/xml@2/tests/xmlconf_malformed_dtd_refusals

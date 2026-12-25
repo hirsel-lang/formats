@@ -216,3 +216,434 @@ fn local_time_matches_the_c_library() {
         )
     }
 }
+
+fn check_zone_invariants(z: zone.Zone, probe_secs: List[i64]) -> Result[(), String] {
+    for secs in probe_secs {
+        let Some(utc) = std.time.from_unix(secs, 123456789) else {
+            continue
+        }
+        let _ = zone.offset_at(z, utc)
+        let _ = zone.local_at(z, utc)
+        if let Ok(wall) = zone.to_local(z, utc) {
+            match zone.from_local(z, wall) {
+                Ok(Unique(t)) => {
+                    if t != utc {
+                        return Error("from_local(to_local(utc)) returned different unique instant")
+                    }
+                },
+                Ok(Ambiguous(early, late)) => {
+                    if early != utc && late != utc {
+                        return Error("from_local(to_local(utc)) omitted original instant in fold")
+                    }
+                    if std.time.unix_secs(early) >= std.time.unix_secs(late) {
+                        return Error("ambiguous fold instants not strictly ordered")
+                    }
+                },
+                Ok(Gap) => {
+                    return Error("to_local produced a civil time that from_local classified as Gap")
+                },
+                Error(MultipleMatches) | Error(Range) => {},
+                Error(_) => {
+                    return Error("from_local unexpectedly failed on to_local output")
+                },
+            }
+        }
+    }
+    Ok(())
+}
+
+fn build_tzif_v2(
+    version: u8,
+    times: List[i64],
+    time_kinds: List[u8],
+    offsets: List[(i32, u8, u8)],
+    names: Bytes,
+    footer: Bytes,
+) -> Bytes {
+    let mut raw: Bytes = list.new()
+    // Minimal empty v1 header+block (1 type, 1 name byte "\0")
+    list.append(mut raw, b"TZif")
+    list.push(mut raw, version)
+    list.fill(mut raw, 15, 0)
+    list.put_word_be(mut raw, 0u32)
+    list.put_word_be(mut raw, 0u32)
+    list.put_word_be(mut raw, 0u32)
+    list.put_word_be(mut raw, 0u32)
+    list.put_word_be(mut raw, 1u32)
+    list.put_word_be(mut raw, 1u32)
+    list.append(mut raw, [0, 0, 0, 0, 0, 0, 0])
+    // v2/v3 header
+    list.append(mut raw, b"TZif")
+    list.push(mut raw, version)
+    list.fill(mut raw, 15, 0)
+    list.put_word_be(mut raw, 0u32)
+    list.put_word_be(mut raw, 0u32)
+    list.put_word_be(mut raw, 0u32)
+    list.put_word_be(mut raw, (int.narrow(list.len(times)) : u32))
+    list.put_word_be(mut raw, (int.narrow(list.len(offsets)) : u32))
+    list.put_word_be(mut raw, (int.narrow(list.len(names)) : u32))
+    for t in times {
+        list.put_word_be(mut raw, (int.truncate(t) : u64))
+    }
+    list.append(mut raw, time_kinds)
+    for (off, dst, idx) in offsets {
+        list.put_word_be(mut raw, (int.truncate(off) : u32))
+        list.push(mut raw, dst)
+        list.push(mut raw, idx)
+    }
+    list.append(mut raw, names)
+    list.push(mut raw, b'\n')
+    list.append(mut raw, footer)
+    list.push(mut raw, b'\n')
+    take raw
+}
+
+@test
+fn fuzz_tzif_bytes_mutations_and_transition_traps() -> Result[(), String] {
+    let mut rng = std.rand.new(0x721f0001u64, 17)
+    let probes: List[
+        i64,
+    ] = [
+        -9223372036854775808i64,
+        -62167219200i64,
+        -62135596800i64,
+        0i64,
+        1710054000i64,
+        4102444800i64,
+        253402214400i64,
+        9223372036854775807i64,
+    ]
+    // 1. Arbitrary PRNG byte streams and TZif-prefixed random headers/bodies.
+    for case_i in 0u64 .. 600 {
+        let mut raw: Bytes = list.new()
+        let len = if case_i < 64 {
+            case_i
+        } else {
+            std.rand.below(mut rng, 192)
+        }
+        if case_i >= 200 {
+            list.append(mut raw, b"TZif")
+            let v: u8 = match std.rand.below(mut rng, 4) {
+                0 => 0,
+                1 => b'2',
+                2 => b'3',
+                _ => int.narrow(std.rand.below(mut rng, 256)),
+            }
+            list.push(mut raw, v)
+        }
+        while list.len(raw) < len {
+            list.push(mut raw, int.narrow(std.rand.below(mut rng, 256)))
+        }
+        if let Ok(z) = zone.parse(raw) {
+            check_zone_invariants(z, probes)?
+        }
+    }
+    // 2. Crafted extreme-year TZif v2/v3 transition traps with seasonal footer.
+    //    Ensure transitions near year 0000, 0001, 2100, 2101, 9999, i64::MIN, i64::MAX
+    //    never panic or overflow in list_changes / footer_type / to_local.
+    let extreme_times: List[
+        i64,
+    ] = [
+        -9223372036854775808i64,
+        -62167219200i64,
+        -62135596800i64,
+        -62104060800i64,
+        -2208988800i64,
+        0i64,
+        4102444800i64,
+        4133980800i64,
+        253402214400i64,
+        9223372036854775807i64,
+    ]
+    for when in extreme_times {
+        for (off, dst) in [(-18000i32, 0u8), (-14400i32, 1u8)] {
+            let raw = build_tzif_v2(
+                b'3',
+                [when],
+                [0],
+                [(off, dst, 0)],
+                b"EST\x00",
+                b"EST5EDT,M3.2.0,M11.1.0",
+            )
+            if let Ok(z) = zone.parse(raw) {
+                check_zone_invariants(z, probes)?
+            }
+        }
+        // Also test mutations of each crafted v3 record.
+        let base = build_tzif_v2(b'3', [when], [0], [(0i32, 0u8, 0)], b"UTC\x00", b"UTC0")
+        for _ in 0u64 .. 16 {
+            let mut mutated = clone(base)
+            let pos = std.rand.below(mut rng, list.len(mutated))
+            mutated[pos] ^= int.narrow(1 + std.rand.below(mut rng, 255))
+            if let Ok(z) = zone.parse(mutated) {
+                check_zone_invariants(z, probes)?
+            }
+        }
+    }
+    // 3. Upfront allocation bomb: header declaring 0xffffffff transitions/types/leaps/names
+    //    must reject within 8 KiB without allocating.
+    let mut bomb: Bytes = b"TZif"
+    list.push(mut bomb, 0)
+    list.fill(mut bomb, 15, 0)
+    for _ in 0u64 .. 6 {
+        list.put_word_be(mut bomb, 0xffffffffu32)
+    }
+    let bounded: Result[Result[zone.Zone, zone.Error], Capacity] = bound bytes (8192) {
+        zone.parse(bomb)
+    }
+    match take bounded {
+        Ok(Error(Limit)) | Ok(Error(Invalid(_))) => {},
+        _ => return Error("TZif header allocation bomb did not fail cleanly within 8 KiB"),
+    }
+    // 4. Leap-second table validation: valid leap record, non-monotonic time, jump != +/-1,
+    //    and non-month-boundary timestamp.
+    let mut leap_ok: Bytes = list.new()
+    list.append(mut leap_ok, b"TZif")
+    list.push(mut leap_ok, 0)
+    list.fill(mut leap_ok, 15, 0)
+    list.put_word_be(mut leap_ok, 0u32)
+    list.put_word_be(mut leap_ok, 0u32)
+    list.put_word_be(mut leap_ok, 1u32)
+    list.put_word_be(mut leap_ok, 1u32)
+    list.put_word_be(mut leap_ok, 1u32)
+    list.put_word_be(mut leap_ok, 4u32)
+    // 1 transition at 1972-07-01T00:00:00Z + 1 leap sec = 78796801
+    list.put_word_be(mut leap_ok, 78796801u32)
+    list.push(mut leap_ok, 0)
+    list.put_word_be(mut leap_ok, 0u32)
+    list.push(mut leap_ok, 0)
+    list.push(mut leap_ok, 0)
+    list.append(mut leap_ok, b"UTC\x00")
+    // 1 positive leap second at 1972-06-30T23:59:60Z (unix 78796800, correction +1)
+    list.put_word_be(mut leap_ok, 78796800u32)
+    list.put_word_be(mut leap_ok, 1u32)
+    let leap_zone = zone.parse(leap_ok) ?=> |_| "valid leap-second v1 TZif refused"
+    check_zone_invariants(leap_zone, probes)?
+    let mut bad_jump = clone(leap_ok)
+    list.set_word_be(mut bad_jump, list.len(bad_jump) - 4, 2u32)
+    if let Error(Invalid(_)) = zone.parse(bad_jump) {} else {
+        return Error("leap jump of +2 accepted")
+    }
+    let mut bad_day = clone(leap_ok)
+    list.set_word_be(mut bad_day, list.len(bad_day) - 8, 78796801u32)
+    if let Error(Invalid(_)) = zone.parse(bad_day) {} else {
+        return Error("non-month-boundary leap second accepted")
+    }
+    // 5. Extreme timestamp overflow checks on to_local for positive and negative offsets.
+    let east_zone = zone.rules("EAST-24:59:59") ?=> |_| "east zone rules failed"
+    let west_zone = zone.rules("WEST24:59:59") ?=> |_| "west zone rules failed"
+    for z in [east_zone, west_zone] {
+        check_zone_invariants(z, probes)?
+        for edge in [
+            -9223372036854775808i64,
+            -9223372036854700000i64,
+            9223372036854700000i64,
+            9223372036854775807i64,
+        ] {
+            if let Some(ts) = std.time.from_unix(edge, 0) {
+                let _ = zone.to_local(z, ts)
+                let _ = zone.offset_at(z, ts)
+                let _ = zone.local_at(z, ts)
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
+fn fuzz_posix_tz_rules_and_lookup_oracle() -> Result[(), String] {
+    let mut rng = std.rand.new(0x721f0002u64, 23)
+    let tokens: List[
+        String,
+    ] = [
+        "UTC",
+        "CET",
+        "CEST",
+        "<+1030>",
+        "<-00>",
+        "<+00>",
+        "0",
+        "1",
+        "-1",
+        "+1",
+        "-24:59:59",
+        "24:59:59",
+        "-25",
+        ",",
+        "M1.1.0",
+        "M3.5.0",
+        "M10.5.0/3",
+        "M12.5.6/167:59:59",
+        "M1.1.0/-167:59:59",
+        "J1",
+        "J59",
+        "J60",
+        "J365",
+        "J366",
+        "0/0",
+        "59/0",
+        "365/24",
+        "/0",
+        "/-1",
+        "/168",
+        ":00",
+        ":59",
+        ":60",
+        "/",
+        "<",
+        ">",
+        "-",
+        "+",
+        "\0",
+    ]
+    let probes: List[
+        i64,
+    ] = [
+        -2208988800i64,
+        0i64,
+        1710054000i64,
+        1730613600i64,
+        4102444800i64,
+        4133980800i64,
+        253402214400i64,
+    ]
+    // 1. 600 grammar-guided + arbitrary PRNG POSIX TZ strings.
+    for case_i in 0u64 .. 600 {
+        let mut s = string.new()
+        if case_i < 450 {
+            let count = 1 + std.rand.below(mut rng, 8)
+            for _ in 0u64 .. count {
+                string.push(mut s, tokens[std.rand.below(mut rng, list.len(tokens))])
+            }
+        } else {
+            let count = std.rand.below(mut rng, 64)
+            for _ in 0u64 .. count {
+                let b: u8 = int.narrow(std.rand.below(mut rng, 128))
+                if let Some(c) = char.from_u32(int.widen(b)) {
+                    string.push_char(mut s, c)
+                }
+            }
+        }
+        if let Ok(z) = zone.rules(s) {
+            check_zone_invariants(z, probes)?
+            // 400-year Gregorian cycle differential oracle: list_changes (1970..2099)
+            // MUST agree identically with footer_type (+/- 400 years = 12,622,780,800 s).
+            let cycle = 12622780800i64
+            for t in [0i64, 86400i64, 1710054000i64, 1720000000i64, 1730613600i64, 4102358400i64] {
+                let a = zone.local_at(z, instant(t, 0)) ?=> |_| "cycle base local_at failed"
+                let b = zone.local_at(z, instant(t + cycle, 0))
+                    ?=> |_| "cycle +400y local_at failed"
+                let c = zone.local_at(z, instant(t - cycle, 0))
+                    ?=> |_| "cycle -400y local_at failed"
+                if (a.offset, a.daylight, clone(a.name)) != (b.offset, b.daylight, clone(b.name))
+                    || (a.offset, a.daylight, clone(a.name))
+                        != (c.offset, c.daylight, clone(c.name)) {
+                    return Error("400-year Gregorian cycle oracle mismatch for rule: \(s)")
+                }
+            }
+        }
+    }
+    // 1b. 200 structured valid seasonal POSIX TZ rules covering M/J/Ordinal,
+    //     signed offsets up to +/-24:59:59, and extended rule clocks up to +/-167:59:59.
+    let cycle = 12622780800i64
+    for _ in 0u64 .. 200 {
+        let mut rule = string.from("STD")
+        if std.rand.below(mut rng, 2) == 0 {
+            string.push_char(mut rule, '-')
+        }
+        let std_h = std.rand.below(mut rng, 25)
+        string.push(mut rule, "\(std_h)")
+        if std.rand.below(mut rng, 2) == 0 {
+            let m = std.rand.below(mut rng, 60)
+            string.push_char(mut rule, ':')
+            if m < 10 {
+                string.push_char(mut rule, '0')
+            }
+            string.push(mut rule, "\(m)")
+        }
+        string.push(mut rule, "DST")
+        if std.rand.below(mut rng, 2) == 0 {
+            if std.rand.below(mut rng, 2) == 0 {
+                string.push_char(mut rule, '-')
+            }
+            let dst_h = std.rand.below(mut rng, 25)
+            string.push(mut rule, "\(dst_h)")
+        }
+        for _ in 0u64 .. 2 {
+            string.push_char(mut rule, ',')
+            match std.rand.below(mut rng, 3) {
+                0 => {
+                    let mo = 1 + std.rand.below(mut rng, 12)
+                    let wk = 1 + std.rand.below(mut rng, 5)
+                    let wd = std.rand.below(mut rng, 7)
+                    string.push(mut rule, "M\(mo).\(wk).\(wd)")
+                },
+                1 => {
+                    let j = 1 + std.rand.below(mut rng, 365)
+                    string.push(mut rule, "J\(j)")
+                },
+                _ => {
+                    let o = std.rand.below(mut rng, 366)
+                    string.push(mut rule, "\(o)")
+                },
+            }
+            if std.rand.below(mut rng, 3) != 0 {
+                string.push_char(mut rule, '/')
+                if std.rand.below(mut rng, 2) == 0 {
+                    string.push_char(mut rule, '-')
+                }
+                let h = std.rand.below(mut rng, 168)
+                string.push(mut rule, "\(h)")
+            }
+        }
+        let z = zone.rules(rule) ?=> |_| "structured valid POSIX rule refused: \(rule)"
+        check_zone_invariants(z, probes)?
+        for t in [
+            0i64,
+            86400i64,
+            1704067200i64,
+            1709164800i64,
+            1710054000i64,
+            1720000000i64,
+            1730613600i64,
+            1735603200i64,
+            4102358400i64,
+        ] {
+            let a = zone.local_at(z, instant(t, 0)) ?=> |_| "structured cycle base local_at failed"
+            let b = zone.local_at(z, instant(t + cycle, 0)) ?=> |_| "structured cycle +400y failed"
+            let c = zone.local_at(z, instant(t - cycle, 0)) ?=> |_| "structured cycle -400y failed"
+            if (a.offset, a.daylight, clone(a.name)) != (b.offset, b.daylight, clone(b.name))
+                || (a.offset, a.daylight, clone(a.name)) != (c.offset, c.daylight, clone(c.name)) {
+                return Error("structured 400-year cycle mismatch for rule: \(rule) at \(t)")
+            }
+        }
+    }
+    // 2. Oversized >255 byte TZ string must return Limit.
+    let mut long_tz = string.from("<")
+    for _ in 0u64 .. 260 {
+        string.push_char(mut long_tz, 'A')
+    }
+    string.push(mut long_tz, ">0")
+    if let Error(Limit) = zone.rules(long_tz) {} else {
+        return Error("oversized POSIX TZ string did not return Limit")
+    }
+    // 3. Adversarial zone.lookup names: path traversal, empty components, >255 bytes, >16 segments.
+    let db = zone.embedded() ?=> |_| "embedded db failed"
+    for bad_name in [
+        "",
+        "/",
+        "/UTC",
+        "UTC/",
+        "America//New_York",
+        "../UTC",
+        "America/../UTC",
+        "America/New\0York",
+        "America/New York",
+        "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q",
+    ] {
+        if let Ok(_) = zone.lookup(db, bad_name) {
+            return Error("adversarial zone name was accepted")
+        }
+    }
+    Ok(())
+}

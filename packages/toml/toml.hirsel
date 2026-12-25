@@ -1022,7 +1022,7 @@ fn write_body(mut w: Sink, doc: Document, table: u64, mut path: List[Step]) -> R
     }
     for entry in entries {
         if kind(doc, entry.child) == Inline {
-            write_key(mut w, entry.key)
+            write_key(mut w, entry.key)?
             put(mut w, " = ")
             write_value(mut w, doc, entry.child, 0, false)?
             put_byte(mut w, 10)
@@ -1075,7 +1075,7 @@ fn write_header(mut w: Sink, doc: Document, path: List[Step], array: bool) -> Re
         let Table(entries) = view doc.nodes[path[i].table].data else {
             fail("TOML: expected table")
         }
-        write_key(mut w, entries[path[i].at].key)
+        write_key(mut w, entries[path[i].at].key)?
     }
     put(
         mut w,
@@ -1088,7 +1088,7 @@ fn write_header(mut w: Sink, doc: Document, path: List[Step], array: bool) -> Re
     limit(w)
 }
 
-fn write_key(mut w: Sink, name: String) {
+fn write_key(mut w: Sink, name: String) -> Result[(), Error] {
     let raw = string.as_bytes(name)
     let mut plain = list.len(raw) > 0
     for head in raw {
@@ -1098,7 +1098,11 @@ fn write_key(mut w: Sink, name: String) {
         }
     }
     if plain {
+        if list.len(raw) > w.max_bytes || list.len(w.buf) > w.max_bytes - list.len(raw) {
+            return Error(ByteLimit)
+        }
         list.append(mut w.buf, raw)
+        Ok(())
     } else {
         write_escaped(mut w, raw, false)
     }
@@ -1118,25 +1122,25 @@ fn write_value(
         Table(entries) => {
             if list.len(entries) == 0 {
                 put(mut w, "{}")
-                return Ok(())
+                return limit(w)
             }
             put(mut w, "{ ")
+            limit(w)?
             for i in 0u64 .. list.len(entries) {
                 if i > 0 {
                     put(mut w, ", ")
                 }
-                write_key(mut w, entries[i].key)
+                write_key(mut w, entries[i].key)?
                 put(mut w, " = ")
+                limit(w)?
                 write_value(mut w, doc, entries[i].child, indent, true)?
+                limit(w)?
             }
             put(mut w, " }")
-            Ok(())
+            limit(w)
         },
         Array(items) => write_array(mut w, doc, items, indent, flat),
-        Text(text) => {
-            write_string(mut w, string.as_bytes(text))
-            Ok(())
-        },
+        Text(text) => write_string(mut w, string.as_bytes(text)),
         Boolean(x) => {
             put(
                 mut w,
@@ -1146,7 +1150,7 @@ fn write_value(
                     "false"
                 },
             )
-            Ok(())
+            limit(w)
         },
         Integer(x) => {
             let bits: u64 = int.truncate(x)
@@ -1156,25 +1160,25 @@ fn write_value(
             } else {
                 put_digits(mut w, bits)
             }
-            Ok(())
+            limit(w)
         },
         Float(bits) => {
             write_float(mut w, bits)
-            Ok(())
+            limit(w)
         },
         Date(day) => {
             write_date(mut w, day)
-            Ok(())
+            limit(w)
         },
         LocalTime(clock) => {
             write_time(mut w, clock)
-            Ok(())
+            limit(w)
         },
         LocalDateTime(day, clock) => {
             write_date(mut w, day)
             put_byte(mut w, b'T')
             write_time(mut w, clock)
-            Ok(())
+            limit(w)
         },
         OffsetDateTime(day, clock, offset) => {
             write_date(mut w, day)
@@ -1195,7 +1199,7 @@ fn write_value(
                 put_byte(mut w, b':')
                 put_padded(mut w, int.widen(offset.minutes % 60), 2)
             }
-            Ok(())
+            limit(w)
         },
     }
 }
@@ -1211,7 +1215,7 @@ fn write_array(
 ) -> Result[(), Error] {
     if list.len(items) == 0 {
         put(mut w, "[]")
-        return Ok(())
+        return limit(w)
     }
     let mark = list.len(w.buf)
     let mut start = mark
@@ -1219,17 +1223,20 @@ fn write_array(
         start -= 1
     }
     put_byte(mut w, b'[')
+    limit(w)?
     for i in 0u64 .. list.len(items) {
         if i > 0 {
             put(mut w, ", ")
         }
         let from = list.len(w.buf)
         write_value(mut w, doc, items[i], indent, true)?
+        limit(w)?
         if !flat && !fits(w.buf, start, from) {
             return write_broken(mut w, doc, items, indent, mark)
         }
     }
     put_byte(mut w, b']')
+    limit(w)?
     if !flat && list.len(w.buf) - start > WIDTH {
         return write_broken(mut w, doc, items, indent, mark)
     }
@@ -1279,7 +1286,7 @@ fn put_spaces(mut w: Sink, count: u64) {
 /// string. With a line feed: a multiline basic string when it holds no backslash, control
 /// or run of three ", else a multiline literal string when it holds no control or run of
 /// three ', else an escaped multiline basic string. Tab is never a control here.
-fn write_string(mut w: Sink, raw: Bytes) {
+fn write_string(mut w: Sink, raw: Bytes) -> Result[(), Error] {
     let mut line_feed = false
     let mut has_control = false
     let mut backslash = false
@@ -1324,13 +1331,28 @@ fn write_string(mut w: Sink, raw: Bytes) {
 
 /// Multiline delimiters are followed by a line feed, which the parser trims, so content
 /// that starts with a line feed keeps it.
-fn enclose(mut w: Sink, raw: Bytes, delimiter: String) {
+fn enclose(mut w: Sink, raw: Bytes, delimiter: String) -> Result[(), Error] {
+    let delim_len = string.byte_len(delimiter)
+    let overhead = delim_len * 2
+        + (
+            if delim_len == 3 {
+                1
+            } else {
+                0
+            }
+        )
+    if list.len(raw) > w.max_bytes
+        || overhead > w.max_bytes - list.len(raw)
+        || list.len(w.buf) > w.max_bytes - list.len(raw) - overhead {
+        return Error(ByteLimit)
+    }
     put(mut w, delimiter)
-    if string.byte_len(delimiter) == 3 {
+    if delim_len == 3 {
         put_byte(mut w, 10)
     }
     list.append(mut w.buf, raw)
     put(mut w, delimiter)
+    Ok(())
 }
 
 fn control_byte(head: u8) -> bool {
@@ -1340,7 +1362,17 @@ fn control_byte(head: u8) -> bool {
 /// Escapes backslash and every control except tab (and line feed when multiline) with
 /// the short escapes or \u00XX. A double quote is escaped in a single-line string, and in a
 /// multiline one only where it would be the third of a run.
-fn write_escaped(mut w: Sink, raw: Bytes, multi: bool) {
+fn write_escaped(mut w: Sink, raw: Bytes, multi: bool) -> Result[(), Error] {
+    let overhead: u64 = if multi {
+        7
+    } else {
+        2
+    }
+    if list.len(raw) > w.max_bytes
+        || overhead > w.max_bytes - list.len(raw)
+        || list.len(w.buf) > w.max_bytes - list.len(raw) - overhead {
+        return Error(ByteLimit)
+    }
     put(
         mut w,
         if multi {
@@ -1354,6 +1386,10 @@ fn write_escaped(mut w: Sink, raw: Bytes, multi: bool) {
     while at < list.len(raw) {
         let end = string_stop(raw, at)
         if end > at {
+            let chunk = end - at
+            if chunk > w.max_bytes || list.len(w.buf) > w.max_bytes - chunk {
+                return Error(ByteLimit)
+            }
             list.append(mut w.buf, list.slice(raw, at, end))
             run = 0
         }
@@ -1370,6 +1406,7 @@ fn write_escaped(mut w: Sink, raw: Bytes, multi: bool) {
             } else {
                 put_byte(mut w, 34)
             }
+            limit(w)?
             continue
         }
         run = 0
@@ -1392,6 +1429,7 @@ fn write_escaped(mut w: Sink, raw: Bytes, multi: bool) {
                 put_byte(mut w, head)
             },
         }
+        limit(w)?
     }
     put(
         mut w,
@@ -1401,6 +1439,7 @@ fn write_escaped(mut w: Sink, raw: Bytes, multi: bool) {
             "\""
         },
     )
+    limit(w)
 }
 
 fn put_digits(mut w: Sink, n: u64) {

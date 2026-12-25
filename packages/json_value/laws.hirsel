@@ -225,3 +225,287 @@ fn clone_keeps_nested_values_independent() -> Result[(), ()] {
     assert(json_value.count_elements_bounded(original, 20) == 6)
     Ok(())
 }
+
+fn json_fuzz_token(at: u64) -> String {
+    match at {
+        0 => "{",
+        1 => "}",
+        2 => "[",
+        3 => "]",
+        4 => ":",
+        5 => ",",
+        6 => "\"",
+        7 => "a",
+        8 => "b",
+        9 => "null",
+        10 => "true",
+        11 => "false",
+        12 => "0",
+        13 => "-0",
+        14 => "1.50",
+        15 => "1e+20",
+        16 => "1e-999",
+        17 => "1e999",
+        18 => "01",
+        19 => "-9223372036854775808",
+        20 => "18446744073709551615",
+        21 => "\\n",
+        22 => "\\\\",
+        23 => "\\\"",
+        24 => "\\/",
+        25 => "\\u0000",
+        26 => "\\u0061",
+        27 => "\\uD83D\\uDE00",
+        28 => "\\uD800",
+        29 => "\\uDC00",
+        30 => " ",
+        31 => "\t",
+        32 => "\n",
+        33 => "\r\n",
+        34 => "\u{0}",
+        35 => "\u{1f}",
+        36 => "\u{feff}",
+        37 => "é",
+        38 => "😀",
+        _ => "\"k\"",
+    }
+}
+
+fn random_json_string(mut rng: std.rand.Pcg, max_parts: u64) -> String {
+    let mut s = string.new()
+    let count = std.rand.below(mut rng, max_parts + 1)
+    for _ in 0u64 .. count {
+        let piece = match std.rand.below(mut rng, 16) {
+            0 => "a",
+            1 => "z",
+            2 => "\"",
+            3 => "\\",
+            4 => "/",
+            5 => "\n",
+            6 => "\r",
+            7 => "\t",
+            8 => "\u{0}",
+            9 => "\u{8}",
+            10 => "\u{c}",
+            11 => "\u{1f}",
+            12 => "\u{7f}",
+            13 => "é",
+            14 => "😀",
+            _ => "\u{2028}",
+        }
+        string.push(mut s, piece)
+    }
+    take s
+}
+
+fn random_json_value(mut rng: std.rand.Pcg, depth: u64) -> json_value.JsonValue {
+    let kind: u64 = if depth >= 4 {
+        std.rand.below(mut rng, 6)
+    } else {
+        std.rand.below(mut rng, 9)
+    }
+    match kind {
+        0 => json_value.null(),
+        1 => json_value.from_bool(std.rand.below(mut rng, 2) == 0),
+        2 => json_value.from_i64(int.truncate(std.rand.next(mut rng))),
+        3 => json_value.from_u64(std.rand.next(mut rng)),
+        4 => {
+            let bits = match std.rand.below(mut rng, 6) {
+                0 => 0x0000000000000000u64,
+                1 => 0x8000000000000000u64,
+                2 => 0x7ff0000000000000u64,
+                3 => 0x7ff8000000000001u64,
+                4 => 0x0000000000000001u64,
+                _ => std.rand.next(mut rng),
+            }
+            json_value.from_f64(float.from_bits64(bits))
+        },
+        5 => json_value.from_str(random_json_string(mut rng, 5)),
+        6 => {
+            let mut xs: List[json_value.JsonValue] = list.new()
+            let len = std.rand.below(mut rng, 5)
+            for _ in 0u64 .. len {
+                list.push(mut xs, random_json_value(mut rng, depth + 1))
+            }
+            Array(take xs)
+        },
+        _ => {
+            let mut m: Map[String, json_value.JsonValue] = map.new()
+            // Exercise both ranked small objects (<= 8) and sorted large objects (> 8).
+            let len = if depth == 0 && std.rand.below(mut rng, 3) == 0 {
+                9 + std.rand.below(mut rng, 8)
+            } else {
+                std.rand.below(mut rng, 6)
+            }
+            for _ in 0u64 .. len {
+                let k = random_json_string(mut rng, 3)
+                json_value.obj_set(mut m, k, random_json_value(mut rng, depth + 1))
+            }
+            Object(take m)
+        },
+    }
+}
+
+fn check_json_roundtrip(raw: String) {
+    match json_value.parse(raw) {
+        Error(Syntax(at)) => assert(at <= string.byte_len(raw)),
+        Error(NotFinite(at)) => assert(at <= string.byte_len(raw)),
+        Error(_) => {},
+        Ok(val) => {
+            let compact = json_value.stringify(val)
+            let pretty = json_value.stringify_pretty(val)
+            let back_compact = result.unwrap(json_value.parse(compact))
+            let back_pretty = result.unwrap(json_value.parse(pretty))
+            assert(json_value.equal(val, back_compact))
+            assert(json_value.equal(val, back_pretty))
+            assert(json_value.stringify(back_compact) == compact)
+            assert(json_value.stringify(back_pretty) == compact)
+            assert(json_value.stringify_pretty(back_pretty) == pretty)
+        },
+    }
+}
+
+/// bug: Arbitrary or adversarial JSON inputs trigger panics, out-of-bounds error offsets,
+/// or compact/pretty serializer roundtrip mismatches across small and large objects.
+/// oracle: 500 grammar-guided fuzz inputs, 300 random control/UTF-8 strings, prefix
+/// truncations, and 160 random constructed trees checked for canonical idempotence.
+@test
+fn fuzz_arbitrary_and_grammar_json_never_panic_and_roundtrip() -> Result[(), ()] {
+    let mut rng = std.rand.new(0x150a0001u64, 0x51a7u64)
+
+    for _ in 0u64 .. 500u64 {
+        let count = 1 + std.rand.below(mut rng, 28)
+        let mut raw = string.new()
+        for _ in 0u64 .. count {
+            string.push(mut raw, json_fuzz_token(std.rand.below(mut rng, 40)))
+        }
+        check_json_roundtrip(raw)
+    }
+
+    for _ in 0u64 .. 300u64 {
+        let raw = random_json_string(mut rng, 24)
+        check_json_roundtrip(raw)
+    }
+
+    let seed =
+        "{\"a\":[null,true,false,-0,1.50E+02,\"é😀\\u0000\\n\\\"\"],\"b\":{\"k\":18446744073709551615}}"
+    for cut in 0u64 .. string.byte_len(seed) + 1 {
+        if let Some(prefix) = string.view_utf8(list.slice(string.as_bytes(seed), 0, cut)) {
+            check_json_roundtrip(string.from(prefix))
+        }
+    }
+
+    for _ in 0u64 .. 160u64 {
+        let tree = random_json_value(mut rng, 0)
+        let compact = json_value.stringify(tree)
+        let pretty = json_value.stringify_pretty(tree)
+        let back_compact = result.unwrap(json_value.parse(compact))
+        let back_pretty = result.unwrap(json_value.parse(pretty))
+        assert(json_value.equal(tree, back_compact))
+        assert(json_value.equal(tree, back_pretty))
+        assert(json_value.stringify(back_compact) == compact)
+        assert(json_value.stringify(back_pretty) == compact)
+        assert(json_value.stringify_pretty(back_pretty) == pretty)
+        let copied = clone(tree)
+        assert(json_value.equal(tree, copied))
+        let _ = json_value.count_elements_bounded(tree, 16)
+    }
+    Ok(())
+}
+
+/// bug: Deeply nested mixed containers, surrogate/control/BOM traps, non-JSON numbers, or
+/// large payloads under tight `parse_bounded` budgets bypass depth/syntax/memory defenses.
+/// oracle: Explicit Depth, Syntax, NotFinite, and Resources outcomes across adversarial cases.
+@test
+fn adversarial_depth_surrogates_numbers_and_bounded_alloc() -> Result[(), ()] {
+    // 1. Deep nesting across arrays, objects, and alternating containers under tight memory.
+    for depth in [129u64, 256u64, 512u64] {
+        let deep_arr = nested("[", "]", depth)
+        let Error(Depth) = json_value.parse_bounded(deep_arr, 131072) else {
+            fail("deep array did not return Depth within 128 KiB")
+        }
+        let deep_obj = nested("{\"a\":", "}", depth)
+        let Error(Depth) = json_value.parse_bounded(deep_obj, 131072) else {
+            fail("deep object did not return Depth within 128 KiB")
+        }
+        let deep_mix = nested("[{\"a\":", "}]", depth / 2 + 1)
+        let Error(Depth) = json_value.parse_bounded(deep_mix, 131072) else {
+            fail("deep mixed container did not return Depth within 128 KiB")
+        }
+    }
+
+    // 2. Adversarial from_number_str rejections (must never accept non-RFC-8259 numbers).
+    for bad in [
+        "",
+        " ",
+        "+0",
+        "+1",
+        "-01",
+        "-00",
+        "00",
+        ".5",
+        "-.5",
+        "1.",
+        "-1.",
+        "1e",
+        "1e+",
+        "1e-",
+        "1e+a",
+        "inf",
+        "-inf",
+        "+inf",
+        "Infinity",
+        "-Infinity",
+        "nan",
+        "-nan",
+        "NaN",
+        "0x1",
+        "1_000",
+        "-",
+    ] {
+        let Error(Syntax(_)) = json_value.from_number_str(bad) else {
+            fail("from_number_str accepted non-JSON spelling")
+        }
+    }
+    for huge in ["1e309", "-1e309", "1e999999", "-1e999999"] {
+        let Error(NotFinite(_)) = json_value.from_number_str(huge) else {
+            fail("from_number_str did not reject overflowing float with NotFinite")
+        }
+    }
+
+    // 3. Surrogate traps, unescaped controls, BOM, trailing garbage.
+    for bad_json in [
+        "\"\\uD800\"",
+        "\"\\uDBFF\"",
+        "\"\\uDC00\"",
+        "\"\\uDFFF\"",
+        "\"\\uDC00\\uD800\"",
+        "\"\\uD800\\u0041\"",
+        "\"\\uD800\\u0000\"",
+        "\"a\u{0}b\"",
+        "\"a\u{1f}b\"",
+        "\"a\tb\"",
+        "\u{feff}null",
+        "null\u{0}",
+        "{\"a\":1} {}",
+        "[1,2] 3",
+    ] {
+        let Error(Syntax(_)) = json_value.parse(bad_json) else {
+            fail("malformed surrogate/control/BOM JSON was accepted")
+        }
+    }
+
+    // 4. Wide payload under tight parse_bounded limit must return Resources cleanly.
+    let mut wide = string.from("[")
+    for i in 0u64 .. 512u64 {
+        if i > 0 {
+            string.push(mut wide, ",")
+        }
+        string.push(mut wide, "\"0123456789abcdef\"")
+    }
+    string.push(mut wide, "]")
+    let Error(Resources(_)) = json_value.parse_bounded(wide, 512) else {
+        fail("wide JSON array under 512-byte budget did not return Resources")
+    }
+    Ok(())
+}

@@ -46,7 +46,8 @@ pub fn decode(data: Bytes, max_output: u64) -> Result[Bytes, Fault] {
     if length > max_output {
         return Error(OutputLimit)
     }
-    let mut out: Bytes = list.with_capacity(length)
+    let initial_cap = order.min(length, order.min(list.len(data), 16384) * 4)
+    let mut out: Bytes = list.with_capacity(initial_cap)
     let end = list.len(data)
     while at < end {
         let tag = data[at]

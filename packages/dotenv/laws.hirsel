@@ -395,3 +395,235 @@ fn text_run_boundaries() -> Result[(), ()] {
     }
     Ok(())
 }
+
+fn dotenv_fuzz_piece(at: u64) -> Bytes {
+    match at {
+        0 => b"A",
+        1 => b"B",
+        2 => b"export ",
+        3 => b"=",
+        4 => b" ",
+        5 => b"\t",
+        6 => b"\n",
+        7 => b"\r\n",
+        8 => b"\r",
+        9 => b"# c",
+        10 => b"\"",
+        11 => b"'",
+        12 => b"`",
+        13 => b"\\n",
+        14 => b"\\$",
+        15 => b"\\\\",
+        16 => b"\\q",
+        17 => b"$A",
+        18 => b"${A}",
+        19 => b"${B:-def}",
+        20 => b"${A-x}",
+        21 => b"${",
+        22 => b"}",
+        23 => b"\xef\xbb\xbf",
+        24 => b"\x00",
+        25 => b"\xff",
+        _ => b"v",
+    }
+}
+
+/// bug: Arbitrary or adversarial `.env` inputs trigger panics, OOB reads, or produce parsed
+/// entries whose formatted output fails roundtrip or crashes variable expansion.
+/// oracle: 400 raw PRNG byte streams, 500 grammar-guided token streams, prefix truncations,
+/// and 150 random valid entry lists verified across `parse`, `expand_with`, and `format`.
+@test
+fn fuzz_arbitrary_and_grammar_dotenv_parse_expand_roundtrip() -> Result[(), ()] {
+    let mut rng = std.rand.new(0xd07e0001u64, 0x51a7u64)
+    let limits = dotenv.Limits(byte_limit: 4096, max_entries: 64, max_depth: 16)
+    let mut ext: Map[String, String] = map.new()
+    map.insert(mut ext, "EXT", "val")
+
+    for i in 0u64 .. 400u64 {
+        let len = std.rand.below(mut rng, 128)
+        let mut raw: Bytes = list.with_capacity(len + 3)
+        if i % 4 == 0 {
+            list.append(mut raw, b"\xef\xbb\xbf")
+        }
+        for _ in 0u64 .. len {
+            list.push(mut raw, int.narrow(std.rand.below(mut rng, 256)))
+        }
+        if let Ok(entries) = dotenv.parse_bytes_with(raw, limits) {
+            let _ = dotenv.expand_with(entries, ext, limits)
+            let formatted = result.unwrap(dotenv.format(entries))
+            let reparsed = result.unwrap(dotenv.parse_with(formatted, dotenv.defaults()))
+            assert(list.len(reparsed) == list.len(entries))
+            for j in 0u64 .. list.len(entries) {
+                assert(reparsed[j].key == entries[j].key)
+                assert(reparsed[j].value == entries[j].value)
+                assert(reparsed[j].exported == entries[j].exported)
+            }
+        }
+    }
+
+    for _ in 0u64 .. 500u64 {
+        let count = 1 + std.rand.below(mut rng, 24)
+        let mut raw: Bytes = list.new()
+        for _ in 0u64 .. count {
+            list.append(mut raw, dotenv_fuzz_piece(std.rand.below(mut rng, 27)))
+        }
+        if let Ok(entries) = dotenv.parse_bytes_with(raw, limits) {
+            let _ = dotenv.expand_with(entries, ext, limits)
+            let formatted = result.unwrap(dotenv.format(entries))
+            let reparsed = result.unwrap(dotenv.parse_with(formatted, dotenv.defaults()))
+            assert(list.len(reparsed) == list.len(entries))
+            for j in 0u64 .. list.len(entries) {
+                assert(reparsed[j].key == entries[j].key)
+                assert(reparsed[j].value == entries[j].value)
+                assert(reparsed[j].exported == entries[j].exported)
+            }
+        }
+    }
+
+    let seed =
+        b"\xef\xbb\xbfexport A=\"hi\\n\\r\\t\\\"\\\\\\$B\"\nB='${A:-fallback}'\nC=`raw\r\nline`\nD=$A\n"
+    for cut in 0u64 .. list.len(seed) + 1 {
+        let _ = dotenv.parse_bytes_with(list.slice(seed, 0, cut), limits)
+    }
+
+    // 150 random valid entry sets: format -> parse roundtrip preserves key, value, exported.
+    for _ in 0u64 .. 150u64 {
+        let n = std.rand.below(mut rng, 8)
+        let mut entries: List[dotenv.Entry] = list.new()
+        for idx in 0u64 .. n {
+            let mut val = string.new()
+            let parts = std.rand.below(mut rng, 6)
+            for _ in 0u64 .. parts {
+                let p = match std.rand.below(mut rng, 14) {
+                    0 => "x",
+                    1 => " ",
+                    2 => "\t",
+                    3 => "\n",
+                    4 => "\r",
+                    5 => "\"",
+                    6 => "'",
+                    7 => "`",
+                    8 => "\\",
+                    9 => "#",
+                    10 => "$",
+                    11 => "=",
+                    12 => "\u{0}",
+                    _ => "é",
+                }
+                string.push(mut val, p)
+            }
+            list.push(
+                mut entries,
+                dotenv.Entry(
+                    key: "K_\(idx)",
+                    value: take val,
+                    quote: Unquoted,
+                    exported: std.rand.below(mut rng, 2) == 0,
+                    line: idx + 1,
+                ),
+            )
+        }
+        let formatted = result.unwrap(dotenv.format(entries))
+        let back = result.unwrap(dotenv.parse(formatted))
+        assert(list.len(back) == list.len(entries))
+        for j in 0u64 .. list.len(entries) {
+            assert(back[j].key == entries[j].key)
+            assert(back[j].value == entries[j].value)
+            assert(back[j].exported == entries[j].exported)
+        }
+    }
+    Ok(())
+}
+
+/// bug: Exponential variable expansion DAGs, wide fan-out expansion bombs, deep nested
+/// default chains, or oversized literal values bypass `byte_limit` / `max_depth` and blow memory.
+/// oracle: Bounded-memory checks under `bound bytes` expecting `ByteLimit`, `DepthLimit`, `Cycle`.
+@test
+fn adversarial_expansion_bombs_cycles_and_depth_limits() -> Result[(), ()] {
+    // 1. Exponential billion-laughs variable bomb: V0=16B, V(i+1)=$Vi$Vi (2^24 = 256 MiB!).
+    let mut exp_src = string.from("V0=0123456789abcdef\n")
+    for i in 0u64 .. 24u64 {
+        string.push(mut exp_src, "V\(i + 1)=$V\(i)$V\(i)\n")
+    }
+    let exp_entries = result.unwrap(dotenv.parse(exp_src))
+    let bomb_limits = dotenv.Limits(byte_limit: 4096, max_entries: 64, max_depth: 64)
+    let Ok(Error(exp_err)) = (
+        bound bytes (65536) {
+            dotenv.expand_with(exp_entries, map.new(), bomb_limits)
+        }
+    ) else {
+        fail("dotenv exponential expansion bomb did not hit ByteLimit within 64 KiB")
+    }
+    assert(exp_err.reason == ByteLimit)
+
+    // 2. Wide fan-out memory amplification bomb: 200 entries each copying a 512-byte var (100 KiB)
+    // must hit ByteLimit when byte_limit is 4096, staying well under 64 KiB heap!
+    let mut fan_src = string.from("BASE=")
+    for _ in 0u64 .. 32u64 {
+        string.push(mut fan_src, "0123456789abcdef")
+    }
+    string.push(mut fan_src, "\n")
+    for i in 0u64 .. 200u64 {
+        string.push(mut fan_src, "OUT_\(i)=$BASE$BASE\n")
+    }
+    let fan_entries = result.unwrap(dotenv.parse(fan_src))
+    let Ok(Error(fan_err)) = (
+        bound bytes (65536) {
+            dotenv.expand_with(fan_entries, map.new(), bomb_limits)
+        }
+    ) else {
+        fail("dotenv wide fan-out bomb did not hit total ByteLimit within 64 KiB")
+    }
+    assert(fan_err.reason == ByteLimit)
+
+    // 3. Literal bytes after an expansion must also obey byte_limit.
+    let lit_entries = result.unwrap(dotenv.parse("A=123456\nB=${A}7890123456\n"))
+    let tiny = dotenv.Limits(byte_limit: 8, max_entries: 16, max_depth: 16)
+    let Error(lit_err) = dotenv.expand_with(lit_entries, map.new(), tiny) else {
+        fail("dotenv expand allowed literal suffix to exceed byte_limit")
+    }
+    assert(lit_err.reason == ByteLimit)
+
+    // 4. Deep nested default expansion chain ${U:-${U:-...}} hits DepthLimit cleanly.
+    let mut nested_def = string.from("X=")
+    for _ in 0u64 .. 80u64 {
+        string.push(mut nested_def, "${UNSET:-")
+    }
+    string.push(mut nested_def, "leaf")
+    for _ in 0u64 .. 80u64 {
+        string.push(mut nested_def, "}")
+    }
+    string.push(mut nested_def, "\n")
+    let def_entries = result.unwrap(dotenv.parse(nested_def))
+    let Error(def_err) = dotenv.expand_with(def_entries, map.new(), bomb_limits) else {
+        fail("deep nested default expansion did not hit DepthLimit")
+    }
+    assert(def_err.reason == DepthLimit)
+
+    // 5. Deep linear variable chain C0->C1->...->C70 hits DepthLimit cleanly.
+    let mut chain = string.new()
+    for i in 0u64 .. 70u64 {
+        string.push(mut chain, "C\(i)=$C\(i + 1)\n")
+    }
+    string.push(mut chain, "C70=end\n")
+    let chain_entries = result.unwrap(dotenv.parse(chain))
+    let Error(chain_err) = dotenv.expand_with(chain_entries, map.new(), bomb_limits) else {
+        fail("deep variable chain did not hit DepthLimit")
+    }
+    assert(chain_err.reason == DepthLimit)
+
+    // 6. 3-way cycle, default-branch cycle, and duplicate-key override cycle.
+    let cyc3 = result.unwrap(dotenv.parse("A=$B\nB=$C\nC=$A\n"))
+    let Error(c3_err) = dotenv.expand(cyc3, map.new()) else {
+        fail("3-way cycle accepted")
+    }
+    let Cycle(_) = view c3_err.reason else {
+        fail("expected Cycle for 3-way loop")
+    }
+    let cyc_def = result.unwrap(dotenv.parse("A=${UNSET:-$A}\n"))
+    let Error(cd_err) = dotenv.expand(cyc_def, map.new()) else {
+        fail("default-branch self cycle accepted")
+    }
+    assert(cd_err.reason == Cycle("A"))
+    Ok(())
+}

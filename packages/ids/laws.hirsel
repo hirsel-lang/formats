@@ -133,3 +133,325 @@ fn monotonic() -> Result[(), ()] {
     )
     Ok(())
 }
+
+fn random_bytes16(mut rng: std.rand.Pcg) -> Inline[u8, 16] {
+    let mut b: Inline[u8, 16] = [0; 16]
+    inline.set_word_be(mut b, 0, std.rand.next(mut rng))
+    inline.set_word_be(mut b, 8, std.rand.next(mut rng))
+    b
+}
+
+fn flip_case_ascii(s: String, mut rng: std.rand.Pcg) -> String {
+    let raw = string.as_bytes(s)
+    let mut out: Bytes = list.with_capacity(list.len(raw))
+    for ch in raw {
+        if ch >= b'a' && ch <= b'z' && std.rand.below(mut rng, 2) == 0 {
+            list.push(mut out, ch - 32)
+        } else if ch >= b'A' && ch <= b'Z' && std.rand.below(mut rng, 2) == 0 {
+            list.push(mut out, ch + 32)
+        } else {
+            list.push(mut out, ch)
+        }
+    }
+    result.unwrap(string.from_utf8(take out))
+}
+
+fn random_ascii_string(mut rng: std.rand.Pcg, len: u64) -> String {
+    let mut raw: Bytes = list.with_capacity(len)
+    for _ in 0u64 .. len {
+        // Mix hex, Crockford, separators, NUL, controls, and printable ASCII.
+        let b: u8 = match std.rand.below(mut rng, 5) {
+            0 => int.narrow(std.rand.below(mut rng, 128)),
+            1 => b"0123456789abcdefABCDEF-:"[std.rand.below(mut rng, 24)],
+            2 => b"0123456789ABCDEFGHJKMNPQRSTVWXYZiloILOuU"[std.rand.below(mut rng, 40)],
+            3 => b"urn:uuid:URN:UUID:"[std.rand.below(mut rng, 18)],
+            _ => 0u8,
+        }
+        list.push(mut raw, b)
+    }
+    result.unwrap(string.from_utf8(take raw))
+}
+
+/// bug: Arbitrary UUID strings trigger panics or OOB reads, valid UUIDs fail simple/hyphen/URN
+/// mixed-case roundtrip, single-byte corruptions report wrong offsets, or ordering/v4/v7
+/// invariants break at variant/timestamp boundaries.
+/// oracle: 500 arbitrary fuzz strings, exhaustive 256-byte variant sweep, 300 random 128-bit
+/// UUID roundtrips with per-position corruption checks, and 200 ordering/generator checks.
+@test
+fn fuzz_uuid_arbitrary_strings_mutations_and_roundtrip() -> Result[(), ()] {
+    let mut rng = std.rand.new(0x1d500001u64, 0x51a7u64)
+
+    // 1. 500 arbitrary strings focusing on valid & near-valid lengths (incl. non-ASCII).
+    for i in 0u64 .. 500u64 {
+        let len = match i % 8 {
+            0 => 32u64,
+            1 => 36u64,
+            2 => 45u64,
+            3 => 31u64,
+            4 => 37u64,
+            5 => 44u64,
+            6 => 0u64,
+            _ => std.rand.below(mut rng, 64),
+        }
+        let s = if i % 11 == 0 {
+            "017f22e2-79b0-7cc3-98c4-dc0c0c0739é"
+        } else {
+            random_ascii_string(mut rng, len)
+        }
+        if let Ok(id) = uuid.parse(s) {
+            assert(uuid.parse(uuid.format_simple(id)) == Ok(id))
+            assert(uuid.parse(uuid.format_hyphenated(id)) == Ok(id))
+            assert(uuid.parse(uuid.format_urn(id)) == Ok(id))
+        }
+    }
+
+    // 2. Exhaustive octet-8 variant classification across all 256 byte values.
+    for b in 0u64 .. 256u64 {
+        let mut raw: Inline[u8, 16] = [0; 16]
+        raw[6] = 0x70
+        raw[8] = int.narrow(b)
+        let id = uuid.from_bytes(raw)
+        let want: uuid.Variant = if b < 128 {
+            Ncs
+        } else if b < 192 {
+            Rfc9562
+        } else if b < 224 {
+            Microsoft
+        } else {
+            Future
+        }
+        assert(uuid.variant(id) == want)
+        assert(uuid.version(id) == 7)
+        if want == Rfc9562 {
+            assert(uuid.timestamp_v7_ms(id) == Some(0))
+        } else {
+            assert(uuid.timestamp_v7_ms(id) == None)
+        }
+    }
+
+    // 3. 300 random 128-bit UUIDs: all 3 formats + mixed case + exact corruption offsets.
+    for i in 0u64 .. 300u64 {
+        let raw = random_bytes16(mut rng)
+        let id = uuid.from_bytes(raw)
+        assert(uuid.to_bytes(id) == raw)
+        let simple = uuid.format_simple(id)
+        let hyph = uuid.format_hyphenated(id)
+        let urn = uuid.format_urn(id)
+        assert(string.byte_len(simple) == 32)
+        assert(string.byte_len(hyph) == 36)
+        assert(string.byte_len(urn) == 45)
+        assert(uuid.parse(simple) == Ok(id))
+        assert(uuid.parse(hyph) == Ok(id))
+        assert(uuid.parse(urn) == Ok(id))
+        assert(uuid.parse(flip_case_ascii(simple, mut rng)) == Ok(id))
+        assert(uuid.parse(flip_case_ascii(hyph, mut rng)) == Ok(id))
+        assert(uuid.parse(flip_case_ascii(urn, mut rng)) == Ok(id))
+
+        if i < 20 {
+            // Every byte of simple/hyph/urn corrupted to 'g' must report InvalidByte(pos).
+            for form in [simple, hyph, urn] {
+                let fb = string.as_bytes(form)
+                for pos in 0u64 .. list.len(fb) {
+                    let mut bad: Bytes = list.with_capacity(list.len(fb))
+                    list.append(mut bad, fb)
+                    bad[pos] = b'g'
+                    assert(
+                        uuid.parse(result.unwrap(string.from_utf8(take bad)))
+                            == Error(InvalidByte(pos)),
+                    )
+                }
+            }
+        }
+    }
+
+    // 4. Ordering parity with canonical lowercase text & v4/v7 generator invariants.
+    for _ in 0u64 .. 200u64 {
+        let a = uuid.from_bytes(random_bytes16(mut rng))
+        let b = uuid.from_bytes(random_bytes16(mut rng))
+        let c = uuid.cmp(a, b)
+        let s_cmp = order.compare(uuid.format_hyphenated(a), uuid.format_hyphenated(b))
+        assert(c == s_cmp)
+        assert(uuid.eq(a, b) == (c == Equal))
+
+        let v4 = uuid.new_v4(mut rng)
+        assert(
+            uuid.version(v4) == 4
+                && uuid.variant(v4) == Rfc9562
+                && uuid.timestamp_v7_ms(v4) == None,
+        )
+        let ms = std.rand.next(mut rng) & 0xffffffffffffu64
+        let v7 = result.unwrap(uuid.new_v7(ms, mut rng))
+        assert(
+            uuid.version(v7) == 7
+                && uuid.variant(v7) == Rfc9562
+                && uuid.timestamp_v7_ms(v7) == Some(ms),
+        )
+    }
+
+    // Out-of-range v7 timestamp must not draw from rng.
+    let saved = std.rand.state(rng)
+    assert(uuid.new_v7(0x1000000000000u64, mut rng) == Error(TimestampRange))
+    assert(uuid.new_v7(0xffffffffffffffffu64, mut rng) == Error(TimestampRange))
+    assert(std.rand.state(rng) == saved)
+    Ok(())
+}
+
+/// bug: Arbitrary ULID strings panic or misreport invalid positions, Crockford relaxed aliases
+/// or leading overflow digits ('8'..'Z') are mishandled, ordering diverges from canonical text,
+/// or monotonic carry/overflow corrupts timestamps or consumes RNG state on error.
+/// oracle: 500 arbitrary fuzz strings, 300 random 128-bit ULID roundtrips + per-position
+/// corruption + alias substitution, 200 ordering checks, and monotonic carry/overflow stress.
+@test
+fn fuzz_ulid_arbitrary_strings_mutations_monotonic_and_roundtrip() -> Result[(), ()] {
+    let mut rng = std.rand.new(0x1d500002u64, 0x51a7u64)
+
+    // 1. 500 arbitrary strings focusing on length 25/26/27 + non-ASCII.
+    for i in 0u64 .. 500u64 {
+        let len = match i % 5 {
+            0 => 26u64,
+            1 => 26u64,
+            2 => 25u64,
+            3 => 27u64,
+            _ => std.rand.below(mut rng, 40),
+        }
+        let s = if i % 13 == 0 {
+            "01AN4Z07BY79KA1307SR9X4Mé"
+        } else {
+            random_ascii_string(mut rng, len)
+        }
+        if let Ok(id) = ulid.parse(s) {
+            assert(ulid.parse_relaxed(s) == Ok(id))
+            assert(ulid.parse(ulid.format(id)) == Ok(id))
+        }
+        if let Ok(id) = ulid.parse_relaxed(s) {
+            assert(ulid.parse(ulid.format(id)) == Ok(id))
+        }
+    }
+
+    // 2. Leading overflow characters ('8'..'Z') must fail InvalidByte(0) in both strict & relaxed.
+    let overflow_heads = b"89ABCDEFGHJKMNPQRSTVWXYZabcdefghjkmnpqrstvwxyz"
+    for ch in overflow_heads {
+        let mut raw: Bytes = list.with_capacity(26)
+        list.push(mut raw, ch)
+        for _ in 0u64 .. 25u64 {
+            list.push(mut raw, b'0')
+        }
+        let s = result.unwrap(string.from_utf8(take raw))
+        assert(ulid.parse(s) == Error(InvalidByte(0)))
+        assert(ulid.parse_relaxed(s) == Error(InvalidByte(0)))
+    }
+
+    // 3. 300 random 128-bit ULIDs: strict, mixed-case, relaxed alias roundtrip & corruptions.
+    for i in 0u64 .. 300u64 {
+        let raw = random_bytes16(mut rng)
+        let id = ulid.from_bytes(raw)
+        assert(ulid.to_bytes(id) == raw)
+        let text = ulid.format(id)
+        assert(string.byte_len(text) == 26)
+        assert(ulid.parse(text) == Ok(id))
+        assert(ulid.parse(flip_case_ascii(text, mut rng)) == Ok(id))
+
+        // Replace '0' with O/o and '1' with I/i/L/l -> relaxed accepts, strict rejects if mutated.
+        let tb = string.as_bytes(text)
+        let mut aliased: Bytes = list.with_capacity(26)
+        let mut changed = false
+        for ch in tb {
+            if ch == b'0' && std.rand.below(mut rng, 2) == 0 {
+                list.push(
+                    mut aliased,
+                    if std.rand.below(mut rng, 2) == 0 {
+                        b'O'
+                    } else {
+                        b'o'
+                    },
+                )
+                changed = true
+            } else if ch == b'1' && std.rand.below(mut rng, 2) == 0 {
+                let pick = b"IiLl"[std.rand.below(mut rng, 4)]
+                list.push(mut aliased, pick)
+                changed = true
+            } else {
+                list.push(mut aliased, ch)
+            }
+        }
+        let aliased_str = result.unwrap(string.from_utf8(take aliased))
+        assert(ulid.parse_relaxed(aliased_str) == Ok(id))
+        if changed {
+            let Error(InvalidByte(_)) = ulid.parse(aliased_str) else {
+                fail("strict ulid.parse accepted Crockford alias")
+            }
+        }
+
+        if i < 20 {
+            for pos in 0u64 .. 26u64 {
+                let mut bad: Bytes = list.with_capacity(26)
+                list.append(mut bad, tb)
+                bad[pos] = b'U'
+                let bad_s = result.unwrap(string.from_utf8(take bad))
+                assert(ulid.parse(bad_s) == Error(InvalidByte(pos)))
+                assert(ulid.parse_relaxed(bad_s) == Error(InvalidByte(pos)))
+            }
+        }
+    }
+
+    // 4. Ordering parity with canonical text & monotonic carry/rollback/overflow stress.
+    for _ in 0u64 .. 200u64 {
+        let a = ulid.from_bytes(random_bytes16(mut rng))
+        let b = ulid.from_bytes(random_bytes16(mut rng))
+        assert(ulid.cmp(a, b) == order.compare(ulid.format(a), ulid.format(b)))
+    }
+
+    // Monotonic multi-byte carry across suffix bytes 15..6 without touching timestamp bytes 0..6.
+    let carry_seed: Inline[
+        u8,
+        16,
+    ] = [
+        0x01,
+        0x23,
+        0x45,
+        0x67,
+        0x89,
+        0xab,
+        0x00,
+        0xff,
+        0xff,
+        0xff,
+        0xff,
+        0xff,
+        0xff,
+        0xff,
+        0xff,
+        0xfe,
+    ]
+    let base = ulid.from_bytes(carry_seed)
+    let base_ms = ulid.timestamp_ms(base)
+    let step1 = result.unwrap(ulid.next_monotonic(base, base_ms, mut rng))
+    let step2 = result.unwrap(ulid.next_monotonic(step1, base_ms, mut rng))
+    assert(ulid.timestamp_ms(step1) == base_ms && ulid.timestamp_ms(step2) == base_ms)
+    assert(ulid.cmp(base, step1) == Less && ulid.cmp(step1, step2) == Less)
+    assert(ulid.to_bytes(step2)[6] == 1 && ulid.to_bytes(step2)[15] == 0)
+
+    // 128 mixed same/rollback/forward monotonic steps must stay strictly increasing.
+    let mut cur = result.unwrap(ulid.new(1000000, mut rng))
+    for _ in 0u64 .. 128u64 {
+        let cur_ms = ulid.timestamp_ms(cur)
+        let next_ms = match std.rand.below(mut rng, 3) {
+            0 => cur_ms,
+            1 => if cur_ms > 5 {
+                cur_ms - 5
+            } else {
+                0
+            },
+            _ => cur_ms + 1 + std.rand.below(mut rng, 50),
+        }
+        let nxt = result.unwrap(ulid.next_monotonic(cur, next_ms, mut rng))
+        assert(ulid.cmp(cur, nxt) == Less && ulid.format(cur) < ulid.format(nxt))
+        cur = nxt
+    }
+
+    // Out-of-range timestamp on next_monotonic must fail TimestampRange without drawing.
+    let saved = std.rand.state(rng)
+    assert(ulid.next_monotonic(cur, 0x1000000000000u64, mut rng) == Error(TimestampRange))
+    assert(std.rand.state(rng) == saved)
+    Ok(())
+}

@@ -219,3 +219,185 @@ fn text_run_boundaries() -> Result[(), ()] {
     }
     Ok(())
 }
+
+fn ini_fuzz_piece(at: u64) -> Bytes {
+    match at {
+        0 => b"[",
+        1 => b"]",
+        2 => b"sec",
+        3 => b"k",
+        4 => b"=",
+        5 => b":",
+        6 => b" ",
+        7 => b"\t",
+        8 => b"\n",
+        9 => b"\r\n",
+        10 => b"\r",
+        11 => b"# c",
+        12 => b"; c",
+        13 => b"\"",
+        14 => b"'",
+        15 => b"\\n",
+        16 => b"\\r",
+        17 => b"\\0",
+        18 => b"\\q",
+        19 => b"\\",
+        20 => b"\xef\xbb\xbf",
+        21 => b"\x00",
+        22 => b"\xff",
+        23 => b"\xc3\xa9",
+        _ => b"val",
+    }
+}
+
+fn check_ini_roundtrip(raw: Bytes, limits: ini.Limits) {
+    let Ok(doc) = ini.parse_bytes_with(raw, limits) else {
+        return
+    }
+    let formatted = result.unwrap(ini.format(doc))
+    let reparsed = result.unwrap(ini.parse_with(formatted, ini.defaults()))
+    assert(reparsed == doc)
+    let formatted2 = result.unwrap(ini.format(reparsed))
+    assert(formatted == formatted2)
+}
+
+/// bug: Arbitrary or adversarial INI inputs trigger panics, OOB reads, BOM-key corruption,
+/// or parse documents that fail canonical format->parse->format idempotence.
+/// oracle: 400 raw PRNG byte streams, 500 grammar-guided token streams, prefix truncations,
+/// and 150 random programmatic documents verified for exact format->parse roundtrip.
+@test
+fn fuzz_arbitrary_and_grammar_ini_roundtrip() -> Result[(), ()] {
+    let mut rng = std.rand.new(0x1a100001u64, 0x51a7u64)
+    let limits = ini.Limits(byte_limit: 8192, max_sections: 64, max_entries: 256)
+
+    for i in 0u64 .. 400u64 {
+        let len = std.rand.below(mut rng, 128)
+        let mut raw: Bytes = list.with_capacity(len + 3)
+        if i % 4 == 0 {
+            list.append(mut raw, b"\xef\xbb\xbf")
+        }
+        for _ in 0u64 .. len {
+            list.push(mut raw, int.narrow(std.rand.below(mut rng, 256)))
+        }
+        check_ini_roundtrip(raw, limits)
+    }
+
+    for _ in 0u64 .. 500u64 {
+        let count = 1 + std.rand.below(mut rng, 28)
+        let mut raw: Bytes = list.new()
+        for _ in 0u64 .. count {
+            list.append(mut raw, ini_fuzz_piece(std.rand.below(mut rng, 25)))
+        }
+        check_ini_roundtrip(raw, limits)
+    }
+
+    let seed =
+        b"\xef\xbb\xbfg = 1\r\n[s.1] # c\nk = \"a\\nb\\r\\t\\0\\\"\\\\#;\"\nl = 'raw\r\nline'\n[s.2]\n"
+    for cut in 0u64 .. list.len(seed) + 1 {
+        check_ini_roundtrip(list.slice(seed, 0, cut), limits)
+    }
+
+    // 150 random valid documents: build via ini.set -> format -> parse == doc.
+    for _ in 0u64 .. 150u64 {
+        let mut doc = ini.new()
+        let has_global = std.rand.below(mut rng, 2) == 0
+        if has_global {
+            let gkeys = 1 + std.rand.below(mut rng, 4)
+            for k in 0u64 .. gkeys {
+                let mut val = string.new()
+                let parts = std.rand.below(mut rng, 6)
+                for _ in 0u64 .. parts {
+                    let piece = match std.rand.below(mut rng, 14) {
+                        0 => "a",
+                        1 => " ",
+                        2 => "\t",
+                        3 => "\n",
+                        4 => "\r",
+                        5 => "\u{0}",
+                        6 => "\"",
+                        7 => "'",
+                        8 => "\\",
+                        9 => "#",
+                        10 => ";",
+                        11 => "=",
+                        12 => ":",
+                        _ => "é",
+                    }
+                    string.push(mut val, piece)
+                }
+                ini.set(mut doc, "", "g\(k)", val)
+            }
+        }
+        let nsec = std.rand.below(mut rng, 4)
+        for s in 0u64 .. nsec {
+            let nkeys = 1 + std.rand.below(mut rng, 4)
+            for k in 0u64 .. nkeys {
+                let mut val = string.new()
+                let parts = std.rand.below(mut rng, 5)
+                for _ in 0u64 .. parts {
+                    let piece = match std.rand.below(mut rng, 10) {
+                        0 => "x",
+                        1 => " ",
+                        2 => "\n",
+                        3 => "\r",
+                        4 => "\u{0}",
+                        5 => "\"",
+                        6 => "\\",
+                        7 => "#",
+                        8 => ";",
+                        _ => "é",
+                    }
+                    string.push(mut val, piece)
+                }
+                ini.set(mut doc, "sec.\(s)", "k\(k)", val)
+            }
+        }
+        let formatted = result.unwrap(ini.format(doc))
+        let back = result.unwrap(ini.parse(formatted))
+        assert(back == doc)
+    }
+    Ok(())
+}
+
+/// bug: Double-BOM keys silently mutate or break format->parse roundtrip, updating an
+/// existing key at `max_entries` spuriously fails `EntryLimit`, or edge ints/limits misbehave.
+/// oracle: Explicit BOM-key, max_entries-update, zero-limit, and typed-accessor boundary checks.
+@test
+fn adversarial_bom_limits_and_edge_cases() -> Result[(), ()] {
+    // Double-BOM keys must never parse into a key whose formatted output changes on re-parse.
+    assert(
+        ini.parse_bytes(b"\xef\xbb\xbf\xef\xbb\xbfk = 1\n")
+            == Error(ini.Error(line: 1, reason: InvalidKey)),
+    )
+    assert(
+        ini.parse_bytes(b"\xef\xbb\xbf\xef\xbb\xbf = 1\n")
+            == Error(ini.Error(line: 1, reason: InvalidKey)),
+    )
+    let mut bom_doc = ini.new()
+    ini.set(mut bom_doc, "", "\u{feff}k", "1")
+    assert(ini.format(bom_doc) == Error(ini.Error(line: 1, reason: InvalidKey)))
+
+    // Updating an existing key at exact max_entries must succeed; a distinct key fails EntryLimit.
+    let one_entry = ini.Limits(byte_limit: 256, max_sections: 4, max_entries: 1)
+    let updated = result.unwrap(ini.parse_with("k=1\nk=2\n", one_entry))
+    assert(ini.get(updated, "", "k") == Some("2"))
+    assert(
+        ini.parse_with("k=1\nk=2\nj=3\n", one_entry)
+            == Error(ini.Error(line: 3, reason: EntryLimit)),
+    )
+
+    // Zero limits refuse non-empty sections/entries/bytes cleanly.
+    let zero_sec = ini.Limits(byte_limit: 64, max_sections: 0, max_entries: 4)
+    assert(ini.parse_with("k=1\n", zero_sec) == Error(ini.Error(line: 1, reason: SectionLimit)))
+    assert(ini.parse_with("[s]\n", zero_sec) == Error(ini.Error(line: 1, reason: SectionLimit)))
+    assert(ini.parse_with("# only comment\n", zero_sec) == Ok(ini.new()))
+
+    // Edge integer & boolean spellings.
+    let edge_doc = result.unwrap(ini.parse("p0=+0\nm0=-0\nps=+ 1\nmm=--1\nsp= 1\n"))
+    assert(ini.get_int(edge_doc, "", "p0") == Ok(Some(0)))
+    assert(ini.get_int(edge_doc, "", "m0") == Ok(Some(0)))
+    assert(ini.get_int(edge_doc, "", "ps") == Error(InvalidInt))
+    assert(ini.get_int(edge_doc, "", "mm") == Error(InvalidInt))
+    assert(ini.get_int(edge_doc, "", "sp") == Ok(Some(1)))
+    Ok(())
+}

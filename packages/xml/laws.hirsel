@@ -549,3 +549,244 @@ fn text_run_boundaries() -> Result[(), ()] {
     }
     Ok(())
 }
+
+fn check_xml_differential(input: Bytes, caps: xml.Limits) -> Result[(), String] {
+    let pull_res = pulled_with(input, caps)
+    let stream_whole = in_pieces(input, list.len(input) + 1, caps)
+    let stream_7 = in_pieces(input, 7, caps)
+    let stream_1 = in_pieces(input, 1, caps)
+    let dom_res = xml.parse(clone(input), caps)
+    match (pull_res, stream_whole, stream_7, stream_1, dom_res) {
+        (Ok(p), Ok(sw), Ok(s7), Ok(s1), Ok(doc)) => {
+            if p != sw || p != s7 || p != s1 {
+                return Error("pull/stream differential event mismatch")
+            }
+            let Ok(written) = xml.write(doc, caps) else {
+                return Error("parsed XML document failed xml.write")
+            }
+            let Ok(doc2) = xml.parse(clone(written), caps) else {
+                return Error("xml.write output failed to re-parse")
+            }
+            let Ok(written2) = xml.write(doc2, caps) else {
+                return Error("second xml.write failed")
+            }
+            if written != written2 {
+                return Error("xml.write roundtrip was not idempotent")
+            }
+            let Ok(canon) = xml.canonical(doc, caps) else {
+                return Error("parsed XML document failed xml.canonical")
+            }
+            let Ok(doc3) = xml.parse(clone(canon), caps) else {
+                return Error("xml.canonical output failed to re-parse")
+            }
+            let Ok(canon2) = xml.canonical(doc3, caps) else {
+                return Error("second xml.canonical failed")
+            }
+            if canon != canon2 {
+                return Error("xml.canonical roundtrip was not idempotent")
+            }
+            Ok(())
+        },
+        (Error(_), Error(_), Error(_), Error(_), Error(_)) => Ok(()),
+        _ => Error("pull, stream (whole/7/1), and DOM parsers disagreed on acceptance"),
+    }
+}
+
+fn pulled_with(data: Bytes, caps: xml.Limits) -> Result[String, xml.Error] {
+    let mut p = xml.reader(clone(data), caps)?
+    let mut out = ""
+    while let Some(take e) = xml.next(mut p)? {
+        record(mut out, [take e])
+    }
+    Ok(take out)
+}
+
+@test
+fn fuzz_differential_pull_stream_dom_and_roundtrip() -> Result[(), String] {
+    let mut rng = std.rand.new(0x881f0001u64, 31)
+    let caps = xml.Limits(
+        max_bytes: 16384,
+        max_depth: 32,
+        max_attributes: 32,
+        max_name_bytes: 128,
+        max_steps: 200000,
+    )
+    // 1. Arbitrary PRNG byte streams (including invalid UTF-8, NUL, UTF-16 BOM prefixes).
+    for case_i in 0u64 .. 400 {
+        let len = if case_i < 48 {
+            case_i
+        } else {
+            std.rand.below(mut rng, 96)
+        }
+        let mut raw: Bytes = list.new()
+        if case_i >= 300 && case_i < 340 {
+            list.append(mut raw, b"\xff\xfe")
+        } else if case_i >= 340 && case_i < 380 {
+            list.append(mut raw, b"\xfe\xff")
+        } else if case_i >= 380 {
+            list.append(mut raw, b"\xef\xbb\xbf")
+        }
+        while list.len(raw) < len {
+            list.push(mut raw, int.narrow(std.rand.below(mut rng, 256)))
+        }
+        check_xml_differential(raw, caps)?
+    }
+    // 2. Grammar-guided adversarial XML tokens (tags, namespaces, attrs, CDATA, PIs, comments,
+    //    char refs, entities, DTDs, CRLF, controls, invalid UTF-8).
+    let tokens: List[
+        Bytes,
+    ] = [
+        b"<?xml version='1.0'?>",
+        b"<?xml version='1.0' encoding='ISO-8859-1'?>",
+        b"<!DOCTYPE r [<!ENTITY a 'x'>]>",
+        b"<!DOCTYPE r SYSTEM 'x'>",
+        b"<r>",
+        b"</r>",
+        b"<r/>",
+        b"<a xmlns='urn:a' xmlns:p='urn:p'>",
+        b"</a>",
+        b"<p:x p:k='1' k='2'/>",
+        b"<p:x xmlns:p='urn:q'/>",
+        b"<!--comment-->",
+        b"<!-- -- -->",
+        b"<!--",
+        b"<![CDATA[&<>]]]>",
+        b"<![CDATA[",
+        b"]]>",
+        b"<?pi data?>",
+        b"<?xml ?>",
+        b"<?pi",
+        b"&amp;",
+        b"&lt;",
+        b"&gt;",
+        b"&quot;",
+        b"&apos;",
+        b"&unknown;",
+        b"&#65;",
+        b"&#x1F340;",
+        b"&#0;",
+        b"&#xD800;",
+        b"&#9999999999999999999999;",
+        b"\r\n",
+        b"\r",
+        b"\t",
+        b"\x00",
+        b"\xed\xa0\x80",
+        b"\xc0\xaf",
+        b"text",
+        b" ",
+    ]
+    for _ in 0u64 .. 400 {
+        let count = 1 + std.rand.below(mut rng, 14)
+        let mut raw: Bytes = list.new()
+        for _ in 0u64 .. count {
+            list.append(mut raw, tokens[std.rand.below(mut rng, list.len(tokens))])
+        }
+        check_xml_differential(raw, caps)?
+    }
+    // 3. Valid random XML documents: full pull/stream/DOM/write/canonical differential roundtrip.
+    let mut valid_count = 0u64
+    let tag_names: List[String] = ["a", "b", "c", "p:x", "é"]
+    let text_pieces: List[
+        String,
+    ] = ["hi", "a&amp;b", "&lt;&gt;&quot;&apos;", "&#13;", "\r\n", "🍀", "]]&gt;"]
+    for _ in 0u64 .. 120 {
+        let mut s = string.from("<r xmlns:p='urn:p'>")
+        let mut stack: List[String] = list.new()
+        let steps = 1 + std.rand.below(mut rng, 18)
+        for _ in 0u64 .. steps {
+            match std.rand.below(mut rng, 5) {
+                0 => {
+                    if list.len(stack) < 8 {
+                        let name = tag_names[std.rand.below(mut rng, list.len(tag_names))]
+                        string.push(mut s, "<\(name)")
+                        if std.rand.below(mut rng, 2) == 0 {
+                            string.push(mut s, " a='&lt;\t\r\n&quot;'")
+                        }
+                        if std.rand.below(mut rng, 2) == 0 {
+                            string.push(mut s, "/>")
+                        } else {
+                            string.push(mut s, ">")
+                            list.push(mut stack, clone(name))
+                        }
+                    }
+                },
+                1 => {
+                    if let Some(name) = list.pop(mut stack) {
+                        string.push(mut s, "</\(name)>")
+                    }
+                },
+                2 => {
+                    string.push(mut s, text_pieces[std.rand.below(mut rng, list.len(text_pieces))])
+                },
+                3 => string.push(mut s, "<!--note-->"),
+                _ => string.push(mut s, "<?pi ok?>"),
+            }
+        }
+        while let Some(name) = list.pop(mut stack) {
+            string.push(mut s, "</\(name)>")
+        }
+        string.push(mut s, "</r>")
+        check_xml_differential(string.into_bytes(take s), caps)?
+        valid_count += 1
+    }
+    assert(valid_count == 120)
+    Ok(())
+}
+
+@test
+fn adversarial_bombs_encoding_and_escape_traps() -> Result[(), String] {
+    let caps = xml.defaults()
+    // 1. Deep nesting bombs (64..512) must fail with DepthLimit in pull, stream, and DOM
+    //    within bounded memory.
+    for depth in [129u64, 256u64, 512u64] {
+        let mut deep = string.new()
+        for _ in 0u64 .. depth {
+            string.push(mut deep, "<a>")
+        }
+        for _ in 0u64 .. depth {
+            string.push(mut deep, "</a>")
+        }
+        let raw = string.into_bytes(take deep)
+        let bounded: Result[Result[xml.Document, xml.Error], Capacity] = bound bytes (131072) {
+            xml.parse(clone(raw), caps)
+        }
+        match take bounded {
+            Ok(Error(DepthLimit)) => {},
+            _ => return Error("deep XML DOM did not hit DepthLimit within 128 KiB"),
+        }
+        if let Error(DepthLimit) = in_pieces(raw, 13, caps) {} else {
+            return Error("deep XML stream did not hit DepthLimit")
+        }
+    }
+    // 2. Billion laughs / recursive entity DTD bombs and malformed character references / UTF-16 traps.
+    let bombs: List[
+        Bytes,
+    ] = [
+        b"<!DOCTYPE lolz [<!ENTITY a 'aaaaaaaaaa'><!ENTITY b '&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;'><!ENTITY c '&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;'>]><lolz>&c;</lolz>",
+        b"<r>&#999999999999999999999999999999;</r>",
+        b"<r>&#xFFFFFFFFFFFFFFFFFFFFFFFF;</r>",
+        b"<r>&#x110000;</r>",
+        b"<r>&#xD800;</r>",
+        b"<r>&#xDFFF;</r>",
+        b"<r>&#xFFFE;</r>",
+        b"<r>&#xFFFF;</r>",
+        b"<r>&#0;</r>",
+        b"\xff\xfe<\x00r\x00>\x00\x00\xd8<\x00/\x00r\x00>\x00",
+        b"\xff\xfe<\x00r\x00>",
+        b"\xfe\xff\x00<\x00r\x00/\x00>\x00\x00",
+        b"<r a='1' a='2'/>",
+        b"<r><!--a--b--></r>",
+        b"<r><!--a---></r>",
+        b"<r><![CDATA[abc]]",
+    ]
+    for bomb in bombs {
+        if let Ok(_) = xml.parse(clone(bomb), caps) {
+            return Error("adversarial XML bomb was accepted by DOM")
+        }
+        if let Ok(_) = in_pieces(bomb, 5, caps) {
+            return Error("adversarial XML bomb was accepted by stream")
+        }
+    }
+    Ok(())
+}

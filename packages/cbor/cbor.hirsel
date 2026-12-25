@@ -94,7 +94,7 @@ pub fn decode_prefix(input: Bytes, budget: Limits) -> Result[Decoded, Error] {
         depth_limit: budget.depth,
         string_limit: budget.string_bytes,
     )
-    let value = read_value(input, mut r, 0)?
+    let (value, _) = read_value(input, mut r, 0)?
     Ok(Decoded(value: take value, end: bitpack.position(r.cursor)))
 }
 
@@ -208,7 +208,23 @@ fn take_break(input: Bytes, mut cursor: bitpack.Cursor) -> Result[bool, Error] {
     }
 }
 
-fn read_value(input: Bytes, mut r: Read, depth: u64) -> Result[Value, Error] {
+fn minimal_head(info: u8, argument: u64) -> bool {
+    if info < 24 {
+        true
+    } else if info == 24 {
+        argument >= 24
+    } else if info == 25 {
+        argument > 0xff
+    } else if info == 26 {
+        argument > 0xffff
+    } else if info == 27 {
+        argument > 0xffffffff
+    } else {
+        false
+    }
+}
+
+fn read_value(input: Bytes, mut r: Read, depth: u64) -> Result[(Value, bool), Error] {
     one_item(mut r)?
     let start = bitpack.position(r.cursor)
     let initial: u8 = bitpack.take_be(mut r.cursor) ?=> truncated
@@ -218,18 +234,19 @@ fn read_value(input: Bytes, mut r: Read, depth: u64) -> Result[Value, Error] {
     let major = initial >> 5
     let info = initial & 31
     let (argument, indefinite) = read_argument(mut r, info, start)?
+    let head_canonical = !indefinite && minimal_head(info, argument)
     match major {
         0 => {
             if indefinite {
                 return Error(InvalidIndefinite(at: start, major))
             }
-            Ok(Unsigned(argument))
+            Ok((Unsigned(argument), head_canonical))
         },
         1 => {
             if indefinite {
                 return Error(InvalidIndefinite(at: start, major))
             }
-            Ok(Negative(argument))
+            Ok((Negative(argument), head_canonical))
         },
         2 => {
             let raw = if indefinite {
@@ -237,7 +254,7 @@ fn read_value(input: Bytes, mut r: Read, depth: u64) -> Result[Value, Error] {
             } else {
                 read_span(mut r, argument, start)?
             }
-            Ok(ByteString(take raw))
+            Ok((ByteString(take raw), head_canonical))
         },
         3 => {
             let raw = if indefinite {
@@ -251,29 +268,38 @@ fn read_value(input: Bytes, mut r: Read, depth: u64) -> Result[Value, Error] {
                 bitpack.position(r.cursor) - list.len(raw)
             }
             let text = text_of(take raw, text_base)?
-            Ok(Text(text))
+            Ok((Text(text), head_canonical))
         },
         4 => {
             let mut items: List[Value] = list.new()
+            let mut canonical = head_canonical
             if indefinite {
                 loop {
                     if take_break(input, mut r.cursor)? {
                         break
                     }
                     let inner_depth = child_depth(r, depth)?
-                    list.push(mut items, read_value(input, mut r, inner_depth)?)
+                    let (item, item_canonical) = read_value(input, mut r, inner_depth)?
+                    canonical = canonical && item_canonical
+                    list.push(mut items, take item)
                 }
             } else {
                 for _ in 0 .. argument {
                     let inner_depth = child_depth(r, depth)?
-                    list.push(mut items, read_value(input, mut r, inner_depth)?)
+                    let (item, item_canonical) = read_value(input, mut r, inner_depth)?
+                    canonical = canonical && item_canonical
+                    list.push(mut items, take item)
                 }
             }
-            Ok(Array(take items))
+            Ok((Array(take items), canonical))
         },
         5 => {
             let mut entries: List[Entry] = list.new()
             let mut keys: Map[Bytes, ()] = map.new()
+            let mut canonical = head_canonical
+            let mut prev_start = 0u64
+            let mut prev_end = 0u64
+            let mut has_prev = false
             let mut remaining = argument
             loop {
                 if indefinite {
@@ -288,40 +314,74 @@ fn read_value(input: Bytes, mut r: Read, depth: u64) -> Result[Value, Error] {
                 }
                 let inner_depth = child_depth(r, depth)?
                 let key_start = bitpack.position(r.cursor)
-                let key = read_value(input, mut r, inner_depth)?
+                let (key, key_canonical) = read_value(input, mut r, inner_depth)?
                 let key_end = bitpack.position(r.cursor)
-                let encoded = list.slice(input, key_start, key_end)
-                if map.contains(keys, encoded) {
-                    return Error(DuplicateKey(at: key_start))
+                if key_canonical {
+                    let encoded = list.slice(input, key_start, key_end)
+                    if map.contains(keys, encoded) {
+                        return Error(DuplicateKey(at: key_start))
+                    }
+                    if canonical {
+                        if has_prev
+                            && list.compare_bytes(list.slice(input, prev_start, prev_end), encoded)
+                                != Less {
+                            canonical = false
+                        }
+                        prev_start = key_start
+                        prev_end = key_end
+                        has_prev = true
+                    }
+                    map.insert(mut keys, clone(encoded), ())
+                } else {
+                    canonical = false
+                    let Ok(encoded) = encode(key) else {
+                        fail("cbor: decoded key failed canonical encoding")
+                    }
+                    if map.contains(keys, encoded) {
+                        return Error(DuplicateKey(at: key_start))
+                    }
+                    map.insert(mut keys, take encoded, ())
                 }
-                map.insert(mut keys, clone(encoded), ())
-                let item = read_value(input, mut r, inner_depth)?
+                let (item, item_canonical) = read_value(input, mut r, inner_depth)?
+                canonical = canonical && item_canonical
                 list.push(mut entries, Entry(key: take key, value: take item))
             }
-            Ok(Map(take entries))
+            Ok((Map(take entries), canonical))
         },
         6 => {
             if indefinite {
                 return Error(InvalidIndefinite(at: start, major))
             }
             let inner_depth = child_depth(r, depth)?
-            let content = read_value(input, mut r, inner_depth)?
-            Ok(Tag(argument, box.new(take content)))
+            let (content, content_canonical) = read_value(input, mut r, inner_depth)?
+            Ok((Tag(argument, box.new(take content)), head_canonical && content_canonical))
         },
         7 => {
             if info < 24 {
-                Ok(Simple(int.narrow(argument)))
+                Ok((Simple(int.narrow(argument)), true))
             } else if info == 24 {
                 if argument < 32 {
                     return Error(Malformed(at: start))
                 }
-                Ok(Simple(int.narrow(argument)))
+                Ok((Simple(int.narrow(argument)), true))
             } else if info == 25 {
-                Ok(Float16(int.narrow(argument)))
+                Ok((Float16(int.narrow(argument)), true))
             } else if info == 26 {
-                Ok(Float32(int.narrow(argument)))
+                let bits: u32 = int.narrow(argument)
+                let canonical = if is_nan32(bits) {
+                    nan32_to16(bits) == None
+                } else {
+                    exact_half_from_float32(bits) == None
+                }
+                Ok((Float32(bits), canonical))
             } else if info == 27 {
-                Ok(Float64(argument))
+                let canonical = if is_nan64(argument) {
+                    nan64_to16(argument) == None && nan64_to32(argument) == None
+                } else {
+                    exact_half_from_float64(argument) == None
+                        && exact_float32_from_float64(argument) == None
+                }
+                Ok((Float64(argument), canonical))
             } else {
                 Error(InvalidBreak(at: start))
             }

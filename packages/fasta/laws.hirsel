@@ -131,3 +131,222 @@ fn writer_refusals_are_atomic() -> Result[(), ()] {
     assert(dst == b">x\na>c\nd\n")
     Ok(())
 }
+
+type FastaRecord: key {
+    header: Bytes,
+    seq: Bytes,
+}
+
+fn fasta_fuzz_piece(at: u64) -> Bytes {
+    match at {
+        0 => b">",
+        1 => b">seq1\n",
+        2 => b">seq2 desc\r\n",
+        3 => b">",
+        4 => b"ACGT",
+        5 => b"acgtN",
+        6 => b"A>B",
+        7 => b"\n",
+        8 => b"\r\n",
+        9 => b"\r",
+        10 => b" ",
+        11 => b"\x00",
+        12 => b"\xff\xfe",
+        _ => b"XY",
+    }
+}
+
+fn read_fasta_chunked(
+    input: Bytes,
+    limit: u64,
+    mut rng: std.rand.Pcg,
+    mode: u64,
+) -> Result[(List[FastaRecord], bool), fasta.Error] {
+    let mut r = fasta.reader(limit)
+    let mut records: List[FastaRecord] = list.new()
+    let mut at = 0u64
+    let n = list.len(input)
+    while at < n {
+        let end = if mode == 0 {
+            n
+        } else if mode == 1 {
+            at + 1
+        } else {
+            order.min(at + std.rand.below(mut rng, 9), n)
+        }
+        let chunk = list.slice(input, at, end)
+        loop {
+            match fasta.next(mut r, chunk) {
+                Ok(Header) => {
+                    let mut hdr: Bytes = list.new()
+                    list.append(mut hdr, fasta.header(r))
+                    list.push(mut records, FastaRecord(header: take hdr, seq: list.new()))
+                },
+                Ok(Sequence(lo, hi)) => {
+                    assert(lo < hi && hi <= list.len(chunk))
+                    let last = list.len(records) - 1
+                    list.append(mut records[last].seq, list.slice(chunk, lo, hi))
+                },
+                Ok(NeedInput) => break,
+                Error(e) => {
+                    // Closed invariant after error.
+                    assert(fasta.next(mut r, b"") == Error(Closed))
+                    assert(fasta.finish_read(mut r) == Error(Closed))
+                    return Error(e)
+                },
+            }
+        }
+        at = end
+    }
+    match fasta.finish_read(mut r) {
+        Ok(unterminated) => {
+            if unterminated {
+                let mut hdr: Bytes = list.new()
+                list.append(mut hdr, fasta.header(r))
+                list.push(mut records, FastaRecord(header: take hdr, seq: list.new()))
+            }
+            assert(fasta.next(mut r, b"") == Error(Closed))
+            assert(fasta.finish_read(mut r) == Error(Closed))
+            Ok((take records, unterminated))
+        },
+        Error(e) => {
+            assert(fasta.next(mut r, b"") == Error(Closed))
+            assert(fasta.finish_read(mut r) == Error(Closed))
+            Error(e)
+        },
+    }
+}
+
+fn check_fasta_invariance(input: Bytes, limit: u64, mut rng: std.rand.Pcg) {
+    let whole = read_fasta_chunked(input, limit, mut rng, 0)
+    let by_one = read_fasta_chunked(input, limit, mut rng, 1)
+    let rand_chunks = read_fasta_chunked(input, limit, mut rng, 2)
+    assert(whole == by_one && whole == rand_chunks)
+}
+
+/// bug: Arbitrary or adversarial FASTA streams panic, diverge across chunk boundaries
+/// (whole vs random chunks vs 1-byte chunks), leak unclosed state on error, or fail to
+/// enforce bare-CR, missing-header, and record-limit diagnostics consistently.
+/// oracle: 3-way streaming parity across 400 raw PRNG byte streams and 400 grammar-guided
+/// multi-record streams with fail-closed assertions.
+@test
+fn fuzz_chunk_invariance_and_differential_oracle() -> Result[(), ()] {
+    let mut rng = std.rand.new(0xfa57a001u64, 0x51a7u64)
+
+    for _ in 0u64 .. 400u64 {
+        let len = std.rand.below(mut rng, 96)
+        let mut raw: Bytes = list.with_capacity(len)
+        for _ in 0u64 .. len {
+            list.push(mut raw, int.narrow(std.rand.below(mut rng, 256)))
+        }
+        let limit = std.rand.below(mut rng, 64)
+        check_fasta_invariance(raw, limit, mut rng)
+    }
+
+    for _ in 0u64 .. 400u64 {
+        let count = 1 + std.rand.below(mut rng, 20)
+        let mut raw: Bytes = list.new()
+        for _ in 0u64 .. count {
+            list.append(mut raw, fasta_fuzz_piece(std.rand.below(mut rng, 14)))
+        }
+        let limit = std.rand.below(mut rng, 64)
+        check_fasta_invariance(raw, limit, mut rng)
+    }
+    Ok(())
+}
+
+/// bug: Random binary/text FASTA records fail Writer->Reader roundtrip across wrap widths,
+/// Writer emits a sequence line starting with '>' or corrupts `dst` on error, or an
+/// unterminated header bomb buffers past `max_record_bytes`.
+/// oracle: 200 random multi-record Writer->Reader roundtrips across 7 wrap widths, column-0
+/// '>' rejection invariance, and bounded-memory header bomb check under `bound bytes`.
+@test
+fn fuzz_writer_roundtrip_and_bounded_header_bombs() -> Result[(), ()] {
+    let mut rng = std.rand.new(0xfa57a002u64, 0x51a7u64)
+    let widths: List[u64] = [1, 2, 3, 4, 7, 60, 80]
+
+    for i in 0u64 .. 200u64 {
+        let width = widths[i % list.len(widths)]
+        let mut w = result.unwrap(fasta.with_width(width))
+        let mut wire: Bytes = list.new()
+        let nrecs = std.rand.below(mut rng, 6)
+        let mut expected: List[FastaRecord] = list.new()
+
+        for _ in 0u64 .. nrecs {
+            // Random header (no CR/LF, may be empty, may contain '>' or NUL or high bytes).
+            let hlen = std.rand.below(mut rng, 16)
+            let mut hdr: Bytes = list.with_capacity(hlen)
+            for _ in 0u64 .. hlen {
+                let mut b: u8 = int.narrow(std.rand.below(mut rng, 256))
+                if b == b'\n' || b == b'\r' {
+                    b = b'_'
+                }
+                list.push(mut hdr, b)
+            }
+            result.unwrap(fasta.begin(mut w, mut wire, hdr))
+
+            // Random sequence written in multiple chunks, avoiding '>' at wrapped column 0.
+            let slen = std.rand.below(mut rng, 40)
+            let mut seq: Bytes = list.with_capacity(slen)
+            for pos in 0u64 .. slen {
+                let mut b: u8 = int.narrow(std.rand.below(mut rng, 256))
+                if b == b'\n' || b == b'\r' {
+                    b = b'A'
+                }
+                if pos % width == 0 && b == b'>' {
+                    b = b'G'
+                }
+                list.push(mut seq, b)
+            }
+            // Feed sequence in random pieces to exercise column tracking across write calls.
+            let mut at = 0u64
+            while at < slen {
+                let step = 1 + std.rand.below(mut rng, 7)
+                let end = order.min(at + step, slen)
+                result.unwrap(fasta.write(mut w, mut wire, list.slice(seq, at, end)))
+                at = end
+            }
+            list.push(mut expected, FastaRecord(header: take hdr, seq: take seq))
+        }
+        fasta.finish(mut w, mut wire)
+
+        let (whole_recs, whole_unterm) = result.unwrap(read_fasta_chunked(wire, 1024, mut rng, 0))
+        let (byte_recs, byte_unterm) = result.unwrap(read_fasta_chunked(wire, 1024, mut rng, 1))
+        assert(!whole_unterm && !byte_unterm)
+        assert(whole_recs == expected && byte_recs == expected)
+    }
+
+    // Writer must refuse any '>' that would land at column 0 across every width, leaving dst intact.
+    for width in widths {
+        let mut w = result.unwrap(fasta.with_width(width))
+        let mut dst: Bytes = list.new()
+        result.unwrap(fasta.begin(mut w, mut dst, b"h"))
+        let snap = clone(dst)
+        assert(fasta.write(mut w, mut dst, b">") == Error(InvalidData))
+        assert(dst == snap)
+        let mut bad: Bytes = list.new()
+        list.fill(mut bad, width, b'A')
+        list.push(mut bad, b'>')
+        assert(fasta.write(mut w, mut dst, bad) == Error(InvalidData))
+        assert(dst == snap)
+    }
+
+    // Unterminated header bomb (100 KiB streamed in 256-byte chunks) stops at RecordLimit in <= 4 KiB.
+    let mut chunk: Bytes = list.new()
+    list.fill(mut chunk, 256, b'H')
+    let Ok(Error(RecordLimit)) = (
+        bound bytes (4096) {
+            let mut r = fasta.reader(256)
+            let mut res: Result[fasta.Event, fasta.Error] = fasta.next(mut r, b">")
+            for _ in 0u64 .. 400u64 {
+                if result.is_ok(res) {
+                    res = fasta.next(mut r, chunk)
+                }
+            }
+            take res
+        }
+    ) else {
+        fail("FASTA header bomb did not stop at RecordLimit within 4 KiB")
+    }
+    Ok(())
+}

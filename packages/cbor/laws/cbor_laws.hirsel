@@ -593,3 +593,351 @@ fn text_string_chunks_must_each_be_valid_utf8() -> Result[(), String] {
     }
     Ok(())
 }
+
+@test
+fn fuzz_arbitrary_and_mutated_bytes_never_panic_and_roundtrip() -> Result[(), String] {
+    let mut rng = std.rand.new(0xc804c8041234u64, 7)
+    let strict = cbor.Limits(input_bytes: 1024, depth: 16, items: 128, string_bytes: 128)
+    let interesting: List[
+        u8,
+    ] = [
+        0x00,
+        0x17,
+        0x18,
+        0x19,
+        0x1a,
+        0x1b,
+        0x1c,
+        0x1f,
+        0x20,
+        0x38,
+        0x3b,
+        0x3f,
+        0x40,
+        0x41,
+        0x58,
+        0x5b,
+        0x5f,
+        0x60,
+        0x61,
+        0x78,
+        0x7b,
+        0x7f,
+        0x80,
+        0x81,
+        0x82,
+        0x9b,
+        0x9f,
+        0xa0,
+        0xa1,
+        0xa2,
+        0xbb,
+        0xbf,
+        0xc0,
+        0xc1,
+        0xd8,
+        0xdf,
+        0xe0,
+        0xf4,
+        0xf7,
+        0xf8,
+        0xf9,
+        0xfa,
+        0xfb,
+        0xfc,
+        0xff,
+    ]
+    for case_i in 0u64 .. 1000 {
+        let len = if case_i < 48 {
+            case_i
+        } else {
+            std.rand.below(mut rng, 96)
+        }
+        let mut input: Bytes = list.new()
+        let structured = case_i >= 500
+        for _ in 0u64 .. len {
+            let b: u8 = if structured && std.rand.below(mut rng, 4) != 0 {
+                interesting[std.rand.below(mut rng, list.len(interesting))]
+            } else {
+                int.narrow(std.rand.below(mut rng, 256))
+            }
+            list.push(mut input, b)
+        }
+        let pref = cbor.decode_prefix(input, strict)
+        let full = cbor.decode(input, strict)
+        match (pref, full) {
+            (Ok(cbor.Decoded(value: _, end)), Ok(val)) => {
+                assert(end == list.len(input), "decode accepted trailing bytes")?
+                assert(cbor.well_formed(input, strict), "well_formed disagreed with decode")?
+                let Ok(canon) = cbor.encode(val) else {
+                    return Error("decoded CBOR value failed canonical encode: \(input:x)")
+                }
+                let Ok(val2) = cbor.decode(canon, strict) else {
+                    return Error("canonical re-encode failed to decode: \(canon:x)")
+                }
+                let Ok(canon2) = cbor.encode(val2) else {
+                    return Error("second canonical encode failed")
+                }
+                assert(
+                    list.compare_bytes(canon, canon2) == Equal,
+                    "canonical CBOR roundtrip was not idempotent",
+                )?
+                for cut in 0u64 .. list.len(canon) {
+                    if let Ok(_) = cbor.decode(list.slice(canon, 0, cut), strict) {
+                        return Error("proper prefix of canonical CBOR accepted")
+                    }
+                }
+                let mut trailing = clone(canon)
+                list.push(mut trailing, 0x00)
+                if let Error(Trailing(at)) = cbor.decode(trailing, strict) {
+                    assert(at == list.len(canon), "trailing offset mismatch")?
+                } else {
+                    return Error("appended trailing byte was not reported as Trailing")
+                }
+            },
+            (Ok(cbor.Decoded(value: _, end)), Error(Trailing(at))) => {
+                assert(
+                    end < list.len(input) && at == end,
+                    "decode_prefix/Trailing offset mismatch",
+                )?
+            },
+            (Error(_), Error(_)) => {
+                assert(!cbor.well_formed(input, strict), "well_formed accepted invalid input")?
+            },
+            _ => return Error("decode and decode_prefix disagreed"),
+        }
+    }
+    Ok(())
+}
+
+@test
+fn adversarial_depth_duplicate_keys_and_allocation_bombs() -> Result[(), String] {
+    // 1. Deep nesting bombs across arrays (definite/indefinite), maps (definite/indefinite), and tags.
+    let base = cbor.limits()
+    for depth in [129u64, 256u64, 512u64] {
+        let mut def_arr: Bytes = list.new()
+        let mut indef_arr: Bytes = list.new()
+        let mut def_map: Bytes = list.new()
+        let mut indef_map: Bytes = list.new()
+        let mut tags: Bytes = list.new()
+        for _ in 0u64 .. depth {
+            list.push(mut def_arr, 0x81)
+            list.push(mut indef_arr, 0x9f)
+            list.push(mut def_map, 0xa1)
+            list.push(mut def_map, 0x00)
+            list.push(mut indef_map, 0xbf)
+            list.push(mut indef_map, 0x00)
+            list.push(mut tags, 0xc0)
+        }
+        list.push(mut def_arr, 0x00)
+        list.push(mut indef_arr, 0x00)
+        list.push(mut def_map, 0x00)
+        list.push(mut indef_map, 0x00)
+        list.push(mut tags, 0x00)
+        for _ in 0u64 .. depth {
+            list.push(mut indef_arr, 0xff)
+            list.push(mut indef_map, 0xff)
+        }
+        for bomb in [def_arr, indef_arr, def_map, indef_map, tags] {
+            let bounded: Result[Result[cbor.Value, cbor.Error], Capacity] = bound bytes (65536) {
+                cbor.decode(bomb, base)
+            }
+            match take bounded {
+                Ok(Error(DepthLimit(..))) => {},
+                _ => return Error("deep nesting bomb did not hit DepthLimit within 64 KiB"),
+            }
+        }
+    }
+    // 2. Upfront allocation bombs with widest u64::MAX limits must not reserve declared lengths.
+    let widest = cbor.Limits(
+        input_bytes: 18446744073709551615,
+        depth: 128,
+        items: 18446744073709551615,
+        string_bytes: 18446744073709551615,
+    )
+    for hex in [
+        "5bffffffffffffffff",
+        "7bffffffffffffffff",
+        "9bffffffffffffffff",
+        "bbffffffffffffffff",
+        "5f5bffffffffffffffff",
+        "7f7bffffffffffffffff",
+        "5a7fffffff00",
+        "9a7fffffff00",
+        "ba7fffffff00",
+    ] {
+        let input = unhex(hex)
+        let bounded: Result[Result[cbor.Value, cbor.Error], Capacity] = bound bytes (8192) {
+            cbor.decode(input, widest)
+        }
+        match take bounded {
+            Ok(Error(Truncated(..))) => {},
+            _ => return Error("upfront allocation bomb failed for \(hex)"),
+        }
+    }
+    // 3. Semantic duplicate map keys across non-canonical/indefinite/preferred-float/reordered encodings.
+    for hex in [
+        "a20100180101",
+        "a22000380001",
+        "a26161007f6161ff01",
+        "a2626162007f61616162ff01",
+        "a24178005f4178ff01",
+        "a28101009f01ff01",
+        "a2a20001020300a20203000101",
+        "a2f93c0000fa3f80000001",
+        "a2f93c0000fb3ff000000000000001",
+        "a2f97e0000fb7ff800000000000001",
+    ] {
+        let input = unhex(hex)
+        if let Error(DuplicateKey(..)) = cbor.decode(input, base) {} else {
+            return Error("semantic duplicate map key was accepted: \(hex)")
+        }
+        assert(!cbor.well_formed(input, base), "well_formed accepted semantic duplicate key")?
+    }
+    // Distinct float signs (+0.0 vs -0.0) and distinct major types remain valid distinct keys.
+    assert(cbor.well_formed(unhex("a2f9000000f9800001"), base), "+0.0 and -0.0 keys collided")?
+    assert(cbor.well_formed(unhex("a300012002f9000003"), base), "distinct major keys collided")?
+    Ok(())
+}
+
+fn random_cbor_value(mut rng: std.rand.Pcg, depth: u64) -> cbor.Value {
+    let kind = if depth >= 4 {
+        std.rand.below(mut rng, 7)
+    } else {
+        std.rand.below(mut rng, 10)
+    }
+    match kind {
+        0 => {
+            let n = match std.rand.below(mut rng, 10) {
+                0 => 0u64,
+                1 => 23u64,
+                2 => 24u64,
+                3 => 255u64,
+                4 => 256u64,
+                5 => 65535u64,
+                6 => 65536u64,
+                7 => 4294967295u64,
+                8 => 18446744073709551615u64,
+                _ => std.rand.next(mut rng),
+            }
+            Unsigned(n)
+        },
+        1 => Negative(std.rand.next(mut rng) >> std.rand.below(mut rng, 64)),
+        2 => {
+            let n = std.rand.below(mut rng, 28)
+            let mut raw: Bytes = list.new()
+            for _ in 0u64 .. n {
+                list.push(mut raw, int.narrow(std.rand.below(mut rng, 256)))
+            }
+            ByteString(take raw)
+        },
+        3 => {
+            let pieces: List[String] = ["", "a", "é", "水", "😀", "\0", "\r\n", "key"]
+            let count = std.rand.below(mut rng, 5)
+            let mut s = string.new()
+            for _ in 0u64 .. count {
+                string.push(mut s, pieces[std.rand.below(mut rng, list.len(pieces))])
+            }
+            Text(take s)
+        },
+        4 => {
+            let s = std.rand.below(mut rng, 248)
+            Simple(int.narrow(
+                if s < 24 {
+                    s
+                } else {
+                    s + 8
+                },
+            ))
+        },
+        5 => Float16(int.narrow(std.rand.below(mut rng, 65536))),
+        6 => {
+            match std.rand.below(mut rng, 4) {
+                0 => Float32(int.narrow(std.rand.next(mut rng) & 0xffffffff)),
+                1 => Float32(0x7fc00000),
+                2 => Float64(std.rand.next(mut rng)),
+                _ => Float64(cbor.half_to_float64_bits(int.narrow(std.rand.below(mut rng, 65536)))),
+            }
+        },
+        7 => {
+            let count = std.rand.below(mut rng, 5)
+            let mut items: List[cbor.Value] = list.new()
+            for _ in 0u64 .. count {
+                list.push(mut items, random_cbor_value(mut rng, depth + 1))
+            }
+            Array(take items)
+        },
+        8 => {
+            let count = std.rand.below(mut rng, 5)
+            let mut entries: List[cbor.Entry] = list.new()
+            let mut seen: Map[Bytes, ()] = map.new()
+            for _ in 0u64 .. count {
+                let k = random_cbor_value(mut rng, depth + 1)
+                let Ok(kb) = cbor.encode(k) else {
+                    continue
+                }
+                if map.contains(seen, kb) {
+                    continue
+                }
+                map.insert(mut seen, take kb, ())
+                let v = random_cbor_value(mut rng, depth + 1)
+                list.push(mut entries, cbor.Entry(key: take k, value: take v))
+            }
+            Map(take entries)
+        },
+        _ => Tag(
+            std.rand.next(mut rng) >> std.rand.below(mut rng, 64),
+            box.new(random_cbor_value(mut rng, depth + 1)),
+        ),
+    }
+}
+
+@test
+fn random_value_tree_canonical_roundtrip_and_exhaustive_half_floats() -> Result[(), String] {
+    let base = cbor.limits()
+    // 1. Exhaustive proof across all 65,536 IEEE 754 binary16 bit patterns:
+    //    widening to Float64 and encoding with preferred float serialization MUST recover Float16(h).
+    for h_u64 in 0u64 .. 65536 {
+        let h: u16 = int.narrow(h_u64)
+        let f64_bits = cbor.half_to_float64_bits(h)
+        let Ok(enc64) = cbor.encode(Float64(f64_bits)) else {
+            return Error("Float64 from half failed encode")
+        }
+        let Ok(enc16) = cbor.encode(Float16(h)) else {
+            return Error("Float16 failed encode")
+        }
+        if list.compare_bytes(enc64, enc16) != Equal {
+            return Error("Float64 from half \(h_u64) did not narrow back to exact Float16")
+        }
+        let Ok(Float16(decoded_h)) = cbor.decode(enc64, base) else {
+            return Error("encoded half did not decode back to Float16")
+        }
+        if decoded_h != h {
+            return Error("decoded half bit pattern changed")
+        }
+    }
+    // 2. 200 PRNG random CBOR trees: encode -> decode -> encode must be byte-identical and
+    //    every proper prefix must fail.
+    let mut rng = std.rand.new(0xc804feed5678u64, 3)
+    for _ in 0u64 .. 200 {
+        let tree = random_cbor_value(mut rng, 0)
+        let Ok(encoded) = cbor.encode(tree) else {
+            return Error("random CBOR value tree failed encode")
+        }
+        let Ok(decoded) = cbor.decode(encoded, base) else {
+            return Error("random CBOR bytes failed decode")
+        }
+        let Ok(encoded2) = cbor.encode(decoded) else {
+            return Error("decoded random CBOR tree failed re-encode")
+        }
+        if list.compare_bytes(encoded, encoded2) != Equal {
+            return Error("random CBOR tree canonical roundtrip differed")
+        }
+        for cut in 0u64 .. list.len(encoded) {
+            if let Ok(_) = cbor.decode(list.slice(encoded, 0, cut), base) {
+                return Error("proper prefix of random CBOR tree accepted")
+            }
+        }
+    }
+    Ok(())
+}
