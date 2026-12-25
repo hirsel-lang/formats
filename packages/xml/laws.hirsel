@@ -529,3 +529,23 @@ fn framed(pad: String, raw: Bytes, tail: String) -> Bytes {
     list.append(mut input, b"</r>")
     input
 }
+
+@test
+fn text_run_boundaries() -> Result[(), ()] {
+    let mut pad = string.new()
+    string.push_fill(mut pad, 'x', 163)
+    for offset in 0u64 .. 32 {
+        let prefix = string.slice(pad, 0, offset)
+        for n in 0u64 .. 132 {
+            let run = string.slice(pad, offset, offset + n)
+            let input = "<x>\(prefix)&amp;\(run)&#x1F3B5;é\r\n&lt;&gt;&#13;]</x>"
+            let expected = "<x>\(prefix)&amp;\(run)🎵é\n&lt;&gt;&#13;]</x>"
+            let doc = result.unwrap(xml.parse(string.into_bytes(take input), xml.defaults()))
+            assert(result.unwrap(xml.write(doc, xml.defaults())) == string.as_bytes(expected))
+            let mut bad = string.into_bytes("<x>\(prefix)\(run)")
+            list.append(mut bad, b"\xc3&amp;</x>")
+            assert(result.is_err(xml.parse(take bad, xml.defaults())))
+        }
+    }
+    Ok(())
+}

@@ -228,7 +228,10 @@ pub fn parse(input: Bytes, budget: Limits) -> Result[Document, Error] {
 }
 
 fn parse_document(input: Bytes, max_depth: u64) -> Result[Document, Error] {
-    if let Error(problem) = string.validate_utf8(input) {
+    let Some(source) = string.view_utf8(input) else {
+        let Error(problem) = string.validate_utf8(input) else {
+            fail("inconsistent UTF-8 validation")
+        }
         return Error(InvalidUtf8(problem.valid_up_to))
     }
     let mut doc = Document(nodes: list.new())
@@ -241,9 +244,9 @@ fn parse_document(input: Bytes, max_depth: u64) -> Result[Document, Error] {
     while c.at < list.len(input) {
         if eat(input, mut c, b'[') {
             let array_header = eat(input, mut c, b'[')
-            section = parse_header(input, mut c, mut doc, max_depth, array_header)?
+            section = parse_header(source, mut c, mut doc, max_depth, array_header)?
         } else {
-            assignment(input, mut c, mut doc, section, max_depth)?
+            assignment(source, mut c, mut doc, section, max_depth)?
         }
         spaces(input, mut c)
         if byte(input, c.at) == b'#' {
@@ -333,17 +336,18 @@ fn table_path(
 }
 
 fn parse_header(
-    input: Bytes,
+    source: String,
     mut c: Cursor,
     mut doc: Document,
     max_depth: u64,
     array_header: bool,
 ) -> Result[u64, Error] {
+    let input = string.as_bytes(source)
     let mut parent: u64 = 0
     loop {
         spaces(input, mut c)
         let pos = c.at
-        let name = key(input, mut c)?
+        let name = key(source, mut c)?
         spaces(input, mut c)
         if eat(input, mut c, b'.') {
             parent = table_path(mut doc, parent, take name, max_depth, pos, true)?
@@ -388,17 +392,18 @@ fn new_array_table(
 }
 
 fn assignment(
-    input: Bytes,
+    source: String,
     mut c: Cursor,
     mut doc: Document,
     table: u64,
     max_depth: u64,
 ) -> Result[(), Error] {
+    let input = string.as_bytes(source)
     let mut parent = table
     loop {
         spaces(input, mut c)
         let pos = c.at
-        let name = key(input, mut c)?
+        let name = key(source, mut c)?
         spaces(input, mut c)
         if eat(input, mut c, b'.') {
             parent = table_path(mut doc, parent, take name, max_depth, pos, false)?
@@ -410,19 +415,20 @@ fn assignment(
             return Error(Redefined(pos))
         }
         let level = below(doc, parent, max_depth, c.at)?
-        let index = parse_value(input, mut c, mut doc, level, max_depth)?
+        let index = parse_value(source, mut c, mut doc, level, max_depth)?
         put_entry(mut doc, parent, take name, index)
         return Ok(())
     }
 }
 
 fn parse_value(
-    input: Bytes,
+    source: String,
     mut c: Cursor,
     mut doc: Document,
     level: u64,
     max_depth: u64,
 ) -> Result[u64, Error] {
+    let input = string.as_bytes(source)
     let head = byte(input, c.at)
     if head == b'[' {
         c.at += 1
@@ -430,7 +436,7 @@ fn parse_value(
         trivia(input, mut c)?
         while !eat(input, mut c, b']') {
             let item_depth = below(doc, index, max_depth, c.at)?
-            let item = parse_value(input, mut c, mut doc, item_depth, max_depth)?
+            let item = parse_value(source, mut c, mut doc, item_depth, max_depth)?
             append_child(mut doc, index, item)
             trivia(input, mut c)?
             if eat(input, mut c, b']') {
@@ -447,7 +453,7 @@ fn parse_value(
         spaces(input, mut c)
         if !eat(input, mut c, b'}') {
             loop {
-                assignment(input, mut c, mut doc, index, max_depth)?
+                assignment(source, mut c, mut doc, index, max_depth)?
                 spaces(input, mut c)
                 if eat(input, mut c, b'}') {
                     break
@@ -458,7 +464,7 @@ fn parse_value(
         return Ok(index)
     }
     let node_value = if head == 34 || head == 39 {
-        Text(quoted(input, mut c, true)?)
+        Text(quoted(source, mut c, true)?)
     } else {
         scalar(input, mut c)?
     }
@@ -554,16 +560,38 @@ fn bare(head: u8) -> bool {
         || head == b'-'
 }
 
-fn owned_text(input: Bytes, from: u64, until: u64) -> String {
-    let mut out: Bytes = list.with_capacity(until - from)
-    list.append(mut out, list.slice(input, from, until))
-    result.unwrap(string.from_utf8(take out))
+fn string_stop(raw: Bytes, start: u64) -> u64 noalloc {
+    let n = list.len(raw)
+    let mut at = start
+    while n - at >= 32 {
+        let row: Simd[u8, 32] = list.lanes(raw, at)
+        let stops = simd.bitmask(
+            simd.lt(row, simd.splat(32))
+                | simd.eq(row, simd.splat(127))
+                | simd.eq(row, simd.splat(34))
+                | simd.eq(row, simd.splat(39))
+                | simd.eq(row, simd.splat(92)),
+        )
+        if stops != 0 {
+            return at + int.widen(int.trailing_zeros(stops))
+        }
+        at += 32
+    }
+    while at < n {
+        let ch = raw[at]
+        if ch < 32 || ch == 127 || ch == 34 || ch == 39 || ch == 92 {
+            break
+        }
+        at += 1
+    }
+    at
 }
 
-fn key(input: Bytes, mut c: Cursor) -> Result[String, Error] {
+fn key(source: String, mut c: Cursor) -> Result[String, Error] {
+    let input = string.as_bytes(source)
     let head = byte(input, c.at)
     if head == 34 || head == 39 {
-        return quoted(input, mut c, false)
+        return quoted(source, mut c, false)
     }
     let from = c.at
     while bare(byte(input, c.at)) {
@@ -572,10 +600,11 @@ fn key(input: Bytes, mut c: Cursor) -> Result[String, Error] {
     if from == c.at {
         return Error(Syntax(from))
     }
-    Ok(owned_text(input, from, c.at))
+    Ok(string.from(string.slice(source, from, c.at)))
 }
 
-fn quoted(input: Bytes, mut c: Cursor, allow_multi: bool) -> Result[String, Error] {
+fn quoted(source: String, mut c: Cursor, allow_multi: bool) -> Result[String, Error] {
+    let input = string.as_bytes(source)
     let quote = byte(input, c.at)
     c.at += 1
     let multi = allow_multi && byte(input, c.at) == quote && byte(input, c.at + 1) == quote
@@ -583,40 +612,41 @@ fn quoted(input: Bytes, mut c: Cursor, allow_multi: bool) -> Result[String, Erro
         c.at += 2
         let _ = newline(input, mut c)
     }
-    let mut out: Bytes = list.new()
+    let mut out = string.new()
     while c.at < list.len(input) {
         let head = byte(input, c.at)
         if head == quote {
             c.at += 1
             if !multi {
-                return Ok(result.unwrap(string.from_utf8(take out)))
+                return Ok(take out)
             }
             if byte(input, c.at) == quote && byte(input, c.at + 1) == quote {
                 c.at += 2
                 for _ in 0u64 .. 2u64 {
                     if eat(input, mut c, quote) {
-                        list.push(mut out, quote)
+                        string.push_char(mut out, option.unwrap(char.from_u32(int.widen(quote))))
                     }
                 }
-                return Ok(result.unwrap(string.from_utf8(take out)))
+                return Ok(take out)
             }
-            list.push(mut out, quote)
+            string.push_char(mut out, option.unwrap(char.from_u32(int.widen(quote))))
         } else if quote == 34 && head == 92 {
             escape(input, mut c, mut out, multi)?
         } else if multi && newline(input, mut c) {
-            list.push(mut out, 10u8)
+            string.push_char(mut out, '\n')
         } else {
             if control(head) {
                 return Error(Syntax(c.at))
             }
-            c.at += 1
-            list.push(mut out, head)
+            let start = c.at
+            c.at = string_stop(input, c.at + 1)
+            string.push(mut out, string.slice(source, start, c.at))
         }
     }
     Error(Syntax(c.at))
 }
 
-fn escape(input: Bytes, mut c: Cursor, mut out: Bytes, multi: bool) -> Result[(), Error] {
+fn escape(input: Bytes, mut c: Cursor, mut out: String, multi: bool) -> Result[(), Error] {
     let pos = c.at
     c.at += 1
     let head = byte(input, c.at)
@@ -650,9 +680,7 @@ fn escape(input: Bytes, mut c: Cursor, mut out: Bytes, multi: bool) -> Result[()
         let Some(scalar_char) = char.from_u32(code) else {
             return Error(InvalidEscape(pos))
         }
-        let mut utf = string.new()
-        string.push_char(mut utf, scalar_char)
-        list.append(mut out, string.as_bytes(utf))
+        string.push_char(mut out, scalar_char)
         return Ok(())
     }
     let decoded: u8 = match head {
@@ -665,7 +693,7 @@ fn escape(input: Bytes, mut c: Cursor, mut out: Bytes, multi: bool) -> Result[()
         92 => 92,
         _ => return Error(InvalidEscape(pos)),
     }
-    list.push(mut out, decoded)
+    string.push_char(mut out, option.unwrap(char.from_u32(int.widen(decoded))))
     Ok(())
 }
 
@@ -1257,23 +1285,11 @@ fn write_string(mut w: Sink, raw: Bytes) {
     let mut backslash = false
     let mut double = false
     let mut single = false
-    let mut double_run: u64 = 0
-    let mut single_run: u64 = 0
-    let mut longest_double: u64 = 0
-    let mut longest_single: u64 = 0
-    for head in raw {
-        double_run = if head == 34 {
-            double_run + 1
-        } else {
-            0
-        }
-        single_run = if head == 39 {
-            single_run + 1
-        } else {
-            0
-        }
-        longest_double = order.max(longest_double, double_run)
-        longest_single = order.max(longest_single, single_run)
+    let mut triple_double = false
+    let mut triple_single = false
+    let mut at = string_stop(raw, 0)
+    while at < list.len(raw) {
+        let head = raw[at]
         if head == 10 {
             line_feed = true
         } else if head == 92 {
@@ -1282,9 +1298,12 @@ fn write_string(mut w: Sink, raw: Bytes) {
             has_control = true
         } else if head == 34 {
             double = true
+            triple_double = triple_double || (at >= 2 && raw[at - 1] == 34 && raw[at - 2] == 34)
         } else if head == 39 {
             single = true
+            triple_single = triple_single || (at >= 2 && raw[at - 1] == 39 && raw[at - 2] == 39)
         }
+        at = string_stop(raw, at + 1)
     }
     if !line_feed {
         if !has_control && !backslash && !double {
@@ -1294,9 +1313,9 @@ fn write_string(mut w: Sink, raw: Bytes) {
         } else {
             write_escaped(mut w, raw, false)
         }
-    } else if !has_control && !backslash && longest_double < 3 {
+    } else if !has_control && !backslash && !triple_double {
         enclose(mut w, raw, "\"\"\"")
-    } else if !has_control && longest_single < 3 {
+    } else if !has_control && !triple_single {
         enclose(mut w, raw, "'''")
     } else {
         write_escaped(mut w, raw, true)
@@ -1331,7 +1350,18 @@ fn write_escaped(mut w: Sink, raw: Bytes, multi: bool) {
         },
     )
     let mut run: u64 = 0
-    for head in raw {
+    let mut at = 0u64
+    while at < list.len(raw) {
+        let end = string_stop(raw, at)
+        if end > at {
+            list.append(mut w.buf, list.slice(raw, at, end))
+            run = 0
+        }
+        if end == list.len(raw) {
+            break
+        }
+        let head = raw[end]
+        at = end + 1
         if head == 34 {
             run += 1
             if !multi || run == 3 {

@@ -318,6 +318,35 @@ fn needs_escape(cp: u32) -> bool {
         || cp == 0xffff
 }
 
+fn scalar_stop(raw: Bytes, start: u64) -> u64 noalloc {
+    let n = list.len(raw)
+    let mut at = start
+    while n - at >= 32 {
+        let row: Simd[u8, 32] = list.lanes(raw, at)
+        let stops = simd.bitmask(
+            simd.lt(row, simd.splat(32))
+                | simd.eq(row, simd.splat(34))
+                | simd.eq(row, simd.splat(92))
+                | simd.eq(row, simd.splat(127))
+                | simd.eq(row, simd.splat(194))
+                | simd.eq(row, simd.splat(226))
+                | simd.eq(row, simd.splat(239)),
+        )
+        if stops != 0 {
+            return at + int.widen(int.trailing_zeros(stops))
+        }
+        at += 32
+    }
+    while at < n {
+        let ch = raw[at]
+        if ch < 32 || ch == 34 || ch == 92 || ch == 127 || ch == 194 || ch == 226 || ch == 239 {
+            break
+        }
+        at += 1
+    }
+    at
+}
+
 fn text_style(v: String, block: bool) -> Style {
     let mut escape = false
     let mut breaks = false
@@ -326,7 +355,18 @@ fn text_style(v: String, block: bool) -> Style {
     let mut content = false
     let mut previous = 0u32
     let mut at = 0u64
-    while let Some((c, next)) = string.next_scalar(v, at) {
+    let raw = string.as_bytes(v)
+    while at < list.len(raw) {
+        let end = scalar_stop(raw, at)
+        if end > at {
+            content = true
+            previous = int.widen(raw[end - 1])
+            at = end
+        }
+        if at == list.len(raw) {
+            break
+        }
+        let (c, next) = option.unwrap(string.next_scalar(v, at))
         let cp = char.to_u32(c)
         if cp == 10 {
             breaks = true
@@ -393,8 +433,8 @@ fn plain_safe(v: String) -> bool {
     if string.starts_with(v, "---") || string.starts_with(v, "...") {
         return false
     }
-    let mut i = 0u64
-    while i < n {
+    let mut from = 0u64
+    while let Some(i) = list.find_byte2(string.as_bytes(v), from, n, b':', b'#') {
         let b = byte(v, i)
         if b == b':' && byte(v, i + 1) == b' ' {
             return false
@@ -402,7 +442,7 @@ fn plain_safe(v: String) -> bool {
         if b == b'#' && byte(v, i - 1) == b' ' {
             return false
         }
-        i += 1
+        from = i + 1
     }
     !null_word(v)
         && !true_word(v)
@@ -439,14 +479,17 @@ fn legacy_word(v: String) -> bool {
 }
 
 fn write_single(mut out: Bytes, v: String) {
-    list.push(mut out, b'\'')
-    for b in string.as_bytes(v) {
-        if b == b'\'' {
-            list.push(mut out, b'\'')
-        }
-        list.push(mut out, b)
+    let raw = string.as_bytes(v)
+    let n = list.len(raw)
+    list.push(mut out, 39)
+    let mut start = 0u64
+    while let Some(i) = list.find_byte(raw, start, n, 39) {
+        list.append(mut out, list.slice(raw, start, i + 1))
+        list.push(mut out, 39)
+        start = i + 1
     }
-    list.push(mut out, b'\'')
+    list.append(mut out, list.slice(raw, start, n))
+    list.push(mut out, 39)
 }
 
 fn push_hex_byte(mut out: Bytes, b: u8) {
@@ -459,7 +502,14 @@ fn write_double(mut out: Bytes, v: String) {
     let raw = string.as_bytes(v)
     list.push(mut out, b'"')
     let mut at = 0u64
-    while let Some((c, next)) = string.next_scalar(v, at) {
+    while at < list.len(raw) {
+        let end = scalar_stop(raw, at)
+        list.append(mut out, list.slice(raw, at, end))
+        if end == list.len(raw) {
+            break
+        }
+        at = end
+        let (c, next) = option.unwrap(string.next_scalar(v, at))
         let cp = char.to_u32(c)
         match cp {
             34 => list.append(mut out, b"\\\""),
@@ -521,10 +571,7 @@ fn write_literal(mut out: Bytes, v: String, indent: u64) {
     list.push(mut out, b'\n')
     let mut line = 0u64
     while line < end {
-        let mut tail = line
-        while tail < end && raw[tail] != b'\n' {
-            tail += 1
-        }
+        let tail = option.unwrap_or(list.find_byte(raw, line, end, b'\n'), end)
         if tail > line {
             push_spaces(mut out, indent)
             list.append(mut out, list.slice(raw, line, tail))

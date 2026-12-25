@@ -375,3 +375,23 @@ fn deterministic_formatting_and_roundtrip() -> Result[(), ()] {
     assert(dotenv.format(bad) == Error(dotenv.Error(line: 1, reason: InvalidKey)))
     Ok(())
 }
+
+@test
+fn text_run_boundaries() -> Result[(), ()] {
+    let mut pad = string.new()
+    string.push_fill(mut pad, 'x', 163)
+    for offset in 0u64 .. 32 {
+        let prefix = string.slice(pad, 0, offset)
+        for n in 0u64 .. 132 {
+            let run = string.slice(pad, offset, offset + n)
+            let value = "\(prefix)\"\\\n\r\t\0#$'\(run)é🎵"
+            let expected = "\"\(prefix)\\\"\\\\\\n\\r\\t\0#$'\(run)é🎵\""
+            assert(dotenv.quote_value(value) == expected)
+            let entries = result.unwrap(dotenv.parse("k=\(expected)\n"))
+            assert(dotenv.get(entries, "k") == Some(view value))
+            assert(result.unwrap(dotenv.format(entries)) == "k=\(expected)\n")
+            assert(dotenv.quote_value(run) == run)
+        }
+    }
+    Ok(())
+}

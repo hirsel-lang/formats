@@ -148,19 +148,6 @@ fn skip_to_eol(b: Bytes, at: u64) -> u64 noalloc {
     pos
 }
 
-fn bytes_to_string(take raw: Bytes, line: u64) -> Result[String, Error] {
-    match string.from_utf8(take raw) {
-        Ok(text) => Ok(take text),
-        Error(_) => Error(Error(line, reason: InvalidUtf8)),
-    }
-}
-
-fn slice_utf8(b: Bytes, lo: u64, hi: u64, line: u64) -> Result[String, Error] {
-    let mut raw: Bytes = list.with_capacity(hi - lo)
-    list.append(mut raw, list.slice(b, lo, hi))
-    bytes_to_string(take raw, line)
-}
-
 fn find_section_index(doc: Document, name: String) -> Option[u64] noalloc {
     for i in 0u64 .. list.len(doc.sections) {
         if doc.sections[i].name == name {
@@ -206,7 +193,12 @@ fn put_entry(mut sec: Section, take key: String, take value: String) {
     list.push(mut sec.entries, Entry(key: take key, value: take value))
 }
 
-fn parse_section_header(b: Bytes, start_at: u64, line: u64) -> Result[(String, u64, u64), Error] {
+fn parse_section_header(
+    source: String,
+    start_at: u64,
+    line: u64,
+) -> Result[(String, u64, u64), Error] {
+    let b = string.as_bytes(source)
     let n = list.len(b)
     let mut at = start_at + 1
     let start = at
@@ -246,22 +238,24 @@ fn parse_section_header(b: Bytes, start_at: u64, line: u64) -> Result[(String, u
         return Error(Error(line, reason: TrailingContent))
     }
     let (next_at, next_line) = consume_eol(b, at, line)
-    let name = slice_utf8(b, lo, hi, line)?
+    let name = string.from(string.slice(source, lo, hi))
     Ok((take name, next_at, next_line))
 }
 
-fn parse_double_quoted(
-    b: Bytes,
+fn parse_quoted(
+    source: String,
     start_at: u64,
     start_line: u64,
 ) -> Result[(String, u64, u64), Error] {
+    let b = string.as_bytes(source)
+    let delim = b[start_at]
     let mut at = start_at + 1
     let mut line = start_line
     let n = list.len(b)
-    let mut out: Bytes = list.new()
+    let mut out = string.new()
     while at < n {
         let ch = b[at]
-        if ch == b'"' {
+        if ch == delim {
             at += 1
             at = skip_hspace(b, at)
             if at < n && is_comment(b[at]) {
@@ -270,10 +264,9 @@ fn parse_double_quoted(
                 return Error(Error(line, reason: TrailingContent))
             }
             let (next_at, next_line) = consume_eol(b, at, line)
-            let value = bytes_to_string(take out, start_line)?
-            return Ok((take value, next_at, next_line))
+            return Ok((take out, next_at, next_line))
         }
-        if ch == b'\\' {
+        if delim == b'"' && ch == b'\\' {
             at += 1
             if at >= n {
                 return Error(Error(line: start_line, reason: UnterminatedQuote))
@@ -281,85 +274,51 @@ fn parse_double_quoted(
             let esc = b[at]
             at += 1
             match esc {
-                b'n' => list.push(mut out, b'\n'),
-                b'r' => list.push(mut out, b'\r'),
-                b't' => list.push(mut out, b'\t'),
-                b'"' => list.push(mut out, b'"'),
-                b'\'' => list.push(mut out, b'\''),
-                b'\\' => list.push(mut out, b'\\'),
-                b'#' => list.push(mut out, b'#'),
-                b';' => list.push(mut out, b';'),
-                b'0' => list.push(mut out, 0),
+                b'n' => string.push_char(mut out, '\n'),
+                b'r' => string.push_char(mut out, '\r'),
+                b't' => string.push_char(mut out, '\t'),
+                b'"' => string.push_char(mut out, '"'),
+                b'\'' => string.push_char(mut out, '\''),
+                b'\\' => string.push_char(mut out, '\\'),
+                b'#' => string.push_char(mut out, '#'),
+                b';' => string.push_char(mut out, ';'),
+                b'0' => string.push_char(mut out, '\0'),
                 _ => return Error(Error(line, reason: InvalidEscape)),
             }
         } else if ch == b'\r' {
-            list.push(mut out, b'\n')
+            string.push_char(mut out, '\n')
             at += 1
             if at < n && b[at] == b'\n' {
                 at += 1
             }
             line += 1
         } else if ch == b'\n' {
-            list.push(mut out, b'\n')
+            string.push_char(mut out, '\n')
             at += 1
             line += 1
         } else {
-            list.push(mut out, ch)
-            at += 1
+            let stop = if delim == b'"' {
+                list.find_byte4(b, at, n, delim, 92, 13, 10)
+            } else {
+                list.find_byte3(b, at, n, delim, 13, 10)
+            }
+            let end = option.unwrap_or(stop, n)
+            string.push(mut out, string.slice(source, at, end))
+            at = end
         }
     }
     Error(Error(line: start_line, reason: UnterminatedQuote))
 }
 
-fn parse_single_quoted(
-    b: Bytes,
+fn parse_unquoted_value(
+    source: String,
     start_at: u64,
-    start_line: u64,
+    line: u64,
 ) -> Result[(String, u64, u64), Error] {
-    let mut at = start_at + 1
-    let mut line = start_line
-    let n = list.len(b)
-    let mut out: Bytes = list.new()
-    while at < n {
-        let ch = b[at]
-        if ch == b'\'' {
-            at += 1
-            at = skip_hspace(b, at)
-            if at < n && is_comment(b[at]) {
-                at = skip_to_eol(b, at)
-            } else if at < n && !is_eol(b[at]) {
-                return Error(Error(line, reason: TrailingContent))
-            }
-            let (next_at, next_line) = consume_eol(b, at, line)
-            let value = bytes_to_string(take out, start_line)?
-            return Ok((take value, next_at, next_line))
-        }
-        if ch == b'\r' {
-            list.push(mut out, b'\n')
-            at += 1
-            if at < n && b[at] == b'\n' {
-                at += 1
-            }
-            line += 1
-        } else if ch == b'\n' {
-            list.push(mut out, b'\n')
-            at += 1
-            line += 1
-        } else {
-            list.push(mut out, ch)
-            at += 1
-        }
-    }
-    Error(Error(line: start_line, reason: UnterminatedQuote))
-}
-
-fn parse_unquoted_value(b: Bytes, start_at: u64, line: u64) -> Result[(String, u64, u64), Error] {
-    let mut at = start_at
+    let b = string.as_bytes(source)
     let n = list.len(b)
     let start = start_at
-    while at < n && !is_eol(b[at]) && !is_comment(b[at]) {
-        at += 1
-    }
+    let mut at = option.unwrap_or(list.find_byte4(b, start, n, 13, 10, 35, 59), n)
     let mut end = at
     while end > start && is_hspace(b[end - 1]) {
         end -= 1
@@ -368,7 +327,7 @@ fn parse_unquoted_value(b: Bytes, start_at: u64, line: u64) -> Result[(String, u
         at = skip_to_eol(b, at)
     }
     let (next_at, next_line) = consume_eol(b, at, line)
-    let value = slice_utf8(b, start, end, line)?
+    let value = string.from(string.slice(source, start, end))
     Ok((take value, next_at, next_line))
 }
 
@@ -379,7 +338,10 @@ pub fn parse(input: String) -> Result[Document, Error] {
 
 /// Parses INI text under explicit resource limits.
 pub fn parse_with(input: String, limits: Limits) -> Result[Document, Error] {
-    parse_bytes_with(string.as_bytes(input), limits)
+    if string.byte_len(input) > limits.byte_limit {
+        return Error(Error(line: 1, reason: ByteLimit))
+    }
+    parse_text(input, limits)
 }
 
 /// Parses UTF-8 INI bytes with default limits.
@@ -393,9 +355,15 @@ pub fn parse_bytes_with(input: Bytes, limits: Limits) -> Result[Document, Error]
     if n > limits.byte_limit {
         return Error(Error(line: 1, reason: ByteLimit))
     }
-    let Some(_) = string.view_utf8(input) else {
+    let Some(source) = string.view_utf8(input) else {
         return Error(Error(line: 1, reason: InvalidUtf8))
     }
+    parse_text(source, limits)
+}
+
+fn parse_text(source: String, limits: Limits) -> Result[Document, Error] {
+    let input = string.as_bytes(source)
+    let n = list.len(input)
     let mut doc = new()
     let mut index = Index(sections: map.new(), keys: list.new())
     let mut current_section: Option[u64] = None
@@ -424,7 +392,7 @@ pub fn parse_bytes_with(input: Bytes, limits: Limits) -> Result[Document, Error]
             continue
         }
         if input[at] == b'[' {
-            let (name, next_at, next_line) = parse_section_header(input, at, line)?
+            let (name, next_at, next_line) = parse_section_header(source, at, line)?
             let idx = ensure_section(mut doc, mut index, name, limits.max_sections, line)?
             current_section = Some(idx)
             at = next_at
@@ -455,7 +423,7 @@ pub fn parse_bytes_with(input: Bytes, limits: Limits) -> Result[Document, Error]
         if key_end == key_start {
             return Error(Error(line: start_line, reason: InvalidKey))
         }
-        let key = slice_utf8(input, key_start, key_end, start_line)?
+        let key = string.from(string.slice(source, key_start, key_end))
         if !is_valid_key(key) {
             return Error(Error(line: start_line, reason: InvalidKey))
         }
@@ -467,12 +435,10 @@ pub fn parse_bytes_with(input: Bytes, limits: Limits) -> Result[Document, Error]
             val_at = skip_to_eol(input, val_at)
             let (na, nl) = consume_eol(input, val_at, line)
             (string.new(), na, nl)
-        } else if input[val_at] == b'"' {
-            parse_double_quoted(input, val_at, line)?
-        } else if input[val_at] == b'\'' {
-            parse_single_quoted(input, val_at, line)?
+        } else if input[val_at] == b'"' || input[val_at] == b'\'' {
+            parse_quoted(source, val_at, line)?
         } else {
-            parse_unquoted_value(input, val_at, line)?
+            parse_unquoted_value(source, val_at, line)?
         }
         let sec_idx = match current_section {
             Some(idx) => idx,
@@ -652,71 +618,71 @@ pub fn remove(mut doc: Document, section_name: String, key: String) -> bool {
     true
 }
 
-fn needs_quoting(value: String) -> bool noalloc {
-    let b = string.as_bytes(value)
-    let n = list.len(b)
-    if n == 0 {
-        return false
-    }
-    if is_hspace(b[0]) || is_hspace(b[n - 1]) {
-        return true
-    }
-    for ch in b {
-        if ch < 0x20
-            || ch == 0x7f
-            || ch == b'#'
-            || ch == b';'
-            || ch == b'"'
-            || ch == b'\''
-            || ch == b'\\' {
-            return true
+fn value_stop(raw: Bytes, start: u64) -> u64 noalloc {
+    let n = list.len(raw)
+    let mut at = start
+    while n - at >= 32 {
+        let row: Simd[u8, 32] = list.lanes(raw, at)
+        let stops = simd.bitmask(
+            simd.lt(row, simd.splat(32))
+                | simd.eq(row, simd.splat(127))
+                | simd.eq(row, simd.splat(34))
+                | simd.eq(row, simd.splat(35))
+                | simd.eq(row, simd.splat(39))
+                | simd.eq(row, simd.splat(92))
+                | simd.eq(row, simd.splat(59)),
+        )
+        if stops != 0 {
+            return at + int.widen(int.trailing_zeros(stops))
         }
+        at += 32
     }
-    false
+    while at < n {
+        let ch = raw[at]
+        if ch < 32 || ch == 127 || ch == 34 || ch == 35 || ch == 39 || ch == 92 || ch == 59 {
+            break
+        }
+        at += 1
+    }
+    at
+}
+
+fn write_value(mut out: String, value: String) {
+    let raw = string.as_bytes(value)
+    let n = list.len(raw)
+    let mut at = value_stop(raw, 0)
+    if at == n && (n == 0 || (!is_hspace(raw[0]) && !is_hspace(raw[n - 1]))) {
+        string.push(mut out, value)
+        return
+    }
+    string.push_char(mut out, '"')
+    let mut from = 0u64
+    while at < n {
+        let escape = match raw[at] {
+            34 => "\\\"",
+            92 => "\\\\",
+            10 => "\\n",
+            13 => "\\r",
+            9 => "\\t",
+            0 => "\\0",
+            _ => "",
+        }
+        if escape != "" {
+            string.push(mut out, string.slice(value, from, at))
+            string.push(mut out, escape)
+            from = at + 1
+        }
+        at = value_stop(raw, at + 1)
+    }
+    string.push(mut out, string.slice(value, from, n))
+    string.push_char(mut out, '"')
 }
 
 /// Deterministically formats one INI value, quoting and escaping when needed.
 pub fn quote_value(value: String) -> String {
-    if !needs_quoting(value) {
-        return string.from(value)
-    }
-    let b = string.as_bytes(value)
-    let mut out: Bytes = list.with_capacity(list.len(b) + 2)
-    list.push(mut out, b'"')
-    for ch in b {
-        match ch {
-            b'\\' => {
-                list.push(mut out, b'\\')
-                list.push(mut out, b'\\')
-            },
-            b'"' => {
-                list.push(mut out, b'\\')
-                list.push(mut out, b'"')
-            },
-            b'\n' => {
-                list.push(mut out, b'\\')
-                list.push(mut out, b'n')
-            },
-            b'\r' => {
-                list.push(mut out, b'\\')
-                list.push(mut out, b'r')
-            },
-            b'\t' => {
-                list.push(mut out, b'\\')
-                list.push(mut out, b't')
-            },
-            0 => {
-                list.push(mut out, b'\\')
-                list.push(mut out, b'0')
-            },
-            _ => list.push(mut out, ch),
-        }
-    }
-    list.push(mut out, b'"')
-    match string.from_utf8(take out) {
-        Ok(text) => take text,
-        Error(_) => fail("escaped UTF-8 value stays UTF-8"),
-    }
+    let mut out = string.with_capacity(string.byte_len(value) + 2)
+    write_value(mut out, value)
+    take out
 }
 
 fn write_entries(mut out: String, entries: List[Entry], start_line: u64) -> Result[u64, Error] {
@@ -730,7 +696,7 @@ fn write_entries(mut out: String, entries: List[Entry], start_line: u64) -> Resu
             string.push(mut out, " =\n")
         } else {
             string.push(mut out, " = ")
-            string.push(mut out, quote_value(e.value))
+            write_value(mut out, e.value)
             string.push_char(mut out, '\n')
         }
         line += 1

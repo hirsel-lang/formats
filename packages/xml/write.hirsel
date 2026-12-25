@@ -39,10 +39,38 @@ fn put_text(mut out: Output, value: String) -> Result[(), Error] {
     put(mut out, string.as_bytes(value))
 }
 
+fn escape_stop(raw: Bytes, start: u64) -> u64 noalloc {
+    let n = list.len(raw)
+    let mut at = start
+    while n - at >= 32 {
+        let row: Simd[u8, 32] = list.lanes(raw, at)
+        let stops = simd.bitmask(
+            simd.lt(row, simd.splat(14))
+                | simd.eq(row, simd.splat(34))
+                | simd.eq(row, simd.splat(38))
+                | simd.eq(row, simd.splat(60))
+                | simd.eq(row, simd.splat(62)),
+        )
+        if stops != 0 {
+            return at + int.widen(int.trailing_zeros(stops))
+        }
+        at += 32
+    }
+    while at < n {
+        let ch = raw[at]
+        if ch < 14 || ch == 34 || ch == 38 || ch == 60 || ch == 62 {
+            break
+        }
+        at += 1
+    }
+    at
+}
+
 fn escaped(mut out: Output, value: String, attribute: bool) -> Result[(), Error] {
     let data = string.as_bytes(value)
     let mut start = 0u64
-    for i in 0u64 .. list.len(data) {
+    let mut i = escape_stop(data, 0)
+    while i < list.len(data) {
         let replacement: Bytes = match data[i] {
             b'&' => b"&amp;",
             b'<' => b"&lt;",
@@ -70,6 +98,7 @@ fn escaped(mut out: Output, value: String, attribute: bool) -> Result[(), Error]
             put(mut out, replacement)?
             start = i + 1
         }
+        i = escape_stop(data, i + 1)
     }
     put(mut out, list.slice(data, start, list.len(data)))
 }

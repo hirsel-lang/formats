@@ -639,3 +639,23 @@ fn emitted_trees_read_back() -> Result[(), String] {
     }
     Ok(())
 }
+
+@test
+fn text_run_boundaries() -> Result[(), ()] {
+    let mut pad = string.new()
+    string.push_fill(mut pad, 'x', 163)
+    for offset in 0u64 .. 32 {
+        let prefix = string.slice(pad, 0, offset)
+        for n in 0u64 .. 132 {
+            let run = string.slice(pad, offset, offset + n)
+            let value = "\(prefix)\t\(run)\"\\\u{85}\u{2028}\u{2029}\u{feff}\u{7f}é🎵"
+            let expected = "\"\(prefix)\\t\(run)\\\"\\\\\\N\\L\\P\\ufeff\\x7fé🎵\"\n"
+            let mut out: Bytes = list.new()
+            result.unwrap(yaml.emit(mut out, [text(value)], yaml.defaults()))
+            assert(out == string.as_bytes(expected))
+            let docs = result.unwrap(yaml.parse(expected))
+            assert(list.len(docs) == 1 && yaml.equal(docs[0], text(value)))
+        }
+    }
+    Ok(())
+}

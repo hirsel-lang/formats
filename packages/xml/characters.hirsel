@@ -22,10 +22,14 @@ fn quick_characters(mut p: Parser, end: u64) -> Option[String] {
     if end <= start || end - start > p.steps {
         return None
     }
-    let mut out: Bytes = list.new()
-    if let Error(_) = list.try_reserve(mut out, end - start) {
+    let Some(source) = string.view_utf8(list.slice(p.input, start, end)) else {
         return None
     }
+    let mut room: Bytes = list.new()
+    if let Error(_) = list.try_reserve(mut room, end - start) {
+        return None
+    }
+    let mut out = result.unwrap(text(take room))
     let low_half: Simd[u8, 32] = simd.splat(15)
     let none: Simd[u8, 32] = simd.splat(0)
     let mut copied = start
@@ -65,8 +69,8 @@ fn quick_characters(mut p: Parser, end: u64) -> Option[String] {
                     return None
                 }
             } else if byte == b'\r' {
-                list.append(mut out, list.slice(p.input, copied, i))
-                list.push(mut out, b'\n')
+                string.push(mut out, string.slice(source, copied - start, i - start))
+                string.push_char(mut out, '\n')
                 copied = i + 1
                 if copied < end && p.input[copied] == b'\n' {
                     copied += 1
@@ -75,23 +79,16 @@ fn quick_characters(mut p: Parser, end: u64) -> Option[String] {
                 let Some((cp, next_at)) = quick_reference(p.input, i + 1, end) else {
                     return None
                 }
-                list.append(mut out, list.slice(p.input, copied, i))
-                if let Error(_) = append_scalar(mut out, cp) {
-                    return None
-                }
+                string.push(mut out, string.slice(source, copied - start, i - start))
+                string.push_char(mut out, option.unwrap(char.from_u32(cp)))
                 copied = next_at
             } else {
                 return None
             }
         }
     }
-    list.append(mut out, list.slice(p.input, copied, end))
-    match string.from_utf8(take out) {
-        Ok(take value) => {
-            p.steps -= end - start
-            p.at = end
-            Some(take value)
-        },
-        Error(_) => None,
-    }
+    string.push(mut out, string.slice(source, copied - start, end - start))
+    p.steps -= end - start
+    p.at = end
+    Some(take out)
 }

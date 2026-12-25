@@ -570,3 +570,26 @@ fn refuse_round(problem: String, take out: Bytes) -> Never {
     string.push(mut message, result.unwrap(string.from_utf8(take out)))
     fail(take message)
 }
+
+@test
+fn text_run_boundaries() -> Result[(), ()] {
+    let mut pad = string.new()
+    string.push_fill(mut pad, 'x', 163)
+    for offset in 0u64 .. 32 {
+        let prefix = string.slice(pad, 0, offset)
+        for n in 0u64 .. 132 {
+            let run = string.slice(pad, offset, offset + n)
+            let value = "\(prefix)\"\\\r\(run)'\u{7f}é🎵"
+            let expected = "k = \"\(prefix)\\\"\\\\\\r\(run)'\\u007Fé🎵\"\n"
+            let doc = result.unwrap(toml.parse(string.as_bytes(expected), toml.limits()))
+            let Some(Text(actual)) = toml.value(doc, option.unwrap(toml.child(doc, 0, "k"))) else {
+                fail("expected text")
+            }
+            assert(actual == value)
+            let mut out: Bytes = list.new()
+            result.unwrap(toml.serialize(mut out, doc, toml.limits()))
+            assert(out == string.as_bytes(expected))
+        }
+    }
+    Ok(())
+}
