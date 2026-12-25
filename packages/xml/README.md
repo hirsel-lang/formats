@@ -8,6 +8,10 @@ The reader retains the source bytes and open namespace scopes. It does
 not build a tree or read from a host stream. An empty element produces both
 `Start` and `End`.
 
+`xml.source(p)` borrows the whole input and `xml.pending(p)` borrows the bytes
+not yet consumed. `xml.next` borrows only the cursor state, so those views stay
+readable across later pulls.
+
 For incremental input, start with `xml.stream(limits)`. Pass each byte chunk to
 `xml.feed(mut parser, chunk)` and consume the returned events in order.
 Call `xml.finish(mut parser)` once at EOF and consume that batch too. An empty

@@ -91,6 +91,9 @@ pub opaque type Parser {
     spans: List[Span],
     names: List[Option[Rc[Name]]],
     names_bytes: u64
+} parts {
+    source = input,
+    state = {at, enc, limits, steps, phase, empty_end, stack, bindings, spans, names, names_bytes},
 }
 
 const XML_URI: String = "http://www.w3.org/XML/1998/namespace"
@@ -147,7 +150,8 @@ fn prolog(mut p: Parser) -> Result[(), Error] {
 
 /// Return the next event, or None at a well-formed end of document.
 /// A refusal seals the reader. Empty tags produce a start and an end.
-pub fn next(mut p: Parser) -> Result[Option[Event], Error] {
+/// Pulling borrows only the cursor state, so views from source and pending stay live.
+pub fn next(mut p: Parser {source, mut state}) -> Result[Option[Event], Error] {
     if let Failed = p.phase {
         return Error(ParserFailed)
     }
@@ -156,6 +160,16 @@ pub fn next(mut p: Parser) -> Result[Option[Event], Error] {
         p.phase = Failed
     }
     take event
+}
+
+/// Borrow the whole input buffer the reader was started over.
+pub fn source(p: Parser) -> View[Bytes] in p.source noalloc {
+    view p.input
+}
+
+/// Borrow the input bytes not yet consumed. The view outlives later pulls.
+pub fn pending(p: Parser) -> View[Bytes] in p.source noalloc {
+    list.slice(p.input, p.at, list.len(p.input))
 }
 
 fn charge(mut p: Parser, count: u64) -> Result[(), Error] {

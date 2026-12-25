@@ -529,3 +529,39 @@ fn framed(pad: String, raw: Bytes, tail: String) -> Bytes {
     list.append(mut input, b"</r>")
     input
 }
+
+@test
+fn pull_source_views_outlive_pulls() -> Result[(), xml.Error] {
+    let mut p = xml.reader(b"<r a='1'><c>hi</c></r>", xml.defaults())?
+    let whole = xml.source(p)
+    let before = xml.pending(p)
+    let Some(Start(r)) = xml.next(mut p)? else {
+        fail("root start")
+    }
+    let after_root = xml.pending(p)
+    let Some(Start(c)) = xml.next(mut p)? else {
+        fail("child start")
+    }
+    let Some(Text(text)) = xml.next(mut p)? else {
+        fail("child text")
+    }
+    if r.name.qualified != "r" || c.name.qualified != "c" || text != "hi" {
+        fail("events beside live source views")
+    }
+    if whole != b"<r a='1'><c>hi</c></r>" || before != whole || after_root != b"<c>hi</c></r>" {
+        fail("source views changed across pulls")
+    }
+    if xml.pending(p) != b"</c></r>" {
+        fail("pending after text")
+    }
+    let mut ends = 0u64
+    while let Some(take e) = xml.next(mut p)? {
+        if let End(_) = e {
+            ends += 1
+        }
+    }
+    if ends != 2 || !list.is_empty(xml.pending(p)) || list.len(whole) != 22 || whole[1] != b'r' {
+        fail("source view after the end of document")
+    }
+    Ok(())
+}
