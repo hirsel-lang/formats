@@ -141,13 +141,13 @@ Each law below is a `@test` in `laws/csv_laws.hirsel`.
   bare quote and no lone CR, `record` reading, with `field_text` applied, gives exactly what
   Python 3.12 `list(csv.reader(io.StringIO(t, newline=""), strict=True))` gives. That
   includes `[]` for empty lines and errors where Python raises `csv.Error`. The expected
-  rows are produced by `tools/csv_reference.py`, which runs Python's csv module, and
-  are pasted into the test with the script's command. Oracle: CPython's `_csv`. Bug caught:
+  rows record output from Python 3.12's `csv` module and live directly in the test.
+  Oracle: CPython's `_csv`. Bug caught:
   an empty line skipped (Go's rule), or CRLF inside quotes normalized to LF.
 - **Python writer agreement.** For the same records as the round-trip table, the writer's output equals
   Python `csv.writer(f, lineterminator="\n")` (and `"\r\n"` with `crlf`). Includes
   `[[""]] -> "\"\"\n"`, `[[]] -> "\n"`, and `[["a b", " a", "\\."]]` written unquoted.
-  Oracle: CPython, through the same script. Bug caught: quoting a leading space or `\.` (Go's
+  Oracle: CPython 3.12's `csv` module. Bug caught: quoting a leading space or `\.` (Go's
   rule), or quoting every empty field.
 - **Go reader table.** Go `readTests` (`reader_test.go:40`, 68 rows) that set no option
   other than `Comma`. Input `§` and `¶` markers are Go's position markers, stripped before use.

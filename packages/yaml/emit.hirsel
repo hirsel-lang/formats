@@ -449,20 +449,10 @@ fn write_single(mut out: Bytes, v: String) {
     list.push(mut out, b'\'')
 }
 
-fn push_hex(mut out: Bytes, cp: u32, width: u32) {
-    let mut shift = width * 4
-    while shift != 0 {
-        shift -= 4
-        let nibble: u8 = int.narrow((cp >> shift) & 15)
-        list.push(
-            mut out,
-            if nibble < 10 {
-                b'0' + nibble
-            } else {
-                b'a' + nibble - 10
-            },
-        )
-    }
+fn push_hex_byte(mut out: Bytes, b: u8) {
+    let (hi, lo) = std.hex.encode_byte(b, false)
+    list.push(mut out, hi)
+    list.push(mut out, lo)
 }
 
 fn write_double(mut out: Bytes, v: String) {
@@ -490,10 +480,11 @@ fn write_double(mut out: Bytes, v: String) {
                 list.append(mut out, list.slice(raw, at, next))
             } else if cp < 256 {
                 list.append(mut out, b"\\x")
-                push_hex(mut out, cp, 2)
+                push_hex_byte(mut out, int.narrow(cp))
             } else {
                 list.append(mut out, b"\\u")
-                push_hex(mut out, cp, 4)
+                push_hex_byte(mut out, int.narrow(cp >> 8))
+                push_hex_byte(mut out, int.narrow(cp & 0xff))
             },
         }
         at = next
