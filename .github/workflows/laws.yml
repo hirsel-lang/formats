@@ -23,7 +23,7 @@ jobs:
       seed-sha256: 23ce11433df3ae93ae920b2cb94e0fe3cc22eb4975c68245c43f48cd35776f5b
       package-store: vendor
       checks: |
-        (ulimit -n 1024 && hirsel run tools/scan_walk --frozen --package-store vendor)
+        (ulimit -n 1024 && mkdir -p /tmp/hirsel-scan-walk && hirsel run tools/scan_walk --frozen --package-store vendor --rebind-dir root=/tmp/hirsel-scan-walk --approve sha256:041c9f33ab32d87eb041253ef895bd885ef96064747547300734475d35d0d856 && rm -rf /tmp/hirsel-scan-walk)
       paths: |
         packages/cbor
         packages/csv
