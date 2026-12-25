@@ -239,7 +239,7 @@ pub fn run_with[Q: cross, E: cross](
         budget,
         mut pending,
         fn(mut jobs: TaskSet[FileOutcome[E]], path: String, id: u64) -> Result[(), Capacity] {
-            let t = task.spawn_unit_on(
+            let t = task.try_spawn_unit_on(
                 tasks,
                 cores,
                 bytes limits.worker_bytes,
@@ -250,7 +250,7 @@ pub fn run_with[Q: cross, E: cross](
                 read,
             )
                 ?=> |(c, _)| c
-            assert(result.unwrap(task.add(mut jobs, take t)) == id)
+            assert(task.add(mut jobs, take t) == id)
             Ok(())
         },
         fn(
