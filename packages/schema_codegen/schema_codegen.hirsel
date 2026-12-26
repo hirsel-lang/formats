@@ -29,7 +29,10 @@ type Merged {
     kind: u8,
     schemas: u64,
     entries: List[Entry],
+    entry_index: Map[String, u64],
 }
+
+const LINEAR_LIMIT: u64 = 12
 
 /// The declarations of every definition outside std in `schemas`, oldest first, one Module
 /// per package and module in the order the newest schema meets them. Each schema keeps its
@@ -41,16 +44,28 @@ type Merged {
 pub fn source(schemas: List[std.codec.Schema]) -> Result[List[Module], SourceError] {
     let mut merged: List[Merged] = list.new()
     let mut k = list.len(schemas)
+    let mut merged_index: Map[String, u64] = map.new()
     while k > 0 {
         k -= 1
-        merge(schemas[k], mut merged)?
+        merge(schemas[k], mut merged, mut merged_index)?
     }
     let mut modules: List[Module] = list.new()
+    let mut module_index: Map[(String, String), u64] = map.new()
     for m in merged {
         let mut found = list.len(modules)
-        for i in 0 .. list.len(modules) {
-            if modules[i].package == m.package && modules[i].module == m.module {
-                found = i
+        if list.len(merged) > LINEAR_LIMIT {
+            let key = (clone(m.package), clone(m.module))
+            if let Some(index) = map.get(module_index, key) {
+                found = index
+            } else {
+                map.insert(mut module_index, take key, found)
+            }
+        } else {
+            for i in 0 .. list.len(modules) {
+                if modules[i].package == m.package && modules[i].module == m.module {
+                    found = i
+                    break
+                }
             }
         }
         if found == list.len(modules) {
@@ -70,26 +85,44 @@ pub fn source(schemas: List[std.codec.Schema]) -> Result[List[Module], SourceErr
     Ok(take modules)
 }
 
-fn merge(s: std.codec.Schema, mut merged: List[Merged]) -> Result[(), SourceError] {
+fn merge(
+    s: std.codec.Schema,
+    mut merged: List[Merged],
+    mut merged_index: Map[String, u64],
+) -> Result[(), SourceError] {
     for i in 0u64 .. std.codec.schema_definitions(s) {
         let d = std.codec.schema_nominal(s, i)
         let path = text_at(d, 0)
-        let (package, module, short) = split_path(path)
-        if package == "std" {
-            continue
-        }
-        if std.codec.schema_word(d, 4 + std.codec.schema_word(d, 0)) != 0 {
-            return Error(Generic(take path))
-        }
-        let k = list.len(d) - list.len(std.codec.schema_definition(s, i))
-        let kind = d[k]
-        let mut found = list.len(merged)
-        for j in 0 .. list.len(merged) {
-            if merged[j].path == path {
-                found = j
+        let args_at = 4 + std.codec.schema_word(d, 0)
+        let generic = std.codec.schema_word(d, args_at) != 0
+        let k = args_at + 4
+        let mut m = list.len(merged)
+        if list.len(merged) >= LINEAR_LIMIT {
+            if let Some(index) = map.get(merged_index, path) {
+                m = index
+            }
+        } else {
+            for j in 0 .. list.len(merged) {
+                if merged[j].path == path {
+                    m = j
+                    break
+                }
             }
         }
-        if found == list.len(merged) {
+        if m == list.len(merged) || generic {
+            let (package, module, short) = split_path(path)
+            if package == "std" {
+                continue
+            }
+            if generic {
+                return Error(Generic(string.from(path)))
+            }
+            let kind = d[k]
+            let count = if kind == 2 {
+                1u64
+            } else {
+                std.codec.schema_word(d, k + 1)
+            }
             list.push(
                 mut merged,
                 Merged(
@@ -99,21 +132,27 @@ fn merge(s: std.codec.Schema, mut merged: List[Merged]) -> Result[(), SourceErro
                     name: take short,
                     kind: kind,
                     schemas: 0,
-                    entries: list.new(),
+                    entries: list.with_capacity(count),
+                    entry_index: map.new(),
                 ),
             )
+            if list.len(merged) == LINEAR_LIMIT {
+                for j in 0 .. list.len(merged) {
+                    map.insert(mut merged_index, string.from(merged[j].path), j)
+                }
+            } else if list.len(merged) > LINEAR_LIMIT {
+                map.insert(mut merged_index, string.from(path), m)
+            }
         }
-        let m = found
-        if merged[m].kind != kind {
-            return Error(Clash(take path))
+        let kind = merged[m].kind
+        if kind != d[k] {
+            return Error(Clash(string.from(path)))
         }
         merged[m].schemas += 1
         if kind == 2 {
             let mut written = string.new()
             type_text(s, d, k + 1, merged[m].package, merged[m].module, mut written)?
-            let mut types: List[String] = list.new()
-            list.push(mut types, take written)
-            enter(mut merged[m], "value", true, take types)?
+            enter(mut merged[m], "value", true, [take written])?
             continue
         }
         let n = std.codec.schema_word(d, k + 1)
@@ -129,8 +168,13 @@ fn merge(s: std.codec.Schema, mut merged: List[Merged]) -> Result[(), SourceErro
                 at += 4
                 w
             }
-            let mut types: List[String] = list.new()
+            let mut types: List[String] = list.with_capacity(width)
             for _ in 0 .. width {
+                if d[at] <= 13 {
+                    list.push(mut types, atom(d[at]))
+                    at += 1
+                    continue
+                }
                 let mut t = string.new()
                 type_text(s, d, at, merged[m].package, merged[m].module, mut t)?
                 list.push(mut types, take t)
@@ -149,20 +193,32 @@ fn enter(
     take types: List[String],
 ) -> Result[(), SourceError] {
     let mut found = list.len(m.entries)
-    for i in 0 .. list.len(m.entries) {
-        if m.entries[i].name == entry_name {
-            found = i
+    if list.len(m.entries) >= LINEAR_LIMIT {
+        if let Some(index) = map.get(m.entry_index, entry_name) {
+            found = index
+        }
+    } else {
+        for i in 0 .. list.len(m.entries) {
+            if m.entries[i].name == entry_name {
+                found = i
+                break
+            }
         }
     }
     if found == list.len(m.entries) {
         list.push(mut m.entries, Entry(name: string.from(entry_name), live: 0, types: take types))
-    } else {
-        if m.entries[found].types != types {
-            let mut at = string.from(m.path)
-            string.push(mut at, ".")
-            string.push(mut at, entry_name)
-            return Error(Clash(take at))
+        if list.len(m.entries) == LINEAR_LIMIT {
+            for i in 0 .. list.len(m.entries) {
+                map.insert(mut m.entry_index, string.from(m.entries[i].name), i)
+            }
+        } else if list.len(m.entries) > LINEAR_LIMIT {
+            map.insert(mut m.entry_index, string.from(entry_name), found)
         }
+    } else if m.entries[found].types != types {
+        let mut at = string.from(m.path)
+        string.push(mut at, ".")
+        string.push(mut at, entry_name)
+        return Error(Clash(take at))
     }
     if live {
         m.entries[found].live += 1
@@ -286,7 +342,26 @@ fn snake(type_name: String) -> String {
             list.push(mut raw, x)
         }
     }
-    slice_text(raw, 0, list.len(raw))
+    result.unwrap(string.from_utf8(take raw))
+}
+
+fn atom(op: u8) -> String {
+    match op {
+        0 => "()",
+        1 => "bool",
+        2 => "char",
+        3 => "u8",
+        4 => "u16",
+        5 => "u32",
+        6 => "u64",
+        7 => "i8",
+        8 => "i16",
+        9 => "i32",
+        10 => "i64",
+        11 => "f32",
+        12 => "f64",
+        _ => "String",
+    }
 }
 
 /// The type expression at `at` in b, a description of s (its root or a definition), as
@@ -303,23 +378,7 @@ pub fn type_text(
     let op = b[at]
     let child = at + 1
     if op <= 13 {
-        let atoms = [
-            "()",
-            "bool",
-            "char",
-            "u8",
-            "u16",
-            "u32",
-            "u64",
-            "i8",
-            "i16",
-            "i32",
-            "i64",
-            "f32",
-            "f64",
-            "String",
-        ]
-        string.push(mut out, atoms[op])
+        string.push(mut out, atom(op))
         return Ok(())
     }
     match op {
@@ -400,7 +459,7 @@ pub fn type_text(
             let mut i = 4 + std.codec.schema_word(d, 0)
             let args = std.codec.schema_word(d, i)
             if args != 0 && p != "std" {
-                return Error(Generic(take path))
+                return Error(Generic(string.from(path)))
             }
             i += 4
             for a in 0 .. args {
@@ -425,14 +484,9 @@ pub fn type_text(
 }
 
 // The text at `at` (a u32 length and UTF-8 the description's check admitted).
-fn text_at(b: Bytes, at: u64) -> String {
+fn text_at(b: Bytes, at: u64) -> View[String] in b {
     let n = std.codec.schema_word(b, at)
-    let mut raw: Bytes = list.with_capacity(n)
-    list.append(mut raw, list.slice(b, at + 4, at + 4 + n))
-    match string.from_utf8(take raw) {
-        Ok(text) => take text,
-        Error(_) => fail("a checked description holds UTF-8 names"),
-    }
+    option.unwrap(string.view_utf8(list.slice(b, at + 4, at + 4 + n)))
 }
 
 // A definition path as (package, module path, name): the package ends at the first `.`
@@ -455,22 +509,13 @@ fn split_path(path: String) -> (String, String, String) {
             name_start = i + 1
         }
     }
-    let package = slice_text(b, 0, package_end)
+    let package = string.from(string.slice(path, 0, package_end))
     let module = if name_start > package_end + 1 {
-        slice_text(b, package_end + 1, name_start - 1)
+        string.from(string.slice(path, package_end + 1, name_start - 1))
     } else {
         string.new()
     }
-    (package, module, slice_text(b, name_start, list.len(b)))
-}
-
-fn slice_text(b: Bytes, lo: u64, hi: u64) -> String {
-    let mut raw: Bytes = list.with_capacity(hi - lo)
-    list.append(mut raw, list.slice(b, lo, hi))
-    match string.from_utf8(take raw) {
-        Ok(text) => take text,
-        Error(_) => fail("a path splits at ASCII bytes"),
-    }
+    (package, module, string.from(string.slice(path, name_start, list.len(b))))
 }
 
 /// A token of the generated `schema` package for `desk@1`: a Public collection's or index's
@@ -502,10 +547,10 @@ fn plain(text: String) -> bool noalloc {
 /// takes the first free suffix `_2`, `_3`, …; the names kept come first, so they never move.
 pub fn identifiers(names: List[String]) -> List[String] {
     let mut out: List[String] = list.with_capacity(list.len(names))
-    let mut taken: List[String] = list.new()
+    let mut taken: Map[String, u64] = map.new()
     for given in names {
         if plain(given) {
-            list.push(mut taken, string.from(given))
+            map.insert(mut taken, string.from(given), 2)
         }
     }
     for given in names {
@@ -533,19 +578,28 @@ pub fn identifiers(names: List[String]) -> List[String] {
                 },
             )
         }
-        let mut lowered = slice_text(raw, 0, list.len(raw))
+        let mut lowered = result.unwrap(string.from_utf8(take raw))
         if !plain(lowered) {
             string.push(mut lowered, "_")
         }
-        let mut chosen = string.from(lowered)
-        let mut n = 2u64
-        while list.contains(taken, chosen) {
-            chosen = string.from(lowered)
-            string.push(mut chosen, "_")
-            string.push_uint(mut chosen, n, 10, 0, '0')
-            n += 1
+        let chosen = if let Some(start) = map.get(taken, lowered) {
+            let mut n: u64 = start
+            let mut candidate = string.new()
+            loop {
+                candidate = string.from(lowered)
+                string.push(mut candidate, "_")
+                string.push_uint(mut candidate, n, 10, 0, '0')
+                n += 1
+                if !map.contains(taken, candidate) {
+                    break
+                }
+            }
+            map.insert(mut taken, take lowered, n)
+            take candidate
+        } else {
+            take lowered
         }
-        list.push(mut taken, string.from(chosen))
+        map.insert(mut taken, string.from(chosen), 2)
         list.push(mut out, take chosen)
     }
     take out
@@ -559,7 +613,7 @@ pub fn tokens(
     package: String,
     module: String,
 ) -> Result[String, SourceError] {
-    let mut names: List[String] = list.new()
+    let mut names: List[String] = list.with_capacity(list.len(list_of))
     for t in list_of {
         list.push(mut names, string.from(t.name))
     }
@@ -612,7 +666,7 @@ pub fn tokens(
                 }
             }
         }
-        string.push(mut out, slice_text(quoted, 0, list.len(quoted)))
+        string.push(mut out, option.unwrap(string.view_utf8(quoted)))
         string.push(mut out, "\")\n}\n")
     }
     Ok(take out)

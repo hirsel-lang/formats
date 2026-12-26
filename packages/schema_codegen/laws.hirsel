@@ -220,6 +220,62 @@ fn schema_evolution_merging_and_qualification() -> Result[(), ()] {
 }
 
 @test
+fn source_order_and_liveness_across_modules() -> Result[(), ()] {
+    let mut schemas: List[std.codec.Schema] = list.new()
+    let mut older: List[(u8, String, u8)] = [(0, "old", 1)]
+    let mut newer: List[(u8, String, u8)] = [(1, "gone", 1)]
+    let mut expected = string.from("pub type Item: codec {\n    removed gone: bool")
+    for i in 0u64 .. 16 {
+        let mut name = string.from("field")
+        string.push_uint(mut name, i, 10, 0, '0')
+        string.push(mut expected, ",\n    ")
+        string.push(mut expected, name)
+        string.push(mut expected, ": u64")
+        list.push(mut newer, (0, clone(name), 6))
+        list.push(mut older, (0, take name, 6))
+    }
+    string.push(mut expected, ",\n    old: Option[bool]\n}\n\npub type Tail: codec {}\n")
+    for package in ["acme/one", "acme/two"] {
+        for i in 0u64 .. 8 {
+            let mut prefix = string.from(package)
+            string.push(mut prefix, ".m")
+            string.push_uint(mut prefix, i, 10, 0, '0')
+            let mut path = string.from(prefix)
+            string.push(mut path, ".Item")
+            list.push(mut schemas, build_single_def_schema(path, 0, record_body(older)))
+            string.push(mut prefix, ".Tail")
+            list.push(mut schemas, build_single_def_schema(prefix, 0, [0, 0, 0, 0]))
+        }
+    }
+    for package in ["acme/two", "acme/one"] {
+        for i in 0u64 .. 8 {
+            let mut path = string.from(package)
+            string.push(mut path, ".m")
+            string.push_uint(mut path, 7 - i, 10, 0, '0')
+            string.push(mut path, ".Item")
+            list.push(mut schemas, build_single_def_schema(path, 0, record_body(newer)))
+        }
+    }
+    let modules = result.unwrap(schema_codegen.source(schemas))
+    assert(list.len(modules) == 16)
+    for i in 0u64 .. 16 {
+        let mut name = string.from("m")
+        string.push_uint(mut name, i % 8, 10, 0, '0')
+        assert(
+            modules[i].package
+                == if i < 8 {
+                    "acme/one"
+                } else {
+                    "acme/two"
+                },
+        )
+        assert(modules[i].module == name)
+        assert(modules[i].text == expected)
+    }
+    Ok(())
+}
+
+@test
 fn source_errors_generic_clash_and_empty() -> Result[(), ()] {
     // Generic user type outside std -> Generic(path).
     let generic_schema = result.unwrap(std.codec.describe(of_generic_box()))
@@ -298,6 +354,8 @@ fn identifiers_lowering_keywords_and_collisions() -> Result[(), ()] {
         "a_b_2",
     ]
     assert(got == expected)
+    let collisions = schema_codegen.identifiers(["A", "A", "a_2", "A_3", "a", "A", "a_5"])
+    assert(collisions == ["a_3", "a_4", "a_2", "a_3_2", "a", "a_6", "a_5"])
     Ok(())
 }
 
