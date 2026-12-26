@@ -294,12 +294,13 @@ fn read_value(input: Bytes, mut r: Read, depth: u64) -> Result[(Value, bool), Er
             Ok((Array(take items), canonical))
         },
         5 => {
-            let mut entries: List[Entry] = list.new()
+            let available = order.min(list.len(input) - bitpack.position(r.cursor), r.items_left)
+            let capacity = order.min(argument, order.min(available / 2, 4096u64))
+            let mut entries: List[Entry] = list.with_capacity(capacity)
+            let mut spans: List[KeySpan] = list.with_capacity(capacity)
             let mut keys: Map[Bytes, ()] = map.new()
+            let mut ordered = true
             let mut canonical = head_canonical
-            let mut prev_start = 0u64
-            let mut prev_end = 0u64
-            let mut has_prev = false
             let mut remaining = argument
             loop {
                 if indefinite {
@@ -316,31 +317,34 @@ fn read_value(input: Bytes, mut r: Read, depth: u64) -> Result[(Value, bool), Er
                 let key_start = bitpack.position(r.cursor)
                 let (key, key_canonical) = read_value(input, mut r, inner_depth)?
                 let key_end = bitpack.position(r.cursor)
-                if key_canonical {
-                    let encoded = list.slice(input, key_start, key_end)
-                    if map.contains(keys, encoded) {
-                        return Error(DuplicateKey(at: key_start))
-                    }
-                    if canonical {
-                        if has_prev
-                            && list.compare_bytes(list.slice(input, prev_start, prev_end), encoded)
-                                != Less {
-                            canonical = false
-                        }
-                        prev_start = key_start
-                        prev_end = key_end
-                        has_prev = true
-                    }
-                    map.insert(mut keys, clone(encoded), ())
-                } else {
+                let span = KeySpan(start: key_start, end: key_end)
+                let prior = list.len(entries)
+                if ordered
+                    && (
+                        !key_canonical
+                            || (prior > 0 && compare_keys(input, spans[prior - 1], span) != Less)
+                    ) {
+                    ordered = false
                     canonical = false
-                    let Ok(encoded) = encode(key) else {
-                        fail("cbor: decoded key failed canonical encoding")
+                    map.reserve(mut keys, order.max(capacity, prior + 1))
+                    for prev in spans {
+                        map.insert(mut keys, clone(list.slice(input, prev.start, prev.end)), ())
                     }
-                    if map.contains(keys, encoded) {
+                }
+                if ordered {
+                    list.push(mut spans, span)
+                } else {
+                    if key_canonical {
+                        map.insert(mut keys, clone(list.slice(input, key_start, key_end)), ())
+                    } else {
+                        let Ok(encoded) = encode(key) else {
+                            fail("cbor: decoded key failed canonical encoding")
+                        }
+                        map.insert(mut keys, take encoded, ())
+                    }
+                    if map.len(keys) == prior {
                         return Error(DuplicateKey(at: key_start))
                     }
-                    map.insert(mut keys, take encoded, ())
                 }
                 let (item, item_canonical) = read_value(input, mut r, inner_depth)?
                 canonical = canonical && item_canonical
@@ -630,13 +634,18 @@ fn put_preferred_float64(mut out: Bytes, bits: u64) {
     put_float64(mut out, bits)
 }
 
-type KeyBytes {
-    encoded: Bytes,
+type KeySpan {
+    start: u64,
+    end: u64
+}
+
+type KeyIndex {
+    span: KeySpan,
     index: u64
 }
 
-fn key_order(a: KeyBytes, b: KeyBytes) -> Order {
-    list.compare_bytes(a.encoded, b.encoded)
+fn compare_keys(raw: Bytes, a: KeySpan, b: KeySpan) -> Order {
+    list.compare_bytes(list.slice(raw, a.start, a.end), list.slice(raw, b.start, b.end))
 }
 
 /// Encodes one value with RFC 8949 core deterministic encoding: shortest
@@ -669,23 +678,27 @@ fn encode_value(value: Value, mut out: Bytes) -> Result[(), EncodeError] {
         },
         Map(entries) => {
             put_head(mut out, 5, list.len(entries))
-            let mut keys: List[KeyBytes] = list.new()
-            let mut index: u64 = 0
-            for entry in entries {
-                let encoded_key = encode(entry.key)?
-                list.push(mut keys, KeyBytes(encoded: take encoded_key, index: index))
-                index += 1
+            let mut arena: Bytes = list.with_capacity(list.len(entries))
+            let mut keys: List[KeyIndex] = list.with_capacity(list.len(entries))
+            for i in 0u64 .. list.len(entries) {
+                let start = list.len(arena)
+                encode_value(entries[i].key, mut arena)?
+                let span = KeySpan(start, end: list.len(arena))
+                list.push(mut keys, KeyIndex(span, index: i))
             }
-            list.sort(mut keys, key_order)
-            let mut at: u64 = 0
-            while at < list.len(keys) {
-                if at > 0 && list.compare_bytes(keys[at - 1].encoded, keys[at].encoded) == Equal {
+            list.sort(
+                mut keys,
+                scoped fn(a: KeyIndex, b: KeyIndex) -> Order {
+                    compare_keys(arena, a.span, b.span)
+                },
+            )
+            for i in 0u64 .. list.len(keys) {
+                let key = keys[i]
+                if i > 0 && compare_keys(arena, keys[i - 1].span, key.span) == Equal {
                     return Error(DuplicateMapKey())
                 }
-                let key_index = keys[at].index
-                list.append(mut out, keys[at].encoded)
-                encode_value(entries[key_index].value, mut out)?
-                at += 1
+                list.append(mut out, list.slice(arena, key.span.start, key.span.end))
+                encode_value(entries[key.index].value, mut out)?
             }
         },
         Tag(number, content) => {

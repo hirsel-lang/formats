@@ -2,8 +2,17 @@ const EPOCH: i64 = 978307200
 
 type Table {
     offsets: List[u64],
-    ends: Map[u64, u64],
+    ends: List[u64],
     width: u64,
+}
+
+type ObjectOffset {
+    pos: u64,
+    id: u64,
+}
+
+fn by_position(a: ObjectOffset, b: ObjectOffset) -> Order {
+    order.compare(a.pos, b.pos)
 }
 
 type State {
@@ -16,6 +25,13 @@ fn valid_width(n: u64) -> bool {
 }
 
 fn word(raw: Bytes, at: u64, width: u64) -> u64 {
+    match width {
+        1 => return int.widen(raw[at]),
+        2 => return int.widen((list.word_be(raw, at) : u16)),
+        4 => return int.widen((list.word_be(raw, at) : u32)),
+        8 => return list.word_be(raw, at),
+        _ => (),
+    }
     let mut value = 0u64
     for i in at .. at + width {
         value = (value << 8) | int.widen(raw[i])
@@ -47,25 +63,27 @@ pub fn decode_binary(input: Bytes, limits: Limits) -> Result[Value, Error] {
     if count > limits.objects {
         return Error(ObjectLimit)
     }
-    let mut offsets: List[u64] = list.new()
-    let mut active: List[bool] = list.new()
+    let mut offsets: List[u64] = list.with_capacity(count)
+    let mut pairs: List[ObjectOffset] = list.with_capacity(count)
+    let mut ends: List[u64] = list.with_capacity(count)
+    let mut active: List[bool] = list.with_capacity(count)
     for i in 0u64 .. count {
         let pos = word(input, start + i * ow, ow)
         if pos < 8 || pos >= start {
             return Error(Offset)
         }
         list.push(mut offsets, pos)
+        list.push(mut pairs, ObjectOffset(pos, id: i))
+        list.push(mut ends, start)
         list.push(mut active, false)
     }
-    let mut sorted = clone(offsets)
-    list.sort_ordered(mut sorted)
-    list.push(mut sorted, start)
-    let mut ends: Map[u64, u64] = map.new()
-    for i in 0u64 .. count {
-        if sorted[i] == sorted[i + 1] {
+    list.sort(mut pairs, by_position)
+    for i in 1u64 .. count {
+        let prev = pairs[i - 1]
+        if prev.pos >= pairs[i].pos {
             return Error(Offset)
         }
-        map.insert(mut ends, sorted[i], sorted[i + 1])
+        ends[prev.id] = pairs[i].pos
     }
     let table = Table(offsets: take offsets, ends: take ends, width)
     let mut state = State(active: take active, remaining: limits)
@@ -87,7 +105,7 @@ fn read_object(
     }
     charge(mut state.remaining, depth)?
     let at = table.offsets[id]
-    let end = option.unwrap(map.get(table.ends, at))
+    let end = table.ends[id]
     state.active[id] = true
     let result = read_payload(input, table, mut state, at, end, depth)?
     state.active[id] = false
@@ -241,7 +259,7 @@ fn read_payload(
         return Error(Truncated)
     }
     if kind == 10 {
-        let mut items: List[Value] = list.new()
+        let mut items: List[Value] = list.with_capacity(order.min(count, state.remaining.objects))
         for i in 0u64 .. count {
             let id = word(input, at + i * table.width, table.width)
             let item = read_object(input, table, mut state, id, depth + 1)?

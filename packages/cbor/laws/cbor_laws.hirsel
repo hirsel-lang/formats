@@ -8,6 +8,53 @@ fn duplicate_map_keys_are_refused() -> Result[(), String] {
     }
 }
 
+@test
+fn duplicate_offsets_survive_the_transition_from_ordered_keys() -> Result[(), String] {
+    for (
+        hex,
+        expected,
+    ) in [
+        ("a30100020002", 5u64),
+        ("a401000300020001", 7u64),
+        ("a401000300020002", 7u64),
+        ("a3010002001801", 5u64),
+        ("a3180100020001", 6u64),
+        ("a3011800020001", 6u64),
+        ("bf0100020001ff", 5u64),
+        ("a38101008102009f01ff", 7u64),
+        ("a2a101180100a10101", 6u64),
+    ] {
+        let Error(DuplicateKey(at)) = cbor.decode(unhex(hex), cbor.limits()) else {
+            return Error("missing duplicate at \(expected) in \(hex)")
+        }
+        assert(at == expected, hex)?
+    }
+    let mixed = result.unwrap(cbor.decode(unhex("a4010003000200180000"), cbor.limits()))
+    assert(result.unwrap(cbor.encode(mixed)) == unhex("a40000010002000300"), "key order")
+}
+
+@test
+fn map_reservation_is_bounded_by_items_and_available_pairs() -> Result[(), String] {
+    let mut input = unhex("bbffffffffffffffff0100")
+    let mut limits = cbor.limits()
+    limits.items = 18446744073709551615
+    let short: Result[Result[cbor.Value, cbor.Error], Capacity] = bound bytes (8192) {
+        cbor.decode(input, limits)
+    }
+    let Ok(Error(Truncated(at: 11, needed: 1))) = take short else {
+        return Error("declared map size exhausted capacity before truncation")
+    }
+    list.fill(mut input, 16384, 0)
+    limits.items = 3
+    let limited: Result[Result[cbor.Value, cbor.Error], Capacity] = bound bytes (8192) {
+        cbor.decode(input, limits)
+    }
+    let Ok(Error(ItemLimit(at: 11))) = take limited else {
+        return Error("map reservation ignored item budget")
+    }
+    Ok(())
+}
+
 // The default limits admit this map, so its key check must not compare every pair of keys.
 @test
 fn a_map_of_many_keys_decodes_within_the_default_limits() -> Result[(), String] {

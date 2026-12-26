@@ -165,6 +165,67 @@ fn corrupt_tables_and_payloads() -> Result[(), ()] {
 }
 
 @test
+fn object_boundaries_follow_physical_order_for_every_table_width() -> Result[(), ()] {
+    for width in [1u8, 2u8, 3u8, 4u8, 8u8] {
+        let mut raw = b"bplist00"
+        list.append(mut raw, [9, 0x10, 42, 0xa2, 3, 1, 8])
+        let offsets: Bytes = [11, 9, 14, 8]
+        for pos in offsets {
+            list.fill(mut raw, int.widen(width) - 1, 0)
+            list.push(mut raw, pos)
+        }
+        list.append(mut raw, [0, 0, 0, 0, 0, 0, width, 1])
+        list.put_word_be(mut raw, 4u64)
+        list.put_word_be(mut raw, 0u64)
+        list.put_word_be(mut raw, 15u64)
+        let Array(items) = decoded(raw) else {
+            fail("permuted root")
+        }
+        assert(list.len(items) == 2)
+        let Boolean(true) = items[0] else {
+            fail("first physical object")
+        }
+        let Integer(42) = items[1] else {
+            fail("integer before root")
+        }
+        raw[9] = 0x11
+        refuses(raw, Truncated)
+        raw[9] = 0x10
+        for i in 0u64 .. list.len(offsets) {
+            let at = 14 + (i + 1) * int.widen(width)
+            for pos in offsets {
+                if pos != offsets[i] {
+                    raw[at] = pos
+                    refuses(raw, Offset)
+                }
+            }
+            raw[at] = offsets[i]
+        }
+    }
+    Ok(())
+}
+
+@test
+fn array_reservation_respects_wire_and_object_limits() -> Result[(), ()] {
+    refuses(one([0xaf, 0x13, 255, 255, 255, 255, 255, 255, 255, 255]), Truncated)
+    let mut raw = b"bplist00"
+    list.append(mut raw, [9, 0xaf, 0x11, 32, 0])
+    list.fill(mut raw, 8192, 0)
+    let start = list.len(raw)
+    list.append(mut raw, [8, 9, 0, 0, 0, 0, 0, 0, 1, 1])
+    list.put_word_be(mut raw, 2u64)
+    list.put_word_be(mut raw, 1u64)
+    list.put_word_be(mut raw, start)
+    let bounded: Result[Result[plist.Value, plist.Error], Capacity] = bound bytes (8192) {
+        plist.decode_binary(raw, plist.Limits(bytes: 16384, objects: 2, depth: 1))
+    }
+    let Ok(Error(ObjectLimit)) = take bounded else {
+        fail("shared array exhausted capacity before the object limit")
+    }
+    Ok(())
+}
+
+@test
 fn scalar_wire_encodings() -> Result[(), ()] {
     let Real(n) = decoded(one([0x22, 0x3f, 0xc0, 0, 0])) else {
         fail("float32")
