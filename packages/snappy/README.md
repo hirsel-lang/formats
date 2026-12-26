@@ -5,15 +5,19 @@ the unsigned 32-bit length against the caller's byte limit before reserving
 output. Pass the remaining budget when decoding multiple blocks. Handle
 framing and checksums outside this package.
 
+`snappy.decode_into(data, max_output, mut out)` appends one block. The
+limit applies to the new bytes. Copy offsets stay inside that block, and
+a fault restores the original contents of `out`.
+
 `snappy.declared_length(data)` reads just the prefix. Use it to compare
 a container's exact size before decoding. A valid prefix alone says nothing
 about the body.
 
 The laws cover the raw decoder tables, invalid varints, wide offsets and
 length/offset/suffix matrix from [Snappy-Go](../../NOTICES.md), plus proper
-prefixes and hard limits. Go's caller-owned destination sentinel check
-doesn't apply to owned results. Encoder and framed stream tests are outside
-this API.
+prefixes and hard limits. Appends are checked against a byte-at-a-time
+decoder with a nonempty destination. Encoder and framed stream tests
+are outside this API.
 
 Run the imported decoder from the repository root with a raw block on
 standard input. The output is the complete uncompressed byte stream.

@@ -465,3 +465,51 @@ pub fn upfront_allocation_and_decompression_bombs() -> Result[(), String] {
     }
     Ok(())
 }
+
+fn check_append(block: Bytes, limit: u64) -> Result[(), String] {
+    let mut want: Bytes = [0x95, 0x37, 0xe7]
+    let mut out = clone(want)
+    let got = snappy.decode_into(block, limit, mut out)
+    match ref_decode(block, limit) {
+        Ok(take decoded) => {
+            list.append(mut want, decoded)
+            if got != Ok(()) || out != want {
+                return Error("appended block differs from the reference")
+            }
+        },
+        Error(fault) => {
+            if got != Error(fault) || out != want {
+                return Error("fault or original bytes changed on append")
+            }
+        },
+    }
+    Ok(())
+}
+
+@test
+pub fn append_copy_boundaries_and_rollback() -> Result[(), String] {
+    let mut seed: Bytes = list.new()
+    for i in 0u64 .. 64 {
+        list.push(mut seed, int.narrow(i))
+    }
+    let offsets: List[u64] = [0, 1, 2, 15, 16, 17, 31, 32, 63, 64, 65]
+    let rooms: List[u64] = [63, 64, 65]
+    for n in 1u64 .. 65 {
+        for offset in offsets {
+            for room in rooms {
+                let mut block: Bytes = list.new()
+                push_varint(mut block, 64 + room)
+                push_literal_encoded(mut block, seed, 1)
+                list.push(mut block, int.narrow(2 + 4 * (n - 1)))
+                list.push(mut block, int.narrow(offset))
+                list.push(mut block, 0)
+                if room > n {
+                    push_literal_encoded(mut block, list.slice(seed, 0, room - n), 0)
+                }
+                check_append(block, 64 + room)?
+                check_append(list.slice(block, 0, list.len(block) - 1), 64 + room)?
+            }
+        }
+    }
+    Ok(())
+}
