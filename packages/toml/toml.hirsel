@@ -1587,3 +1587,126 @@ fn equal_node(a: Document, ai: u64, b: Document, bi: u64) -> bool {
         _ => false,
     }
 }
+
+/// Validates the entire source. Only the requested root key is guaranteed
+/// to be present in the returned document if it existed in the input.
+pub fn parse_for_key(source: String, name: String, budget: Limits) -> Result[Document, Error] {
+    let input = string.as_bytes(source)
+    if list.len(input) > budget.byte_limit {
+        return Error(ByteLimit)
+    }
+    let depth = order.min(budget.depth, MAX_DEPTH)
+    bounded(
+        budget.steps,
+        scoped fn() -> Result[Document, Error] {
+            if depth >= 3 {
+                if let Some((lo, hi)) = flat_section(source, name)? {
+                    return parse_document(list.slice(input, lo, hi), depth)
+                }
+            }
+            parse_document(input, depth)
+        },
+    )
+}
+
+fn flat_section(source: String, name: String) -> Result[Option[(u64, u64)], Error] {
+    let input = string.as_bytes(source)
+    let n = list.len(input)
+    let mut c = Cursor(at: 0, keys: list.new())
+    let mut sections: Map[String, bool] = map.new()
+    let mut keys: List[(u64, u64)] = []
+    let mut lo = 0u64
+    let mut hi = 0u64
+    let mut selected = false
+    trivia(input, mut c)?
+    while c.at < n {
+        let start = c.at
+        let header = eat(input, mut c, b'[')
+        if header {
+            spaces(input, mut c)
+        }
+        let pos = c.at
+        while bare(byte(input, c.at)) {
+            c.at += 1
+        }
+        if pos == c.at {
+            return Ok(None)
+        }
+        let end = c.at
+        let key = string.slice(source, pos, end)
+        spaces(input, mut c)
+        if header {
+            if !eat(input, mut c, b']') || map.get(sections, key) != None {
+                return Ok(None)
+            }
+            map.insert(mut sections, string.from(key), true)
+            list.clear(mut keys)
+            selected = key == name
+            if selected {
+                lo = start
+            }
+        } else {
+            if map.len(sections) == 0 || !eat(input, mut c, b'=') || list.len(keys) >= 16 {
+                return Ok(None)
+            }
+            for (a, b) in keys {
+                if string.slice(source, a, b) == key {
+                    return Error(Redefined(pos))
+                }
+            }
+            list.push(mut keys, (pos, end))
+            spaces(input, mut c)
+            if !skip_flat_value(source, mut c)? {
+                return Ok(None)
+            }
+        }
+        spaces(input, mut c)
+        if byte(input, c.at) == b'#' {
+            comment(input, mut c)?
+        }
+        if c.at < n && !newline(input, mut c) {
+            return Ok(None)
+        }
+        trivia(input, mut c)?
+        if selected {
+            hi = c.at
+        }
+    }
+    Ok(Some((lo, hi)))
+}
+
+fn skip_flat_value(source: String, mut c: Cursor) -> Result[bool, Error] {
+    let input = string.as_bytes(source)
+    let array = eat(input, mut c, b'[')
+    if array {
+        trivia(input, mut c)?
+    }
+    loop {
+        if array && eat(input, mut c, b']') {
+            return Ok(true)
+        }
+        let head = byte(input, c.at)
+        if head == b'[' || head == b'{' {
+            return Ok(false)
+        }
+        if head == 34 || head == 39 {
+            let stop = string_stop(input, c.at + 1)
+            if byte(input, stop) == head && byte(input, stop + 1) != head {
+                c.at = stop + 1
+            } else {
+                let _ = quoted(source, mut c, true)?
+            }
+        } else {
+            let _ = scalar(input, mut c)?
+        }
+        if !array {
+            return Ok(true)
+        }
+        trivia(input, mut c)?
+        if eat(input, mut c, b']') {
+            return Ok(true)
+        }
+        require(input, mut c, b',')?
+        trivia(input, mut c)?
+    }
+}

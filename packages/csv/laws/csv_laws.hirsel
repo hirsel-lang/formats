@@ -1697,3 +1697,34 @@ fn fuzz_random_tables_writer_roundtrip_and_limit_matrix() -> Result[(), ()] {
     }
     Ok(())
 }
+
+@test
+fn contiguous_projection_stops_before_special_records() {
+    let d = dialect(44, false)
+    let data =
+        b"a,,c\nx,12,y\nlong,1234567890123456789012345678901234567890,z\n\"x,y\",2,z\ntrailing bytes to fill the final vector"
+    for first in 0u64 .. 3 {
+        for count in 1u64 .. 4 - first {
+            let mut out = string.new()
+            let (at, rows) = csv.project_plain(data, 0, d, first, count, mut out)
+            assert(rows == 3 && data[at] == b'"')
+            let mut pos = 0u64
+            let mut fields: List[csv.Field] = []
+            let mut expected = string.new()
+            let mut w = csv.writer(d)
+            while pos < at {
+                let Record(next) = result.unwrap(csv.record(data, pos, d, true, mut fields)) else {
+                    fail("missing record")
+                }
+                for i in first .. first + count {
+                    let mut cell = string.new()
+                    result.unwrap(csv.field_text(data, fields[i], mut cell))
+                    csv.field(mut w, mut expected, cell)
+                }
+                csv.end(mut w, mut expected)
+                pos = next
+            }
+            assert(out == expected)
+        }
+    }
+}

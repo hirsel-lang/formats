@@ -701,3 +701,82 @@ pub fn rows(text: Bytes, d: Dialect, caps: Limits) -> Result[List[Row], ReadErro
     finish(mut r, mut out)?
     Ok(take out)
 }
+
+/// Copies a zero-based contiguous field range from complete, unquoted LF rows.
+/// Returns the next input offset and number of rows written. Resume with record
+/// at the first unhandled row, including quoted, short, malformed or partial rows.
+pub fn project_plain(
+    text: Bytes,
+    start: u64,
+    d: Dialect,
+    first: u64,
+    count: u64,
+    mut out: String,
+) -> (u64, u64) {
+    check_delimiter(d)
+    let n = list.len(text)
+    let mut at = start
+    let mut rows = 0u64
+    if count == 0 || first >= 64 || count > 64 - first {
+        return (at, rows)
+    }
+    while n - at >= 32 {
+        let block: Simd[u8, 32] = list.lanes(text, at)
+        let mut stop = simd.bitmask(
+            simd.eq(block, simd.splat(10))
+                | simd.eq(block, simd.splat(13))
+                | simd.eq(block, simd.splat(34)),
+        )
+        let mut fields = simd.bitmask(simd.eq(block, simd.splat(d.delimiter)))
+        if stop == 0 && n - at >= 64 {
+            let tail: Simd[u8, 32] = list.lanes(text, at + 32)
+            stop = simd.bitmask(
+                simd.eq(tail, simd.splat(10))
+                    | simd.eq(tail, simd.splat(13))
+                    | simd.eq(tail, simd.splat(34)),
+            )
+                << 32
+            fields |= simd.bitmask(simd.eq(tail, simd.splat(d.delimiter))) << 32
+        }
+        if stop == 0 {
+            break
+        }
+        let end = at + int.widen(int.trailing_zeros(stop))
+        if end == at || text[end] != 10 {
+            break
+        }
+        let last = 1u64 << (end - at)
+        fields = (fields & (last - 1)) | last
+        if int.widen(int.count_ones(fields)) < first + count {
+            break
+        }
+        let mut lo = at
+        for _ in 0u64 .. first {
+            lo = at + int.widen(int.trailing_zeros(fields)) + 1
+            fields &= fields - 1
+        }
+        for _ in 1u64 .. count {
+            fields &= fields - 1
+        }
+        let hi = at + int.widen(int.trailing_zeros(fields))
+        if hi == lo {
+            string.push(mut out, "\"\"")
+        } else {
+            let Some(s) = string.view_utf8(list.slice(text, lo, hi)) else {
+                break
+            }
+            string.push(mut out, s)
+        }
+        string.push(
+            mut out,
+            if d.crlf {
+                "\r\n"
+            } else {
+                "\n"
+            },
+        )
+        rows += 1
+        at = end + 1
+    }
+    (at, rows)
+}

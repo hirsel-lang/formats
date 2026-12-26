@@ -207,6 +207,11 @@ fn fill(mut doc: toml.Document, index: u64, node: std.json.Json) {
 fn check_case(mut cases: Cases, name: String, input: Bytes, expected: String) {
     let budget = toml.limits()
     let answer = toml.parse(input, budget)
+    if let Some(source) = string.view_utf8(input) {
+        if result.is_err(toml.parse_for_key(source, "a", budget)) != result.is_err(answer) {
+            issue(mut cases, name, "projection disagrees with full parse")
+        }
+    }
     if expected == "" {
         cases.invalid += 1
         match answer {
@@ -1005,4 +1010,36 @@ fn table_order_equality_and_duplicate_offsets() -> Result[(), ()] {
         assert(!result.unwrap(toml.equal(doc, changed, toml.limits().steps)))
     }
     Ok(())
+}
+
+@test
+fn root_projection_validates_skipped_tables() {
+    let budget = toml.limits()
+    for tail in [
+        "n=01",
+        "n=1\nn=2",
+        "n=[1,,2]",
+        "n=\"bad\\q\"",
+        "n=9223372036854775808",
+        "[a]",
+        "n=\"\u{7f}\"",
+        "n='''unfinished",
+    ] {
+        let text = "[a]\nx=1\n[b]\n\(tail)"
+        assert(result.is_err(toml.parse_for_key(text, "a", budget)))
+    }
+    for text in [
+        "[a]\nx=1\n[b]\nt=[\"ok\", 'yes', true, 1,]\n",
+        "[b]\nkey=\"\"\"\n[a]\n\"\"\"\n[a]\nx=1",
+        "[a]\nx=1\n[a.b]\ny=3",
+        "a.x=1",
+        "[a]\nx=1\n[b]\nnums=[[1]]",
+    ] {
+        let doc = result.unwrap(toml.parse_for_key(text, "a", budget))
+        let a = option.unwrap(toml.child(doc, 0, "a"))
+        let x = option.unwrap(toml.child(doc, a, "x"))
+        let Some(Integer(1)) = toml.value(doc, x) else {
+            fail("missing value")
+        }
+    }
 }
