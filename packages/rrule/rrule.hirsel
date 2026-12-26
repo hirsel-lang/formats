@@ -1,0 +1,199 @@
+const EPOCH_WEEKDAY: i64 = 3
+
+fn period(rule: Rule, date: std.time.Date) -> i64 {
+    let year: i64 = int.widen(std.time.year(date))
+    let month: i64 = int.widen(std.time.month(date))
+    match rule.freq {
+        Daily => std.time.days(date),
+        Weekly => int.div_floor(std.time.days(date) + EPOCH_WEEKDAY - rule.week_start, 7),
+        Monthly => year * 12 + month - 1,
+        Yearly => year,
+    }
+}
+
+fn selected(values: std.set.Set[i64], position: i64, size: i64) -> bool {
+    std.set.is_empty(values)
+        || std.set.contains(values, position)
+        || std.set.contains(values, position - size - 1)
+}
+
+fn month_length(date: std.time.Date) -> i64 {
+    let mut end: u8 = 31
+    while end > 28
+        && option.is_none(std.time.date(std.time.year(date), std.time.month(date), end)) {
+        end -= 1
+    }
+    int.widen(end)
+}
+
+fn matches_ordinal(rule: Rule, date: std.time.Date, ordinal: i64) -> bool {
+    let (before, after) = if rule.freq == Yearly && std.set.is_empty(rule.months) {
+        let year = std.time.year(date)
+        let jan = std.time.days(option.unwrap(std.time.date(year, 1, 1)))
+        let dec = std.time.days(option.unwrap(std.time.date(year, 12, 31)))
+        (std.time.days(date) - jan, dec - std.time.days(date))
+    } else {
+        let d: i64 = int.widen(std.time.day(date))
+        (d - 1, month_length(date) - d)
+    }
+    ordinal == 1 + before / 7 || ordinal == -1 - after / 7
+}
+
+fn matches(rule: Rule, start: std.time.Date, date: std.time.Date) -> bool {
+    if !std.set.is_empty(rule.month_days)
+        && !selected(rule.month_days, int.widen(std.time.day(date)), month_length(date)) {
+        return false
+    }
+    if list.len(rule.weekdays) == 0 {
+        return rule.freq != Weekly || std.time.weekday(date) == std.time.weekday(start)
+    }
+    let weekday = std.time.weekday(date)
+    for day in rule.weekdays {
+        if day.weekday == weekday
+            && (day.ordinal == 0 || matches_ordinal(rule, date, day.ordinal)) {
+            return true
+        }
+    }
+    false
+}
+
+fn in_month(rule: Rule, month: u8) -> bool {
+    std.set.is_empty(rule.months) || std.set.contains(rule.months, int.widen(month))
+}
+
+fn collect_month(
+    rule: Rule,
+    year: u16,
+    month: u8,
+    start: std.time.Date,
+    mut out: List[std.time.Date],
+) {
+    if !in_month(rule, month) {
+        return
+    }
+    if std.set.is_empty(rule.month_days) && list.len(rule.weekdays) == 0 {
+        if rule.freq == Yearly && std.set.is_empty(rule.months) && month != std.time.month(start) {
+            return
+        }
+        if let Some(date) = std.time.date(year, month, std.time.day(start)) {
+            list.push(mut out, date)
+        }
+        return
+    }
+    for d in 1u8 .. 32 {
+        let Some(date) = std.time.date(year, month, d) else {
+            break
+        }
+        if matches(rule, start, date) {
+            list.push(mut out, date)
+        }
+    }
+}
+
+fn candidates(rule: Rule, index: i64, start: std.time.Date, mut out: List[std.time.Date]) {
+    match rule.freq {
+        Daily => {
+            let date = option.unwrap(std.time.from_days(index))
+            if in_month(rule, std.time.month(date)) && matches(rule, start, date) {
+                list.push(mut out, date)
+            }
+        },
+        Weekly => {
+            let first = index * 7 - EPOCH_WEEKDAY + rule.week_start
+            for i in 0i64 .. 7 {
+                let Some(date) = std.time.from_days(first + i) else {
+                    continue
+                }
+                if in_month(rule, std.time.month(date)) && matches(rule, start, date) {
+                    list.push(mut out, date)
+                }
+            }
+        },
+        Monthly => collect_month(
+            rule,
+            int.narrow(index / 12),
+            int.narrow(index % 12 + 1),
+            start,
+            mut out,
+        ),
+        Yearly => {
+            for month in 1u8 .. 13 {
+                collect_month(rule, int.narrow(index), month, start, mut out)
+            }
+        },
+    }
+}
+
+fn occurrences(start: std.time.Date, rule: Rule, limit: u64) -> Result[List[std.time.Date], Error] {
+    let last = option.unwrap_or(rule.until, option.unwrap(std.time.date(9999, 12, 31)))
+    let lower = std.time.days(start)
+    let upper = std.time.days(last)
+    if lower > upper {
+        return Ok([])
+    }
+    let end = period(rule, last)
+    let mut index = period(rule, start)
+    let mut dates: List[std.time.Date] = []
+    let mut batch: List[std.time.Date] = []
+    let mut used: u64 = 0
+    while index <= end {
+        if used == limit {
+            return Error(Exhausted)
+        }
+        used += 1
+        list.clear(mut batch)
+        candidates(rule, index, start, mut batch)
+        let size: i64 = int.narrow(list.len(batch))
+        for i in 0u64 .. list.len(batch) {
+            let offset: i64 = int.narrow(i)
+            let date = batch[i]
+            let day = std.time.days(date)
+            if selected(rule.positions, offset + 1, size) && day >= lower && day <= upper {
+                list.push(mut dates, date)
+                if list.len(dates) == rule.count {
+                    return Ok(take dates)
+                }
+            }
+        }
+        index += rule.interval
+    }
+    if rule.count > 0 {
+        return Error(OutOfRange)
+    }
+    Ok(take dates)
+}
+
+fn earlier(a: std.time.Date, b: std.time.Date) -> Order {
+    order.compare(std.time.days(a), std.time.days(b))
+}
+
+/// Expand one RRULE value. COUNT and inclusive UNTIL apply before union with
+/// RDATE and subtraction of EXDATE. The budget counts frequency periods.
+pub fn expand(
+    start: std.time.Date,
+    rule: String,
+    rdates: List[std.time.Date],
+    exdates: List[std.time.Date],
+    period_limit: u64,
+) -> Result[List[std.time.Date], Error] {
+    let parsed = parse(rule)?
+    let mut dates = occurrences(start, parsed, period_limit)?
+    if list.len(rdates) > 0 {
+        list.append(mut dates, rdates)
+        list.sort(mut dates, earlier)
+        list.dedup(mut dates)
+    }
+    if list.len(exdates) > 0 {
+        let mut excluded: std.set.Set[std.time.Date] = std.set.new()
+        for date in exdates {
+            let _ = std.set.insert(mut excluded, date)
+        }
+        list.retain(
+            mut dates,
+            scoped fn(date: std.time.Date) -> bool {
+                !std.set.contains(excluded, date)
+            },
+        )
+    }
+    Ok(take dates)
+}

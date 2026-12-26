@@ -9,6 +9,7 @@ pkg_v1.Workspace(
         "packages/json_value",
         "packages/jsonl",
         "packages/plist",
+        "packages/rrule",
         "packages/scan",
         "packages/scan_files",
         "packages/scan_regex",

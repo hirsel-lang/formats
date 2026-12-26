@@ -1,0 +1,117 @@
+fn date(text: String) -> std.time.Date {
+    result.unwrap(std.time.parse_date(text))
+}
+
+fn expect(dates: List[std.time.Date], expected: List[String]) {
+    if list.len(dates) != list.len(expected) {
+        fail("Wrong number of dates")
+    }
+    for i in 0u64 .. list.len(dates) {
+        if dates[i] != date(expected[i]) {
+            fail("Wrong date at index \(i), expected \(expected[i])")
+        }
+    }
+}
+
+fn example(start: String, rule: String, expected: List[String]) {
+    let Ok(dates) = rrule.expand(date(start), rule, [], [], 64) else {
+        fail("Could not expand \(rule)")
+    }
+    expect(dates, expected)
+}
+
+/// bug: Losing WKST, counting invalid dates or indexing positions in the wrong period shifts the series.
+/// oracle: Date portions of RFC 5545 section 3.8.5.3, with COUNT added to the open-ended weekday example.
+@test
+fn rfc_examples() -> Result[(), ()] {
+    example(
+        "2007-01-15",
+        "FREQ=MONTHLY;BYMONTHDAY=15,30;COUNT=5",
+        ["2007-01-15", "2007-01-30", "2007-02-15", "2007-03-15", "2007-03-30"],
+    )
+    example(
+        "1997-08-05",
+        "FREQ=WEEKLY;INTERVAL=2;COUNT=4;BYDAY=TU,SU;WKST=MO",
+        ["1997-08-05", "1997-08-10", "1997-08-19", "1997-08-24"],
+    )
+    example(
+        "1997-08-05",
+        "FREQ=WEEKLY;INTERVAL=2;COUNT=4;BYDAY=TU,SU;WKST=SU",
+        ["1997-08-05", "1997-08-17", "1997-08-19", "1997-08-31"],
+    )
+    example(
+        "1997-09-22",
+        "FREQ=MONTHLY;COUNT=6;BYDAY=-2MO",
+        ["1997-09-22", "1997-10-20", "1997-11-17", "1997-12-22", "1998-01-19", "1998-02-16"],
+    )
+    example(
+        "1997-09-29",
+        "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-2;COUNT=7",
+        [
+            "1997-09-29",
+            "1997-10-30",
+            "1997-11-27",
+            "1997-12-30",
+            "1998-01-29",
+            "1998-02-26",
+            "1998-03-30",
+        ],
+    )
+    Ok(())
+}
+
+/// bug: Exclusion before COUNT refills a gap, while unsorted and overlapping inputs duplicate dates.
+/// oracle: RFC 5545 sections 3.8.5.1 and 3.8.5.3 define a union followed by subtraction.
+@test
+fn recurrence_set() -> Result[(), ()] {
+    let a = date("2024-02-28")
+    let b = date("2024-02-29")
+    let c = date("2024-03-01")
+    let d = date("2024-03-04")
+    let e = date("2024-01-01")
+    let got = result.unwrap(rrule.expand(a, "count=3;freq=daily", [d, a, d, b, e, c], [c, a, a], 3))
+    expect(got, ["2024-01-01", "2024-02-29", "2024-03-04"])
+    expect(
+        result.unwrap(rrule.expand(a, "FREQ=DAILY;UNTIL=20240229", [d, c], [d], 2)),
+        ["2024-02-28", "2024-02-29", "2024-03-01"],
+    )
+    example("2096-02-29", "FREQ=YEARLY;COUNT=3", ["2096-02-29", "2104-02-29", "2108-02-29"])
+    example("1996-02-29", "FREQ=YEARLY;COUNT=3", ["1996-02-29", "2000-02-29", "2004-02-29"])
+    example(
+        "2024-01-31",
+        "FREQ=MONTHLY;BYMONTHDAY=31,-1,-1;COUNT=4",
+        ["2024-01-31", "2024-02-29", "2024-03-31", "2024-04-30"],
+    )
+    example(
+        "2024-01-01",
+        "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1,+1,1;UNTIL=20240315",
+        ["2024-01-01", "2024-01-31", "2024-02-01", "2024-02-29", "2024-03-01"],
+    )
+    example("2024-01-15", "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=1;COUNT=2", ["2024-02-05", "2024-03-04"])
+    example(
+        "2024-01-01",
+        "FREQ=YEARLY;BYDAY=+1MO,-1MO;COUNT=4",
+        ["2024-01-01", "2024-12-30", "2025-01-06", "2025-12-29"],
+    )
+    example(
+        "2024-01-01",
+        "FREQ=YEARLY;BYMONTH=1,2;BYDAY=+1MO,-1MO;COUNT=4",
+        ["2024-01-01", "2024-01-29", "2024-02-05", "2024-02-26"],
+    )
+    example(
+        "2024-01-01",
+        "FREQ=YEARLY;BYMONTH=1,2;BYMONTHDAY=1,-1;BYSETPOS=1,-1;COUNT=4",
+        ["2024-01-01", "2024-02-29", "2025-01-01", "2025-02-28"],
+    )
+    example(
+        "2024-01-01",
+        "FREQ=DAILY;BYDAY=MO,WE;INTERVAL=2;COUNT=4",
+        ["2024-01-01", "2024-01-03", "2024-01-15", "2024-01-17"],
+    )
+    example(
+        "2024-01-01",
+        "FREQ=WEEKLY;INTERVAL=2;COUNT=3",
+        ["2024-01-01", "2024-01-15", "2024-01-29"],
+    )
+    Ok(())
+}

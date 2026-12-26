@@ -1,0 +1,70 @@
+fn scan(start: String, rule: String, periods: u64) -> List[std.time.Date] {
+    result.unwrap(rrule.expand(date(start), "\(rule);UNTIL=21991231", [], [], periods))
+}
+
+fn consume(dates: List[std.time.Date], mut index: u64, expected: std.time.Date, label: String) {
+    if index >= list.len(dates) || dates[index] != expected {
+        let mut day = string.new()
+        std.time.push_date(mut day, expected)
+        fail("\(label) diverged at \(index), expected \(day)")
+    }
+    index += 1
+}
+
+/// bug: Period jumps drift at short months, leap centuries, negative epoch weeks or intersecting filters.
+/// oracle: Walk all 146097 Gregorian days in 1800..2199, testing each civil date and its successor independently.
+@test
+fn calendar_oracle() -> Result[(), ()] {
+    let ends = scan("1800-01-31", "FREQ=MONTHLY", 4800)
+    let leaps = scan("1804-02-29", "FREQ=YEARLY", 396)
+    let workdays = scan("1800-01-31", "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1", 4800)
+    let weeks = scan("1800-01-06", "FREQ=WEEKLY;INTERVAL=3;BYDAY=MO,WE", 7000)
+    let fridays = scan("1800-01-31", "FREQ=DAILY;INTERVAL=2;BYMONTHDAY=-1;BYDAY=FR", 74000)
+    let mut m: u64 = 0
+    let mut y: u64 = 0
+    let mut w: u64 = 0
+    let mut k: u64 = 0
+    let mut f: u64 = 0
+    let monday = std.time.days(date("1800-01-06"))
+    let friday = std.time.days(date("1800-01-31"))
+    let begin = std.time.days(date("1800-01-01"))
+    for n in begin .. begin + 146097 {
+        let d = option.unwrap(std.time.from_days(n))
+        let month = std.time.month(d)
+        let day = std.time.day(d)
+        let weekday = std.time.weekday(d)
+        if day == 31 {
+            consume(ends, mut m, d, "monthly 31")
+        }
+        if month == 2 && day == 29 {
+            consume(leaps, mut y, d, "leap day")
+        }
+        if weekday != Saturday && weekday != Sunday {
+            let gap: i64 = if weekday == Friday {
+                3
+            } else {
+                1
+            }
+            if std.time.month(option.unwrap(std.time.from_days(n + gap))) != month {
+                consume(workdays, mut w, d, "last weekday")
+            }
+        }
+        if n >= monday && ((n - monday) % 21 == 0 || (n - monday) % 21 == 2) {
+            consume(weeks, mut k, d, "every third week")
+        }
+        if n >= friday
+            && (n - friday) % 2 == 0
+            && weekday == Friday
+            && std.time.day(option.unwrap(std.time.from_days(n + 1))) == 1 {
+            consume(fridays, mut f, d, "fortnightly Friday at month end")
+        }
+    }
+    if m != list.len(ends)
+        || y != list.len(leaps)
+        || w != list.len(workdays)
+        || k != list.len(weeks)
+        || f != list.len(fridays) {
+        fail("Unexpected trailing dates")
+    }
+    Ok(())
+}

@@ -34,6 +34,7 @@ jobs:
         packages/json_value
         packages/jsonl
         packages/plist
+        packages/rrule
         packages/scan
         packages/scan_files
         packages/scan_regex
@@ -60,6 +61,7 @@ jobs:
         packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite
         packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite
         packages/plist
+        packages/rrule
         packages/scan
         packages/scan_files
         packages/scan_regex
@@ -172,6 +174,12 @@ jobs:
         hirsel.ai/plist@1/laws/scalar_wire_encodings
         hirsel.ai/plist@1/laws/wider_tables_and_shared_objects
         hirsel.ai/plist@1/laws/xml_structure_and_escaping
+        hirsel.ai/rrule@1/laws/calendar_oracle
+        hirsel.ai/rrule@1/laws/recurrence_set
+        hirsel.ai/rrule@1/laws/reject_and_exhaust
+        hirsel.ai/rrule@1/laws/rfc_examples
+        hirsel.ai/rrule@1/monthly/skip_invalid
+        hirsel.ai/rrule@1/until/inclusive_until
         hirsel.ai/scan@1/laws/dense_suffixes_and_line_resumption
         hirsel.ai/scan@1/laws/empty_boundaries_and_overlaps
         hirsel.ai/scan@1/laws/exhaustive_binary
@@ -238,7 +246,7 @@ jobs:
         hirsel.ai/yaml@1/laws/emitted_trees_read_back
         hirsel.ai/yaml@1/laws/fuzz_adversarial_inputs_and_canonical_roundtrip
         hirsel.ai/yaml@1/laws/text_run_boundaries
-      floors: '{"packages/cbor": 14, "packages/csv": 25, "packages/dotenv": 9, "packages/fasta": 9, "packages/ids": 8, "packages/ini": 8, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 13, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 7, "packages/plist": 9, "packages/scan": 13, "packages/scan_files": 8, "packages/scan_regex": 5, "packages/schema_codegen": 5, "packages/snappy": 6, "packages/toml": 6, "packages/tz": 5, "packages/xml": 12, "packages/yaml": 6}'
+      floors: '{"packages/cbor": 14, "packages/csv": 25, "packages/dotenv": 9, "packages/fasta": 9, "packages/ids": 8, "packages/ini": 8, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 13, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 7, "packages/plist": 9, "packages/rrule": 6, "packages/scan": 13, "packages/scan_files": 8, "packages/scan_regex": 5, "packages/schema_codegen": 5, "packages/snappy": 6, "packages/toml": 6, "packages/tz": 5, "packages/xml": 12, "packages/yaml": 6}'
       # The W3C archive is not vendored, so only the corpus job downloads it.
       setup: |
         if [ "$GITHUB_JOB" = laws ]; then

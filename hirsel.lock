@@ -80,6 +80,13 @@ pkg_v1.Lock(
             ),
             edges: ["hirsel.ai/unicode@1", "std@1"],
         )),
+        ("hirsel.ai/rrule@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "packages/rrule",
+            ),
+            edges: ["std@1"],
+        )),
         ("hirsel.ai/scan@1", LockRow(
             kind: Member(
                 version: "1.0.0",

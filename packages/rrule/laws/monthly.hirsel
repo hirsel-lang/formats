@@ -1,0 +1,15 @@
+/// bug: Clamping or counting an invalid month changes the third occurrence.
+/// oracle: RFC 5545 section 3.3.10 skips invalid calendar dates without counting them.
+@test
+fn skip_invalid() -> Result[(), ()] {
+    let jan = option.unwrap(std.time.date(2024, 1, 31))
+    let mar = option.unwrap(std.time.date(2024, 3, 31))
+    let may = option.unwrap(std.time.date(2024, 5, 31))
+    let Ok(got) = rrule.expand(jan, "FREQ=MONTHLY;COUNT=3", [], [], 5) else {
+        fail("Expected dates")
+    }
+    if list.len(got) != 3 || got[0] != jan || got[1] != mar || got[2] != may {
+        fail("January 31 must recur on March 31 and May 31")
+    }
+    Ok(())
+}

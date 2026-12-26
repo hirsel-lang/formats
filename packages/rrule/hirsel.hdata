@@ -1,0 +1,22 @@
+pkg_v1.Package(
+    name: "hirsel.ai/rrule",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    description: Some("Bounded RFC 5545 recurrence sets for Gregorian dates."),
+    topics: Some(["calendar", "rrule", "icalendar", "date"]),
+    charge: ChargeV1,
+    sources: [("parse.hirsel", "rrule"), ("rrule.hirsel", "rrule")],
+    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    tests: Some(Tests(
+        sources: [
+            ("laws/monthly.hirsel", "monthly"),
+            ("laws/until.hirsel", "until"),
+            ("laws/examples.hirsel", "laws"),
+            ("laws/bounds.hirsel", "laws"),
+            ("laws/oracle.hirsel", "laws"),
+        ],
+        root_limit: Some(8388608),
+        grants: [],
+        runs: [],
+    )),
+)

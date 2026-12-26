@@ -1,0 +1,68 @@
+fn refused(start: String, rule: String, periods: u64, expected: rrule.Error) {
+    let Error(actual) = rrule.expand(date(start), rule, [], [], periods) else {
+        fail("Unexpected success for \(rule)")
+    }
+    if expected != actual {
+        fail("Wrong error for \(rule)")
+    }
+}
+
+/// bug: Invalid rules can turn into broader recurrences or spend unbounded time seeking a nonexistent date.
+/// oracle: RFC 5545 section 3.3.10 grammar, explicit attempt budgets and std.time calendar bounds.
+@test
+fn reject_and_exhaust() -> Result[(), ()] {
+    for rule in [
+        "",
+        "COUNT=1",
+        "FREQ=DAILY;",
+        "FREQ=DAILY;COUNT=",
+        "FREQ=DAILY;COUNT=0",
+        "FREQ=MONTHLY;COUNT=1;freq=MONTHLY",
+        "FREQ=DAILY;COUNT=1;COUNT=2",
+        "FREQ=DAILY;COUNT=3;UNTIL=20250201",
+        "FREQ=DAILY;UNTIL=20230229",
+        "FREQ=DAILY;UNTIL=2024-01-03",
+        "FREQ=DAILY;UNTIL=20240101T000000Z",
+        "FREQ=DAILY;COUNT=1;INTERVAL=0",
+        "FREQ=DAILY;COUNT=1;INTERVAL=2147483648",
+        "FREQ=DAILY;COUNT=18446744073709551616",
+        "FREQ=DAILY;COUNT=1;BYDAY=-1TU",
+        "FREQ=YEARLY;COUNT=1;BYDAY=54TU",
+        "FREQ=MONTHLY;COUNT=1;BYDAY=0MO",
+        "FREQ=MONTHLY;COUNT=1;BYDAY=MO,",
+        "FREQ=MONTHLY;COUNT=1;BYDAY=éU",
+        "FREQ=MONTHLY;COUNT=1;BYDAY=NA",
+        "FREQ=WEEKLY;COUNT=1;WKST=ZZ",
+        "FREQ=WEEKLY;COUNT=1;BYMONTHDAY=1",
+        "FREQ=YEARLY;COUNT=1;BYMONTH=13",
+        "FREQ=YEARLY;COUNT=1;BYMONTH=+2",
+        "FREQ=MONTHLY;COUNT=1;BYMONTHDAY=-32",
+        "FREQ=MONTHLY;COUNT=1;BYMONTHDAY=0",
+        "FREQ=MONTHLY;COUNT=1;BYMONTHDAY=1,,2",
+        "FREQ=MONTHLY;COUNT=1;BYSETPOS=1",
+        "FREQ=MONTHLY;COUNT=1;BYDAY=MO;BYSETPOS=-367",
+        "FREQ=MONTHLY;COUNT=1;BYDAY=MO;BYSETPOS=-0",
+    ] {
+        refused("2024-01-01", rule, 4, Invalid)
+    }
+    for rule in [
+        "FREQ=DAILY",
+        "FREQ=HOURLY;COUNT=1",
+        "FREQ=DAILY;COUNT=2;BYHOUR=10",
+        "FREQ=YEARLY;COUNT=2;BYWEEKNO=3",
+        "FREQ=YEARLY;COUNT=2;BYYEARDAY=1",
+    ] {
+        refused("2024-01-01", rule, 4, Unsupported)
+    }
+    refused("2024-01-01", "FREQ=DAILY;COUNT=1", 0, Exhausted)
+    refused("2024-01-31", "FREQ=MONTHLY;COUNT=3", 4, Exhausted)
+    refused("2024-01-01", "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30;COUNT=1", 400, Exhausted)
+    refused("2024-01-01", "FREQ=DAILY;INTERVAL=7;BYDAY=TU;COUNT=1", 100, Exhausted)
+    refused("2024-01-01", "FREQ=DAILY;UNTIL=20240102", 1, Exhausted)
+    refused("9999-12-31", "FREQ=DAILY;COUNT=2", 2, OutOfRange)
+    refused("9999-12-31", "FREQ=YEARLY;COUNT=2;INTERVAL=2147483647", 2, OutOfRange)
+    example("2024-01-01", "FREQ=MONTHLY;BYMONTH=2;BYMONTHDAY=30;UNTIL=20261231", [])
+    example("2024-01-01", "FREQ=WEEKLY;UNTIL=20231231", [])
+    example("9999-12-31", "FREQ=WEEKLY;UNTIL=99991231", ["9999-12-31"])
+    Ok(())
+}

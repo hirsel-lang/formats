@@ -14,6 +14,7 @@ Public Hirsel format packages. Each member is its own package.
 | [hirsel.ai/json_value](packages/json_value/) | Owned JSON values with preserved number spellings and deterministic rendering |
 | [hirsel.ai/jsonl](packages/jsonl/) | Streaming JSON Lines with physical line numbers and bounded records |
 | [hirsel.ai/plist](packages/plist/) | Apple XML and binary property lists |
+| [hirsel.ai/rrule](packages/rrule/) | Bounded RFC 5545 all-day recurrence sets with weekday filters and exceptions |
 | [hirsel.ai/scan](packages/scan/) | Bounded literal search over bytes with leftmost-first and overlapping matches |
 | [hirsel.ai/scan_files](packages/scan_files/) | Bounded gzip and zstd streams, ordered parallel file scans and replay |
 | [hirsel.ai/scan_regex](packages/scan_regex/) | Bounded regular expression search over records, streams and files |

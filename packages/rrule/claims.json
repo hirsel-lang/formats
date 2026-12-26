@@ -1,0 +1,18 @@
+{
+  "claims": [
+    {
+      "id": "skip-invalid",
+      "requirement": "Invalid dates are skipped and do not consume COUNT.",
+      "why": "RFC 5545 section 3.3.10",
+      "selector": "hirsel.ai/rrule@1/monthly/skip_invalid",
+      "test": "laws/monthly.hirsel"
+    },
+    {
+      "id": "inclusive-until",
+      "requirement": "A date matching the rule exactly on UNTIL is included.",
+      "why": "RFC 5545 section 3.3.10 defines UNTIL as inclusive.",
+      "selector": "hirsel.ai/rrule@1/until/inclusive_until",
+      "test": "laws/until.hirsel"
+    }
+  ]
+}
