@@ -73,6 +73,8 @@ type Binding {
 
 type RawAttribute {
     qualified: String,
+    prefix: String,
+    local: String,
     value: String
 }
 
@@ -503,6 +505,13 @@ fn binding(mut p: Parser, prefix: String) -> Result[String, Error] {
     if prefix == "xml" {
         return Ok(XML_URI)
     }
+    if list.is_empty(p.bindings) {
+        return if prefix == "" {
+            Ok("")
+        } else {
+            Error(BadNamespace)
+        }
+    }
     if prefix == "xmlns" {
         return Error(BadNamespace)
     }
@@ -546,8 +555,13 @@ fn namespace_decl(prefix: String, local: String) -> bool {
     prefix == "xmlns" || (prefix == "" && local == "xmlns")
 }
 
-fn resolved(mut p: Parser, take qualified: String, attribute: bool) -> Result[Rc[Name], Error] {
-    let (take prefix, take local) = split_name(qualified)?
+fn resolved(
+    mut p: Parser,
+    take qualified: String,
+    take prefix: String,
+    take local: String,
+    attribute: bool,
+) -> Result[Rc[Name], Error] {
     let uri = if attribute && namespace_decl(prefix, local) {
         XMLNS_URI
     } else if attribute && prefix == "" {
@@ -572,10 +586,207 @@ const COUNTED_NAME: u64 = 104
 /// A shared name. `rc.new` would raise a refusal, so ask for its room first and
 /// return the refusal as an error.
 fn counted(take name: Name) -> Result[Rc[Name], Capacity] {
-    let mut room: Bytes = list.new()
-    list.try_reserve(mut room, COUNTED_NAME)?
-    drop(take room)
+    let _ = (
+        bound bytes COUNTED_NAME {
+            ()
+        }
+    )?
     Ok(rc.new(take name))
+}
+
+const LINEAR_ATTRIBUTES: u64 = 8
+
+type NameIndex {
+    first: Map[String, u64],
+    lengths: Map[u64, u64]
+}
+
+fn name_index() -> NameIndex {
+    NameIndex(first: map.new(), lengths: map.new())
+}
+
+fn length_count(index: NameIndex, n: u64) -> u64 {
+    match map.get(index.lengths, n) {
+        Some(count) => count,
+        None => 0,
+    }
+}
+
+// Each same() costs one step plus the byte length for an equal-length pair.
+fn comparison_cost(index: NameIndex, key: String, prior: u64) -> u64 {
+    let n = string.byte_len(key)
+    prior + n * length_count(index, n)
+}
+
+fn add_length(mut index: NameIndex, key: String) -> Result[(), Error] {
+    let n = string.byte_len(key)
+    let count = length_count(index, n)
+    if count == 0 {
+        map.try_reserve(mut index.lengths, 1) ?=> Resources
+    }
+    map.insert(mut index.lengths, n, count + 1)
+    Ok(())
+}
+
+fn remember(mut index: NameIndex, key: String, at: u64) -> Result[(), Error] {
+    map.try_reserve(mut index.first, 1) ?=> Resources
+    map.insert(mut index.first, copy_text(key)?, at)
+    add_length(mut index, key)
+}
+
+fn check_raw(
+    mut p: Parser,
+    raw: List[RawAttribute],
+    mut index: NameIndex,
+    key: String,
+) -> Result[(), Error] {
+    let n = list.len(raw)
+    if n == LINEAR_ATTRIBUTES {
+        for i in 0u64 .. n {
+            remember(mut index, raw[i].qualified, i)?
+        }
+    }
+    if n < LINEAR_ATTRIBUTES || map.get(index.first, key) != None {
+        for prior in raw {
+            if same(mut p, key, prior.qualified)? {
+                return Error(Syntax)
+            }
+        }
+        return Ok(())
+    }
+    charge(mut p, comparison_cost(index, key, n))?
+    remember(mut index, key, n)
+}
+
+// A duplicate stops the scan early. Replay it in order so StepLimit still wins at the same byte.
+fn scan_expanded(mut p: Parser, prior: List[Attribute], name: Name) -> Result[(), Error] {
+    for a in prior {
+        if same(mut p, name.local, a.name.local)?
+            && same(mut p, name.namespace_uri, a.name.namespace_uri)? {
+            return Error(BadNamespace)
+        }
+    }
+    Ok(())
+}
+
+fn check_expanded(
+    mut p: Parser,
+    prior: List[Attribute],
+    mut locals: NameIndex,
+    mut spaces: Map[u64, NameIndex],
+    name: Name,
+) -> Result[(), Error] {
+    let n = list.len(prior)
+    let mut cost = comparison_cost(locals, name.local, n)
+    if let Some(first) = map.get(locals.first, name.local) {
+        let mut uris = match map.remove(mut spaces, first) {
+            Some(take found) => take found,
+            None => {
+                let mut initial = name_index()
+                remember(mut initial, prior[first].name.namespace_uri, first)?
+                take initial
+            },
+        }
+        if map.get(uris.first, name.namespace_uri) != None {
+            return scan_expanded(mut p, prior, name)
+        }
+        cost += comparison_cost(uris, name.namespace_uri, map.len(uris.first))
+        charge(mut p, cost)?
+        remember(mut uris, name.namespace_uri, n)?
+        map.try_reserve(mut spaces, 1) ?=> Resources
+        map.insert(mut spaces, first, take uris)
+        return add_length(mut locals, name.local)
+    }
+    charge(mut p, cost)?
+    remember(mut locals, name.local, n)
+}
+
+fn tag_end(mut p: Parser) -> Result[bool, Error] {
+    let start = p.at
+    let mut next = unit(p.input, p.enc, p.at)
+    while space(next) {
+        let _ = read(mut p)?
+        next = unit(p.input, p.enc, p.at)
+    }
+    let width = unit_width(p.enc)
+    if next == 62 {
+        advance(mut p, width)?
+        return Ok(true)
+    }
+    if next == 47 && unit(p.input, p.enc, p.at + width) == 62 {
+        advance(mut p, 2 * width)?
+        p.empty_end = true
+        return Ok(true)
+    }
+    if start == p.at {
+        return Error(Syntax)
+    }
+    Ok(false)
+}
+
+fn read_attributes(mut p: Parser) -> Result[List[RawAttribute], Error] {
+    let mut raw: List[RawAttribute] = list.new()
+    let mut raw_seen = name_index()
+    loop {
+        if list.len(raw) >= p.limits.max_attributes {
+            return Error(AttributeLimit)
+        }
+        let qualified = scan_name(mut p, true)?
+        check_raw(mut p, raw, mut raw_seen, qualified)?
+        equals(mut p)?
+        let value = attribute_value(mut p)?
+        let (take prefix, take local) = split_name(qualified)?
+        if prefix == "xmlns" {
+            declare(mut p, local, value)?
+        } else if prefix == "" && local == "xmlns" {
+            declare(mut p, "", value)?
+        }
+        reserve(mut raw, 1)?
+        list.push(
+            mut raw,
+            RawAttribute(
+                qualified: take qualified,
+                prefix: take prefix,
+                local: take local,
+                value: take value,
+            ),
+        )
+        if tag_end(mut p)? {
+            return Ok(take raw)
+        }
+    }
+}
+
+fn resolve_attributes(
+    mut p: Parser,
+    take items: List[RawAttribute],
+) -> Result[List[Attribute], Error] {
+    let mut raw = take items
+    let mut attributes: List[Attribute] = list.new()
+    let mut locals = name_index()
+    let mut spaces: Map[u64, NameIndex] = map.new()
+    let wide = list.len(raw) > LINEAR_ATTRIBUTES
+    reserve(mut attributes, list.len(raw))?
+    while let Some(take item) = list.pop(mut raw) {
+        let RawAttribute(
+            qualified: take raw_name,
+            prefix: take raw_prefix,
+            local: take raw_local,
+            value: take value,
+        ) = take item
+        let name = resolved(mut p, take raw_name, take raw_prefix, take raw_local, true)?
+        if wide {
+            check_expanded(mut p, attributes, mut locals, mut spaces, name)?
+        } else {
+            scan_expanded(mut p, attributes, name)?
+        }
+        list.push(mut attributes, Attribute(name: take name, value: take value))
+    }
+    let count = list.len(attributes)
+    for i in 0u64 .. count / 2 {
+        list.swap(mut attributes, i, count - i - 1)
+    }
+    Ok(take attributes)
 }
 
 fn start_tag(mut p: Parser) -> Result[Event, Error] {
@@ -587,62 +798,17 @@ fn start_tag(mut p: Parser) -> Result[Event, Error] {
     }
     let tag = scan_name(mut p, true)?
     let scope = list.len(p.bindings)
-    let mut raw: List[RawAttribute] = list.new()
-    loop {
-        let separated = white(mut p)?
-        if accept(mut p, b"/>")? {
-            p.empty_end = true
-            break
-        }
-        if accept(mut p, b">")? {
-            break
-        }
-        if !separated {
-            return Error(Syntax)
-        }
-        if list.len(raw) >= p.limits.max_attributes {
-            return Error(AttributeLimit)
-        }
-        let qualified = scan_name(mut p, true)?
-        for prior in raw {
-            if same(mut p, qualified, prior.qualified)? {
-                return Error(Syntax)
-            }
-        }
-        equals(mut p)?
-        let value = attribute_value(mut p)?
-        let (take prefix, take local) = split_name(qualified)?
-        if namespace_decl(prefix, local) {
-            declare(
-                mut p,
-                if prefix == "" {
-                    ""
-                } else {
-                    take local
-                },
-                value,
-            )?
-        }
-        reserve(mut raw, 1)?
-        list.push(mut raw, RawAttribute(qualified: take qualified, value: take value))
+    let raw = if tag_end(mut p)? {
+        list.new()
+    } else {
+        read_attributes(mut p)?
     }
-    let element_name = resolved(mut p, take tag, false)?
-    let mut attributes: List[Attribute] = list.new()
-    reserve(mut attributes, list.len(raw))?
-    while let Some(take item) = list.pop(mut raw) {
-        let RawAttribute(qualified: take raw_name, value: take value) = take item
-        let name = resolved(mut p, take raw_name, true)?
-        for prior in attributes {
-            if same(mut p, name.local, prior.name.local)?
-                && same(mut p, name.namespace_uri, prior.name.namespace_uri)? {
-                return Error(BadNamespace)
-            }
-        }
-        list.push(mut attributes, Attribute(name: take name, value: take value))
-    }
-    let count = list.len(attributes)
-    for i in 0u64 .. count / 2 {
-        list.swap(mut attributes, i, count - i - 1)
+    let (take prefix, take local) = split_name(tag)?
+    let element_name = resolved(mut p, take tag, take prefix, take local, false)?
+    let attributes = if list.is_empty(raw) {
+        list.new()
+    } else {
+        resolve_attributes(mut p, take raw)?
     }
     reserve(mut p.stack, 1)?
     list.push(mut p.stack, Frame(name: rc.share(element_name), scope: scope))

@@ -466,6 +466,137 @@ fn stream_tags_do_not_depend_on_pieces() {
     assert(result.unwrap(in_pieces(scopes, list.len(scopes), caps)) == names)
 }
 
+fn pairs(n: u64) -> u64 {
+    n * (n - 1) / 2
+}
+
+fn step_boundary(input: String, steps: u64) -> Result[String, xml.Error] {
+    let mut caps = xml.defaults()
+    caps.max_attributes = 256
+    caps.max_steps = steps - 1
+    let mut p = result.unwrap(xml.reader(clone(string.as_bytes(input)), caps))
+    if let Error(StepLimit) = xml.next(mut p) {} else {
+        fail("one step short of the first event or duplicate")
+    }
+    if let Error(ParserFailed) = xml.next(mut p) {} else {
+        fail("failed reader reopened")
+    }
+    caps.max_steps = steps
+    pulled_with(string.as_bytes(input), caps)
+}
+
+@test
+fn wide_attribute_order_and_charges() {
+    for n in [8u64, 9u64, 32u64, 64u64, 128u64, 256u64] {
+        let mut attrs = ""
+        let mut expected = "<{}r"
+        for i in 0u64 .. n {
+            let key = "a\(1000 + i)"
+            if i == n - 1 {
+                for j in [0u64, i / 2, i - 1] {
+                    let prefix = "<r\(attrs) a\(1000 + j)"
+                    let cost = string.byte_len(prefix) + 6 * (pairs(i) + j + 1)
+                    if let Error(Syntax) = step_boundary("\(prefix)='&bad;'/>", cost) {} else {
+                        fail("raw duplicate must precede the invalid value")
+                    }
+                }
+            }
+            string.push(mut attrs, " \(key)='\(i)'")
+            string.push(mut expected, " {}\(key)=\(i)")
+        }
+        let tag = "<r\(attrs)/>"
+        let steps = string.byte_len(tag) + 12 * pairs(n)
+        assert(result.unwrap(step_boundary(tag, steps)) == "\(expected)></r>")
+    }
+}
+
+@test
+fn wide_expanded_names_and_charges() {
+    for n in [9u64, 32u64, 128u64, 256u64] {
+        let mut attrs = ""
+        for i in 0u64 .. n - 4 {
+            string.push(mut attrs, " a\(1000 + i)=''")
+        }
+        // Two pairs of equal-length qualified names, four one-byte locals.
+        let common = pairs(n) + 5 * pairs(n - 4)
+        let raw = common + 3 + 7
+        for uri in ["one", "two", "longer"] {
+            let tag = "<r p:k='1' xmlns:p='one' xmlns:q='\(uri)' q:k='2'\(attrs)/>"
+            let width = string.byte_len(uri)
+            let bindings = 3 + width + 2 + (2 + width) + (4 + 3)
+            let uri_cost = if width == 3 {
+                4u64
+            } else {
+                1u64
+            }
+            let expanded = common + pairs(4) + uri_cost
+            let cost = string.byte_len(tag) + raw + bindings + expanded
+            if uri == "one" {
+                // Reverse resolution stops at q:k before both declaration comparisons.
+                if let Error(BadNamespace) = step_boundary(tag, cost - 4) {} else {
+                    fail("aliased names accepted")
+                }
+            } else {
+                let out = result.unwrap(step_boundary(tag, cost))
+                assert(string.contains(out, "{one}k=1") && string.contains(out, "{\(uri)}k=2"))
+            }
+        }
+    }
+    let mut many = "<r"
+    let mut expected = "<{}r"
+    for i in 0u64 .. 32 {
+        string.push(mut many, " p\(i):k='v' xmlns:p\(i)='uri\(i)'")
+        string.push(mut expected, " {uri\(i)}k=v {http://www.w3.org/2000/xmlns/}p\(i)=uri\(i)")
+    }
+    string.push(mut many, "/>")
+    assert(result.unwrap(pulled(string.as_bytes(many))) == "\(expected)></r>")
+}
+
+@test
+fn deep_namespace_shadowing() {
+    let mut deep = "<r xmlns:p='outer'>"
+    for i in 0u64 .. 64 {
+        string.push(mut deep, "<r xmlns:q\(i)='uri\(i)'>")
+    }
+    string.push(mut deep, "<p:a q0:k='v'/><p:b xmlns:p='inner'/><p:c/>")
+    for _ in 0u64 .. 65 {
+        string.push(mut deep, "</r>")
+    }
+    let actual = result.unwrap(pulled(string.as_bytes(deep)))
+    assert(string.contains(
+        actual,
+        "<{outer}p:a {uri0}k=v></p:a><{inner}p:b {http://www.w3.org/2000/xmlns/}p=inner></p:b><{outer}p:c></p:c>",
+    ))
+    assert(result.unwrap(in_pieces(string.as_bytes(deep), 1, xml.defaults())) == actual)
+}
+
+@test
+fn name_and_index_refusals() {
+    for room in 16u64 .. 120 {
+        let mut p = result.unwrap(xml.reader(b"<r/>", xml.defaults()))
+        let read = bound bytes room {
+            match xml.next(mut p) {
+                Error(Resources(c)) => (c.requested, c.available),
+                _ => (0u64, 0u64),
+            }
+        }
+        let (req, avail) = result.unwrap(read)
+        if req != 104 || avail != room - 16 {
+            fail("room=\(room) req=\(req) avail=\(avail)")
+        }
+    }
+    let mut tag = "<r"
+    for i in 0u64 .. 16 {
+        string.push(mut tag, " xmlns:p\(i)='u\(i)' p\(i):k='v'")
+    }
+    string.push(mut tag, "/>")
+    let data = string.as_bytes(tag)
+    for words in 0u64 .. 1024 {
+        let _ = fits(data, list.len(data), words * 32)
+    }
+    assert(fits(data, list.len(data), 65536))
+}
+
 // Each row starts at every offset within a 32-byte run of text.
 @test
 fn stream_text_does_not_depend_on_pieces_or_position() {
