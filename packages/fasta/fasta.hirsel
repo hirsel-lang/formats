@@ -67,13 +67,17 @@ fn read_event(mut r: Reader, chunk: Bytes) -> Result[Event, Error] {
             }
             r.start = false
             let lo = r.at
-            while r.at < n && chunk[r.at] != b'\n' && chunk[r.at] != b'\r' {
-                if r.used == r.limit {
-                    return Error(RecordLimit)
-                }
-                r.used += 1
-                r.at += 1
+            let room = r.limit - r.used
+            let bound = if room < n - lo {
+                lo + room + 1
+            } else {
+                n
             }
+            r.at = option.unwrap_or(list.find_byte2(chunk, lo, bound, b'\n', b'\r'), bound)
+            if r.at - lo > room {
+                return Error(RecordLimit)
+            }
+            r.used += r.at - lo
             if !r.in_header {
                 return Ok(Sequence(lo, r.at))
             }
@@ -136,7 +140,7 @@ pub fn finish(mut w: Writer, mut dst: Bytes) {
 
 fn has_line_break(b: Bytes) -> bool noalloc {
     let n = list.len(b)
-    list.find_byte(b, 0, n, b'\n') != None || list.find_byte(b, 0, n, b'\r') != None
+    list.find_byte2(b, 0, n, b'\n', b'\r') != None
 }
 
 /// Finish any previous record and start a new one.

@@ -350,3 +350,26 @@ fn fuzz_writer_roundtrip_and_bounded_header_bombs() -> Result[(), ()] {
     }
     Ok(())
 }
+
+@test
+fn payload_limit_at_every_split() -> Result[(), ()] {
+    let source = b">abc\r\nDEFG\r\n>next\n"
+    for split in 0u64 .. list.len(source) + 1 {
+        for limit in [7u64, 0xffffffffffffffffu64] {
+            let mut r = fasta.reader(limit)
+            let mut dst: Bytes = list.new()
+            drain(mut r, list.slice(source, 0, split), mut dst)
+            drain(mut r, list.slice(source, split, list.len(source)), mut dst)
+            assert(dst == b"|abc:DEFG|next:")
+            assert(fasta.finish_read(mut r) == Ok(false))
+        }
+    }
+    for limit in 0u64 .. 7u64 {
+        let mut r = fasta.reader(limit)
+        if limit >= 3 {
+            assert(fasta.next(mut r, source) == Ok(Header))
+        }
+        assert(fasta.next(mut r, source) == Error(RecordLimit))
+    }
+    Ok(())
+}

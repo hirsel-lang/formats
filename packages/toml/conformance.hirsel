@@ -970,3 +970,39 @@ fn adversarial_depth_redefinition_escape_and_limit_bombs() -> Result[(), ()] {
     }
     Ok(())
 }
+
+@test
+fn table_order_equality_and_duplicate_offsets() -> Result[(), ()] {
+    for width in [8u64, 9u64, 64u64] {
+        let mut forward = string.from("[[items]]\nvalues = [1, {x=2}]\n[[items]]\n")
+        let mut reverse = clone(forward)
+        for i in 0u64 .. width {
+            string.push(mut forward, "group.k\(i) = \(i)\n")
+            let j = width - 1 - i
+            string.push(mut reverse, "group.k\(j) = \(j)\n")
+        }
+        let doc = result.unwrap(toml.parse(string.as_bytes(forward), toml.limits()))
+        let rev = result.unwrap(toml.parse(string.as_bytes(reverse), toml.limits()))
+        assert(result.unwrap(toml.equal(doc, rev, toml.limits().steps)))
+        let items = option.unwrap(toml.child(doc, 0, "items"))
+        let Some(Array(rows)) = toml.value(doc, items) else {
+            fail("expected array of tables")
+        }
+        let group = option.unwrap(toml.child(doc, rows[1], "group"))
+        let Some(Table(entries)) = toml.value(doc, group) else {
+            fail("expected dotted table")
+        }
+        for i in 0u64 .. width {
+            assert(entries[i].key == "k\(i)")
+            let duplicate = "\(forward)group.\"k\(i)\" = false"
+            let Error(Redefined(pos)) = toml.parse(string.as_bytes(duplicate), toml.limits()) else {
+                fail("expected duplicate key")
+            }
+            assert(pos == string.byte_len(forward) + 6)
+        }
+        let wrong = string.from(string.slice(reverse, 0, string.byte_len(reverse) - 2))
+        let changed = result.unwrap(toml.parse(string.as_bytes("\(wrong)true"), toml.limits()))
+        assert(!result.unwrap(toml.equal(doc, changed, toml.limits().steps)))
+    }
+    Ok(())
+}

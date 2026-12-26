@@ -115,16 +115,18 @@ fn lines(s: String, mut p: Reader) -> Result[(), Error] {
 }
 
 fn check_characters(s: String) -> Result[(), Error] {
+    let b = string.as_bytes(s)
+    let n = list.len(b)
     let mut at = 0u64
-    while let Some((c, next)) = string.next_scalar(s, at) {
-        let cp = char.to_u32(c)
-        if (cp < 32 && cp != 9 && cp != 10 && cp != 13)
-            || (cp >= 127 && cp <= 159 && cp != 133)
-            || cp == 0xfffe
-            || cp == 0xffff {
+    while at < n {
+        let ch = b[at]
+        if (ch < 32 && ch != 9 && ch != 10 && ch != 13)
+            || ch == 127
+            || (ch == 0xc2 && b[at + 1] <= 0x9f && b[at + 1] != 0x85)
+            || (ch == 0xef && b[at + 1] == 0xbf && b[at + 2] >= 0xbe) {
             return Error(InvalidCharacter(at))
         }
-        at = next
+        at += 1
     }
     Ok(())
 }

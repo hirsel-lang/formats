@@ -88,22 +88,30 @@ pub fn feed(
         return Error(Error(line: d.line, reason: Closed))
     }
     d.closed = true
-    for b in chunk {
-        if b == b'\n' {
+    let n = list.len(chunk)
+    let mut at = 0u64
+    while at < n {
+        if d.cr && chunk[at] != b'\n' {
+            return Error(Error(line: d.line, reason: BareCr))
+        }
+        let stop = option.unwrap_or(list.find_byte2(chunk, at, n, b'\n', b'\r'), n)
+        if stop - at > d.options.line_bytes - list.len(d.pending) {
+            return Error(Error(line: d.line, reason: LineLimit))
+        }
+        if stop > at {
+            list.append(mut d.pending, list.slice(chunk, at, stop))
+        }
+        if stop == n {
+            break
+        }
+        d.cr = chunk[stop] == b'\r'
+        if !d.cr {
             let line = d.line
             record(d, mut out) ?=> |reason| Error(line, reason: take reason)
             list.clear(mut d.pending)
-            d.cr = false
             d.line += 1
-        } else if d.cr {
-            return Error(Error(line: d.line, reason: BareCr))
-        } else if b == b'\r' {
-            d.cr = true
-        } else if list.len(d.pending) == d.options.line_bytes {
-            return Error(Error(line: d.line, reason: LineLimit))
-        } else {
-            list.push(mut d.pending, b)
         }
+        at = stop + 1
     }
     d.closed = false
     Ok(())

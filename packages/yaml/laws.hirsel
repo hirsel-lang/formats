@@ -928,3 +928,31 @@ fn adversarial_bombs_depth_aliases_and_edge_cases() -> Result[(), String] {
     }
     Ok(())
 }
+
+@test
+fn quoted_character_ranges_and_byte_offsets() -> Result[(), ()] {
+    for cp in 0u32 .. 161u32 {
+        if cp == 9 || cp == 10 || cp == 13 || (cp >= 32 && cp < 127) {
+            continue
+        }
+        let c = option.unwrap(char.from_u32(cp))
+        let s = "\"α🌿\(c)end\""
+        if cp == 0x85 || cp == 0xa0 {
+            let docs = result.unwrap(yaml.parse(s))
+            assert(yaml.equal(docs[0], text("α🌿\(c)end")))
+        } else {
+            let Error(InvalidCharacter(at)) = yaml.parse(s) else {
+                fail("expected disallowed control")
+            }
+            assert(at == 7)
+        }
+    }
+    for cp in [0xfffeu32, 0xffffu32] {
+        let c = option.unwrap(char.from_u32(cp))
+        let Error(InvalidCharacter(at)) = yaml.parse("'\u{fffd}é\(c)'") else {
+            fail("expected disallowed noncharacter")
+        }
+        assert(at == 6)
+    }
+    Ok(())
+}

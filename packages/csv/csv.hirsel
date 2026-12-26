@@ -652,12 +652,8 @@ fn drain_records(mut r: Reader, eof: bool, mut out: List[Row]) -> Result[(), Rea
         if rem == 0 {
             list.clear(mut r.buf)
         } else {
-            let mut tail: Bytes = list.new()
-            list.reserve(mut tail, rem)
-            for k in at .. buf_len {
-                list.push(mut tail, r.buf[k])
-            }
-            r.buf = take tail
+            list.copy_within(mut r.buf, at, 0, rem)
+            list.truncate(mut r.buf, rem)
         }
         r.base_offset += at
     }
@@ -680,10 +676,7 @@ pub fn feed(mut r: Reader, chunk: Bytes, mut out: List[Row]) -> Result[(), ReadE
     if chunk_len == 0 {
         return Ok(())
     }
-    list.reserve(mut r.buf, chunk_len)
-    for i in 0u64 .. chunk_len {
-        list.push(mut r.buf, chunk[i])
-    }
+    list.append(mut r.buf, chunk)
     drain_records(mut r, false, mut out)
 }
 

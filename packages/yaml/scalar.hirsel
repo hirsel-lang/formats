@@ -290,15 +290,19 @@ fn escaped_char(s: String, mut p: Reader) -> Result[char, Error] {
 }
 
 fn quoted(s: String, mut p: Reader, floor: u64, single_line: bool) -> Result[String, Error] {
-    let quote = byte(s, p.at)
+    let raw = string.as_bytes(s)
+    let n = list.len(raw)
+    let quote = raw[p.at]
+    let escape = if quote == b'"' {
+        b'\\'
+    } else {
+        quote
+    }
     p.at += 1
     let mut out = string.new()
-    loop {
+    while p.at < n {
         let start = p.at
-        let b = byte(s, start)
-        if b == 0 {
-            return Error(Syntax(start))
-        }
+        let b = raw[start]
         if b == quote {
             p.at += 1
             if quote != b'\'' || byte(s, p.at) != quote {
@@ -317,22 +321,20 @@ fn quoted(s: String, mut p: Reader, floor: u64, single_line: bool) -> Result[Str
                 let c = escaped_char(s, mut p)?
                 string.push_char(mut out, c)
             }
-        } else if white(b) || line_break(b) {
-            horizontal(s, mut p)
-            if line_break(byte(s, p.at)) {
-                if single_line {
-                    return Error(Syntax(p.at))
-                }
-                quote_break(s, mut p, mut out, floor, false)?
-            } else {
-                string.push(mut out, string.slice(s, start, p.at))
-            }
-        } else {
-            let Some((c, next)) = string.next_scalar(s, p.at) else {
+        } else if line_break(b) {
+            if single_line {
                 return Error(Syntax(p.at))
             }
-            p.at = next
-            string.push_char(mut out, c)
+            quote_break(s, mut p, mut out, floor, false)?
+        } else {
+            p.at = option.unwrap_or(list.find_byte4(raw, start, n, quote, escape, 13, 10), n)
+            let mut end = p.at
+            if end < n && line_break(raw[end]) {
+                while end > start && white(raw[end - 1]) {
+                    end -= 1
+                }
+            }
+            string.push(mut out, string.slice(s, start, end))
         }
     }
     Error(Syntax(p.at))

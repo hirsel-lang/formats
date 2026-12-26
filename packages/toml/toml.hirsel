@@ -80,7 +80,8 @@ type Node {
 }
 
 type Cursor {
-    at: u64
+    at: u64,
+    keys: List[Map[String, u64]]
 }
 
 /// Reads one node. An index outside the document returns None.
@@ -235,8 +236,8 @@ fn parse_document(input: Bytes, max_depth: u64) -> Result[Document, Error] {
         return Error(InvalidUtf8(problem.valid_up_to))
     }
     let mut doc = Document(nodes: list.new())
-    let mut section = add_node(mut doc, Declared, 0, Table(list.new()))
-    let mut c = Cursor(at: 0)
+    let mut c = Cursor(at: 0, keys: list.new())
+    let mut section = add_table(mut doc, mut c, Declared, 0)
     if byte(input, 0) == 239 && byte(input, 1) == 187 && byte(input, 2) == 191 {
         c.at = 3
     }
@@ -290,7 +291,21 @@ fn below(doc: Document, parent: u64, max_depth: u64, pos: u64) -> Result[u64, Er
     Ok(level)
 }
 
+fn add_table(mut doc: Document, mut c: Cursor, origin: Origin, level: u64) -> u64 {
+    let index = add_node(mut doc, origin, level, Table(list.new()))
+    while list.len(c.keys) <= index {
+        list.push(mut c.keys, map.new())
+    }
+    index
+}
+
+fn put_indexed_entry(mut c: Cursor, mut doc: Document, parent: u64, take name: String, index: u64) {
+    map.insert(mut c.keys[parent], clone(name), index)
+    put_entry(mut doc, parent, take name, index)
+}
+
 fn table_path(
+    mut c: Cursor,
     mut doc: Document,
     parent: u64,
     take name: String,
@@ -299,7 +314,7 @@ fn table_path(
     header: bool,
 ) -> Result[u64, Error] {
     let level = below(doc, parent, max_depth, pos)?
-    if let Some(index) = child(doc, parent, name) {
+    if let Some(index) = map.get(c.keys[parent], name) {
         return match doc.nodes[index].origin {
             Implicit => {
                 if !header {
@@ -330,8 +345,8 @@ fn table_path(
     } else {
         Dotted
     }
-    let index = add_node(mut doc, origin, level, Table(list.new()))
-    put_entry(mut doc, parent, take name, index)
+    let index = add_table(mut doc, mut c, origin, level)
+    put_indexed_entry(mut c, mut doc, parent, take name, index)
     Ok(index)
 }
 
@@ -350,7 +365,7 @@ fn parse_header(
         let name = key(source, mut c)?
         spaces(input, mut c)
         if eat(input, mut c, b'.') {
-            parent = table_path(mut doc, parent, take name, max_depth, pos, true)?
+            parent = table_path(mut c, mut doc, parent, take name, max_depth, pos, true)?
             continue
         }
         require(input, mut c, b']')?
@@ -358,9 +373,9 @@ fn parse_header(
             require(input, mut c, b']')?
         }
         let level = below(doc, parent, max_depth, pos)?
-        if let Some(index) = child(doc, parent, name) {
+        if let Some(index) = map.get(c.keys[parent], name) {
             if array_header && doc.nodes[index].origin == ArrayTables {
-                return new_array_table(mut doc, index, max_depth, pos)
+                return new_array_table(mut c, mut doc, index, max_depth, pos)
             }
             if !array_header && doc.nodes[index].origin == Implicit {
                 doc.nodes[index].origin = Declared
@@ -370,23 +385,24 @@ fn parse_header(
         }
         if array_header {
             let index = add_node(mut doc, ArrayTables, level, Array(list.new()))
-            put_entry(mut doc, parent, take name, index)
-            return new_array_table(mut doc, index, max_depth, pos)
+            put_indexed_entry(mut c, mut doc, parent, take name, index)
+            return new_array_table(mut c, mut doc, index, max_depth, pos)
         }
-        let index = add_node(mut doc, Declared, level, Table(list.new()))
-        put_entry(mut doc, parent, take name, index)
+        let index = add_table(mut doc, mut c, Declared, level)
+        put_indexed_entry(mut c, mut doc, parent, take name, index)
         return Ok(index)
     }
 }
 
 fn new_array_table(
+    mut c: Cursor,
     mut doc: Document,
     array_index: u64,
     max_depth: u64,
     pos: u64,
 ) -> Result[u64, Error] {
     let level = below(doc, array_index, max_depth, pos)?
-    let index = add_node(mut doc, Declared, level, Table(list.new()))
+    let index = add_table(mut doc, mut c, Declared, level)
     append_child(mut doc, array_index, index)
     Ok(index)
 }
@@ -406,17 +422,17 @@ fn assignment(
         let name = key(source, mut c)?
         spaces(input, mut c)
         if eat(input, mut c, b'.') {
-            parent = table_path(mut doc, parent, take name, max_depth, pos, false)?
+            parent = table_path(mut c, mut doc, parent, take name, max_depth, pos, false)?
             continue
         }
         require(input, mut c, b'=')?
         spaces(input, mut c)
-        if let Some(_) = child(doc, parent, name) {
+        if let Some(_) = map.get(c.keys[parent], name) {
             return Error(Redefined(pos))
         }
         let level = below(doc, parent, max_depth, c.at)?
         let index = parse_value(source, mut c, mut doc, level, max_depth)?
-        put_entry(mut doc, parent, take name, index)
+        put_indexed_entry(mut c, mut doc, parent, take name, index)
         return Ok(())
     }
 }
@@ -449,7 +465,7 @@ fn parse_value(
     }
     if head == b'{' {
         c.at += 1
-        let index = add_node(mut doc, InlineTable, level, Table(list.new()))
+        let index = add_table(mut doc, mut c, InlineTable, level)
         spaces(input, mut c)
         if !eat(input, mut c, b'}') {
             loop {
@@ -1522,9 +1538,23 @@ fn equal_node(a: Document, ai: u64, b: Document, bi: u64) -> bool {
             if list.len(xs) != list.len(ys) {
                 return false
             }
+            let mut by_key: Map[String, u64] = map.new()
+            if list.len(ys) > 8 {
+                for entry in ys {
+                    map.insert(mut by_key, clone(entry.key), entry.child)
+                }
+            }
             for entry in xs {
-                let Some(other) = lookup(ys, entry.key) else {
-                    return false
+                let other: u64 = if list.len(ys) > 8 {
+                    let Some(index) = map.get(by_key, entry.key) else {
+                        return false
+                    }
+                    index
+                } else {
+                    let Some(index) = lookup(ys, entry.key) else {
+                        return false
+                    }
+                    index
                 }
                 if !equal_node(a, entry.child, b, other) {
                     return false
