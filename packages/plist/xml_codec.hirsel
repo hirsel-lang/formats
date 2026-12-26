@@ -1,8 +1,20 @@
 const DOCTYPE: String =
     "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">"
 
-fn space(b: u8) -> bool {
+fn space(b: u8) -> bool noalloc {
     b == 9 || b == 10 || b == 13 || b == 32
+}
+
+fn find_space(b: Bytes, at: u64, n: u64) -> Option[u64] noalloc {
+    if n - at < 16 {
+        for i in at .. n {
+            if space(b[i]) {
+                return Some(i)
+            }
+        }
+        return None
+    }
+    list.find_byte4(b, at, n, 9, 10, 13, 32)
 }
 
 fn begins(input: Bytes, at: u64, prefix: Bytes) -> bool {
@@ -12,38 +24,43 @@ fn begins(input: Bytes, at: u64, prefix: Bytes) -> bool {
 
 // The XML reader forbids DTDs. Only remove the Apple declaration in the prolog.
 fn xml_source(input: Bytes) -> Bytes {
-    let mut at = if begins(input, 0, [239, 187, 191]) {
+    let n = list.len(input)
+    let mut at = if n >= 3 && input[0] == 239 && input[1] == 187 && input[2] == 191 {
         3u64
     } else {
         0u64
     }
-    while at < list.len(input) {
-        if space(input[at]) {
+    while at < n {
+        let ch = input[at]
+        if space(ch) {
             at += 1
-        } else if begins(input, at, b"<?") {
-            at += 2
-            while at < list.len(input) && !begins(input, at, b"?>") {
-                at += 1
-            }
-            if at == list.len(input) {
-                break
-            }
-            at += 2
-        } else if begins(input, at, b"<!--") {
-            at += 4
-            while at < list.len(input) && !begins(input, at, b"-->") {
-                at += 1
-            }
-            if at == list.len(input) {
-                break
-            }
-            at += 3
-        } else if begins(input, at, string.as_bytes(DOCTYPE)) {
-            let mut raw: Bytes = clone(list.slice(input, 0, at))
-            list.append(mut raw, list.slice(input, at + string.byte_len(DOCTYPE), list.len(input)))
-            return take raw
-        } else {
+        } else if ch != b'<' || at + 1 >= n {
             break
+        } else {
+            let next = input[at + 1]
+            if next == b'?' {
+                let Some(end) = list.find_bytes(input, at + 2, b"?>") else {
+                    break
+                }
+                at = end + 2
+            } else if next == b'!' {
+                if begins(input, at, b"<!--") {
+                    let Some(end) = list.find_bytes(input, at + 4, b"-->") else {
+                        break
+                    }
+                    at = end + 3
+                } else if begins(input, at, string.as_bytes(DOCTYPE)) {
+                    let doc_len = string.byte_len(DOCTYPE)
+                    let mut raw: Bytes = list.with_capacity(n - doc_len)
+                    list.append(mut raw, list.slice(input, 0, at))
+                    list.append(mut raw, list.slice(input, at + doc_len, n))
+                    return take raw
+                } else {
+                    break
+                }
+            } else {
+                break
+            }
         }
     }
     clone(input)
@@ -76,7 +93,13 @@ fn text_content(mut reader: xml.Parser) -> Result[String, Error] {
     let mut out = string.new()
     while let Some(take event) = xml.next(mut reader) ?=> |_| InvalidXml {
         match event {
-            Text(s) => string.push(mut out, s),
+            Text(take s) => {
+                if string.byte_len(out) == 0 {
+                    out = take s
+                } else {
+                    string.push(mut out, s)
+                }
+            },
             End(_) => return Ok(take out),
             Start(_) => return Error(InvalidXml),
             _ => {},
@@ -85,9 +108,58 @@ fn text_content(mut reader: xml.Parser) -> Result[String, Error] {
     Error(InvalidXml)
 }
 
-fn scalar(tag: String, raw: String) -> Result[Value, Error] {
+fn strip_base64_dense(raw: Bytes) -> Bytes {
+    let mut encoded: Bytes = list.with_capacity(list.len(raw) - 1)
+    for b in raw {
+        if b > 32 || (b != 32 && b != 10 && b != 13 && b != 9) {
+            let _ = list.push_within(mut encoded, b)
+        }
+    }
+    take encoded
+}
+
+fn strip_base64_spans(raw: Bytes, first_space: u64) -> Bytes {
+    let n = list.len(raw)
+    let mut encoded: Bytes = list.with_capacity(n - 1)
+    list.append(mut encoded, list.slice(raw, 0, first_space))
+    let mut at = first_space + 1
+    while at < n {
+        let ch = raw[at]
+        if ch == 32 || ch == 10 || ch == 13 || ch == 9 {
+            at += 1
+        } else {
+            let stop = option.unwrap_or(find_space(raw, at, n), n)
+            list.append(mut encoded, list.slice(raw, at, stop))
+            at = stop
+        }
+    }
+    take encoded
+}
+
+fn decode_data(s: String) -> Result[Value, Error] {
+    let raw_bytes = string.as_bytes(s)
+    let n = list.len(raw_bytes)
+    let mut data: Bytes = list.new()
+    let Some(first_space) = find_space(raw_bytes, 0, n) else {
+        if !std.base64.decode(mut data, raw_bytes) {
+            return Error(InvalidData)
+        }
+        return Ok(Data(take data))
+    }
+    let encoded = if first_space < 16 {
+        strip_base64_dense(raw_bytes)
+    } else {
+        strip_base64_spans(raw_bytes, first_space)
+    }
+    if !std.base64.decode(mut data, encoded) {
+        return Error(InvalidData)
+    }
+    Ok(Data(take data))
+}
+
+fn scalar(tag: String, take raw: String) -> Result[Value, Error] {
     if tag == "string" {
-        return Ok(Text(string.from(raw)))
+        return Ok(Text(take raw))
     }
     let s = std.string.trim_ascii(raw)
     if tag == "integer" {
@@ -113,17 +185,7 @@ fn scalar(tag: String, raw: String) -> Result[Value, Error] {
         return Ok(Date(t))
     }
     if tag == "data" {
-        let mut encoded: Bytes = list.new()
-        for b in string.as_bytes(s) {
-            if !space(b) {
-                list.push(mut encoded, b)
-            }
-        }
-        let mut data: Bytes = list.new()
-        if !std.base64.decode(mut data, encoded) {
-            return Error(InvalidData)
-        }
-        return Ok(Data(take data))
+        return decode_data(s)
     }
     Error(InvalidXml)
 }

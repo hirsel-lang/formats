@@ -108,25 +108,19 @@ fn skip_hspace(b: Bytes, at: u64) -> u64 noalloc {
 }
 
 fn skip_to_eol(b: Bytes, at: u64) -> u64 noalloc {
-    let mut pos = at
     let n = list.len(b)
-    while pos < n && !is_eol(b[pos]) {
+    let limit = order.min(n, at + 16)
+    let mut pos = at
+    while pos < limit {
+        if is_eol(b[pos]) {
+            return pos
+        }
         pos += 1
     }
-    pos
-}
-
-fn bytes_to_string(take raw: Bytes, line: u64) -> Result[String, Error] {
-    match string.from_utf8(take raw) {
-        Ok(text) => Ok(take text),
-        Error(_) => Error(Error(line, reason: InvalidUtf8)),
+    if pos == n {
+        return n
     }
-}
-
-fn slice_utf8(b: Bytes, lo: u64, hi: u64, line: u64) -> Result[String, Error] {
-    let mut raw: Bytes = list.with_capacity(hi - lo)
-    list.append(mut raw, list.slice(b, lo, hi))
-    bytes_to_string(take raw, line)
+    option.unwrap_or(list.find_byte2(b, pos, n, b'\n', b'\r'), n)
 }
 
 fn parse_key_span(source: String, at: u64, line: u64) -> Result[(String, u64), Error] {
@@ -160,7 +154,7 @@ fn parse_quoted(
             at += 1
             at = skip_hspace(b, at)
             if at < n && b[at] == b'#' {
-                at = skip_to_eol(b, at)
+                at = skip_to_eol(b, at + 1)
             } else if at < n && !is_eol(b[at]) {
                 return Error(Error(line, reason: TrailingContent))
             }
@@ -223,7 +217,7 @@ fn parse_unquoted(source: String, start_at: u64, line: u64) -> Result[(String, u
         end -= 1
     }
     if at < n && b[at] == b'#' {
-        at = skip_to_eol(b, at)
+        at = skip_to_eol(b, at + 1)
     }
     let (next_at, next_line) = consume_eol(b, at, line)
     let value = string.from(string.slice(source, start, end))
@@ -282,7 +276,7 @@ fn parse_text(source: String, limits: Limits) -> Result[List[Entry], Error] {
             continue
         }
         if input[at] == b'#' {
-            at = skip_to_eol(input, at)
+            at = skip_to_eol(input, at + 1)
             let (next_at, next_line) = consume_eol(input, at, line)
             at = next_at
             line = next_line
@@ -331,7 +325,7 @@ fn parse_text(source: String, limits: Limits) -> Result[List[Entry], Error] {
             continue
         }
         if input[pos] == b'#' {
-            pos = skip_to_eol(input, pos)
+            pos = skip_to_eol(input, pos + 1)
             let (next_at, next_line) = consume_eol(input, pos, line)
             list.push(
                 mut entries,
@@ -389,27 +383,67 @@ pub fn to_map(entries: List[Entry]) -> Map[String, String] {
     take out
 }
 
+fn find_dollar(b: Bytes, at: u64, n: u64) -> Option[u64] noalloc {
+    if n - at < 16 {
+        for i in at .. n {
+            if b[i] == b'$' {
+                return Some(i)
+            }
+        }
+        return None
+    }
+    list.find_byte(b, at, n, b'$')
+}
+
 fn find_closing_brace(b: Bytes, start_at: u64) -> Option[u64] noalloc {
     let mut at = start_at
     let n = list.len(b)
     let mut depth = 1u64
+    if n - at < 16 {
+        while at < n {
+            let ch = b[at]
+            if ch == b'\\' && at + 1 < n {
+                at += 2
+                continue
+            }
+            if ch == b'$' && at + 1 < n && b[at + 1] == b'{' {
+                depth += 1
+                at += 2
+                continue
+            }
+            if ch == b'}' {
+                depth -= 1
+                if depth == 0 {
+                    return Some(at)
+                }
+            }
+            at += 1
+        }
+        return None
+    }
     while at < n {
-        if b[at] == b'\\' && at + 1 < n {
-            at += 2
-            continue
+        let Some(hit) = list.find_byte3(b, at, n, b'}', b'$', b'\\') else {
+            return None
         }
-        if b[at] == b'$' && at + 1 < n && b[at + 1] == b'{' {
-            depth += 1
-            at += 2
-            continue
-        }
-        if b[at] == b'}' {
+        let ch = b[hit]
+        if ch == b'}' {
             depth -= 1
             if depth == 0 {
-                return Some(at)
+                return Some(hit)
             }
+            at = hit + 1
+        } else if ch == b'\\' {
+            at = if hit + 1 < n {
+                hit + 2
+            } else {
+                n
+            }
+        } else if hit + 1 < n && b[hit + 1] == b'{' {
+            depth += 1
+            at = hit + 2
+        } else {
+            at = hit + 1
         }
-        at += 1
     }
     None
 }
@@ -494,140 +528,156 @@ fn expand_text(
     }
     let b = string.as_bytes(text)
     let n = list.len(b)
+    let Some(first) = find_dollar(b, 0, n) else {
+        charge_bytes(mut total_bytes, n, limits, line)?
+        return Ok(string.from(text))
+    }
     let cap = order.min(n, limits.byte_limit)
-    let mut out: Bytes = list.with_capacity(cap)
+    let mut out = string.with_capacity(cap)
     let mut at = 0u64
+    let mut next_dollar: Option[u64] = Some(first)
     while at < n {
-        if b[at] == b'\\' && at + 1 < n && b[at + 1] == b'$' {
-            charge_bytes(mut total_bytes, 1, limits, line)?
-            list.push(mut out, b'$')
-            at += 2
-            continue
+        let Some(pos) = next_dollar else {
+            charge_bytes(mut total_bytes, n - at, limits, line)?
+            string.push(mut out, string.slice(text, at, n))
+            break
         }
-        if b[at] != b'$' {
+        if pos > at && b[pos - 1] == b'\\' {
+            let lit_end = pos - 1
+            if lit_end > at {
+                charge_bytes(mut total_bytes, lit_end - at, limits, line)?
+                string.push(mut out, string.slice(text, at, lit_end))
+            }
             charge_bytes(mut total_bytes, 1, limits, line)?
-            list.push(mut out, b[at])
-            at += 1
-            continue
-        }
-        if at + 1 >= n {
-            charge_bytes(mut total_bytes, 1, limits, line)?
-            list.push(mut out, b'$')
-            at += 1
-            continue
-        }
-        if b[at + 1] == b'{' {
-            let Some(close) = find_closing_brace(b, at + 2) else {
-                return Error(Error(line, reason: UnterminatedExpansion))
+            string.push_char(mut out, '$')
+            at = pos + 1
+        } else {
+            if pos > at {
+                charge_bytes(mut total_bytes, pos - at, limits, line)?
+                string.push(mut out, string.slice(text, at, pos))
             }
-            let inner_start = at + 2
-            let mut name_end = inner_start
-            while name_end < close && is_key_cont(b[name_end]) {
-                name_end += 1
-            }
-            if name_end == inner_start || !is_key_start(b[inner_start]) {
-                return Error(Error(line, reason: InvalidExpansion))
-            }
-            let var_name = slice_utf8(b, inner_start, name_end, line)?
-            let mut has_default = false
-            let mut default_if_empty = false
-            let mut default_raw = string.new()
-            if name_end < close {
-                if b[name_end] == b':' && name_end + 1 < close && b[name_end + 1] == b'-' {
-                    has_default = true
-                    default_if_empty = true
-                    default_raw = slice_utf8(b, name_end + 2, close, line)?
-                } else if b[name_end] == b'-' {
-                    has_default = true
-                    default_raw = slice_utf8(b, name_end + 1, close, line)?
-                } else {
+            if pos + 1 >= n {
+                charge_bytes(mut total_bytes, 1, limits, line)?
+                string.push_char(mut out, '$')
+                at = pos + 1
+            } else if b[pos + 1] == b'{' {
+                let Some(close) = find_closing_brace(b, pos + 2) else {
+                    return Error(Error(line, reason: UnterminatedExpansion))
+                }
+                let inner_start = pos + 2
+                let mut name_end = inner_start
+                while name_end < close && is_key_cont(b[name_end]) {
+                    name_end += 1
+                }
+                if name_end == inner_start || !is_key_start(b[inner_start]) {
                     return Error(Error(line, reason: InvalidExpansion))
                 }
+                let var_name = string.slice(text, inner_start, name_end)
+                let mut has_default = false
+                let mut default_if_empty = false
+                let mut default_lo = close
+                if name_end < close {
+                    if b[name_end] == b':' && name_end + 1 < close && b[name_end + 1] == b'-' {
+                        has_default = true
+                        default_if_empty = true
+                        default_lo = name_end + 2
+                    } else if b[name_end] == b'-' {
+                        has_default = true
+                        default_lo = name_end + 1
+                    } else {
+                        return Error(Error(line, reason: InvalidExpansion))
+                    }
+                }
+                let found = resolve_var(
+                    var_name,
+                    entries,
+                    by_key,
+                    lookup,
+                    limits,
+                    line,
+                    depth,
+                    mut visiting,
+                    mut resolved,
+                    mut total_bytes,
+                )?
+                let replacement = match take found {
+                    Some(v) => if has_default && default_if_empty && string.byte_len(v) == 0 {
+                        expand_text(
+                            string.slice(text, default_lo, close),
+                            entries,
+                            by_key,
+                            lookup,
+                            limits,
+                            line,
+                            depth + 1,
+                            mut visiting,
+                            mut resolved,
+                            mut total_bytes,
+                        )?
+                    } else {
+                        take v
+                    },
+                    None => if has_default {
+                        expand_text(
+                            string.slice(text, default_lo, close),
+                            entries,
+                            by_key,
+                            lookup,
+                            limits,
+                            line,
+                            depth + 1,
+                            mut visiting,
+                            mut resolved,
+                            mut total_bytes,
+                        )?
+                    } else {
+                        string.new()
+                    },
+                }
+                charge_bytes(mut total_bytes, string.byte_len(replacement), limits, line)?
+                string.push(mut out, replacement)
+                at = close + 1
+            } else if is_key_start(b[pos + 1]) {
+                let name_start = pos + 1
+                let mut name_end = name_start + 1
+                while name_end < n && is_var_cont(b[name_end]) {
+                    name_end += 1
+                }
+                let var_name = string.slice(text, name_start, name_end)
+                let found = resolve_var(
+                    var_name,
+                    entries,
+                    by_key,
+                    lookup,
+                    limits,
+                    line,
+                    depth,
+                    mut visiting,
+                    mut resolved,
+                    mut total_bytes,
+                )?
+                if let Some(v) = found {
+                    charge_bytes(mut total_bytes, string.byte_len(v), limits, line)?
+                    string.push(mut out, v)
+                }
+                at = name_end
+            } else {
+                charge_bytes(mut total_bytes, 1, limits, line)?
+                string.push_char(mut out, '$')
+                at = pos + 1
             }
-            let found = resolve_var(
-                var_name,
-                entries,
-                by_key,
-                lookup,
-                limits,
-                line,
-                depth,
-                mut visiting,
-                mut resolved,
-                mut total_bytes,
-            )?
-            let replacement = match found {
-                Some(v) => if has_default && default_if_empty && string.byte_len(v) == 0 {
-                    expand_text(
-                        default_raw,
-                        entries,
-                        by_key,
-                        lookup,
-                        limits,
-                        line,
-                        depth + 1,
-                        mut visiting,
-                        mut resolved,
-                        mut total_bytes,
-                    )?
-                } else {
-                    string.from(v)
-                },
-                None => if has_default {
-                    expand_text(
-                        default_raw,
-                        entries,
-                        by_key,
-                        lookup,
-                        limits,
-                        line,
-                        depth + 1,
-                        mut visiting,
-                        mut resolved,
-                        mut total_bytes,
-                    )?
-                } else {
-                    string.new()
-                },
-            }
-            let rep_bytes = string.as_bytes(replacement)
-            charge_bytes(mut total_bytes, list.len(rep_bytes), limits, line)?
-            list.append(mut out, rep_bytes)
-            at = close + 1
-            continue
         }
-        if is_key_start(b[at + 1]) {
-            let name_start = at + 1
-            let mut name_end = name_start + 1
-            while name_end < n && is_var_cont(b[name_end]) {
-                name_end += 1
+        if at < n {
+            next_dollar = if b[at] == b'$' {
+                Some(at)
+            } else if b[at] == b'\\' && at + 1 < n && b[at + 1] == b'$' {
+                Some(at + 1)
+            } else {
+                find_dollar(b, at, n)
             }
-            let var_name = slice_utf8(b, name_start, name_end, line)?
-            let found = resolve_var(
-                var_name,
-                entries,
-                by_key,
-                lookup,
-                limits,
-                line,
-                depth,
-                mut visiting,
-                mut resolved,
-                mut total_bytes,
-            )?
-            if let Some(v) = found {
-                let rep_bytes = string.as_bytes(v)
-                charge_bytes(mut total_bytes, list.len(rep_bytes), limits, line)?
-                list.append(mut out, rep_bytes)
-            }
-            at = name_end
-            continue
         }
-        charge_bytes(mut total_bytes, 1, limits, line)?
-        list.push(mut out, b'$')
-        at += 1
     }
-    bytes_to_string(take out, line)
+    Ok(take out)
 }
 
 /// Pure variable interpolation with cycle detection. Expands `$VAR`, `${VAR}`,
@@ -644,6 +694,9 @@ pub fn expand_with(
     lookup: Map[String, String],
     limits: Limits,
 ) -> Result[List[Entry], Error] {
+    if list.len(entries) == 0 {
+        return Ok(list.new())
+    }
     let mut by_key: Map[String, u64] = map.new()
     for i in 0u64 .. list.len(entries) {
         map.insert(mut by_key, string.from(entries[i].key), i)
