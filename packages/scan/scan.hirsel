@@ -33,6 +33,8 @@ const SHARES: String =
 
 const NOWHERE: u64 = 0xffffffffffffffff
 
+const FULL_SHARE: u64 = 64462
+
 // Columns considered for the tables.
 const WINDOW: u64 = 16
 
@@ -230,7 +232,8 @@ fn nest(mut set: Literals, last: u64, node: u64) -> u64 {
 
 // Breadth first so every proper suffix already has its own links.
 fn suffixes(mut set: Literals) {
-    let mut queue: List[u64] = [0u64]
+    let mut queue: List[u64] = list.with_capacity(list.len(set.nodes))
+    list.push(mut queue, 0u64)
     let mut i = 0u64
     while i < list.len(queue) {
         let parent = queue[i]
@@ -253,12 +256,8 @@ fn suffixes(mut set: Literals) {
     }
 }
 
-// Expected number of times in 65536 bytes.
-fn share(byte: u8) -> u64 noalloc {
-    if byte >= 128 {
-        return 8
-    }
-    let code: u64 = int.widen(string.as_bytes(SHARES)[int.widen(byte)] - b'A')
+fn share_ascii(byte: u64) -> u64 noalloc {
+    let code: u64 = int.widen(string.as_bytes(SHARES)[byte] - b'A')
     let whole = if code & 1 == 0 {
         65536u64
     } else {
@@ -267,31 +266,59 @@ fn share(byte: u8) -> u64 noalloc {
     whole >> (code >> 1)
 }
 
+// Expected number of times in 65536 bytes.
+fn share(byte: u8) -> u64 noalloc {
+    if byte >= 128 {
+        return 8
+    }
+    share_ascii(int.widen(byte))
+}
+
 // The rarest byte, and the rarest different one: the last of equals, because words
 // differ less in neighbouring letters.
-fn anchor(p: Bytes, usable: List[bool]) -> Option[Anchor] noalloc {
-    let mut a = NOWHERE
-    let mut b = NOWHERE
-    for i in 0u64 .. order.min(list.len(p), list.len(usable)) {
-        if !usable[i] {
-            continue
-        }
-        if a == NOWHERE || share(p[i]) < share(p[a]) {
-            if a != NOWHERE && p[a] != p[i] {
-                b = a
-            }
-            a = i
-        } else if p[i] != p[a] && (b == NOWHERE || share(p[i]) <= share(p[b])) {
-            b = i
-        }
-    }
-    if a == NOWHERE {
+fn anchor(p: Bytes, usable: u64) -> Option[Anchor] noalloc {
+    let n = order.min(list.len(p), 64)
+    if n == 0 {
         return None
+    }
+    let mut bits = if n == 64 {
+        usable
+    } else {
+        usable & ((1u64 << n) - 1)
+    }
+    if bits == 0 {
+        return None
+    }
+    let a0: u64 = int.widen(int.trailing_zeros(bits))
+    bits &= bits - 1
+    let mut a = a0
+    let mut b = NOWHERE
+    let mut pa = p[a0]
+    let mut pb = pa
+    let mut sa = share(pa)
+    let mut sb = NOWHERE
+    while bits != 0 {
+        let i: u64 = int.widen(int.trailing_zeros(bits))
+        bits &= bits - 1
+        let pi = p[i]
+        let si = share(pi)
+        if si < sa {
+            b = a
+            pb = pa
+            sb = sa
+            a = i
+            pa = pi
+            sa = si
+        } else if pi != pa && (b == NOWHERE || si <= sb) {
+            b = i
+            pb = pi
+            sb = si
+        }
     }
     if b == NOWHERE {
         b = a
     }
-    Some(Anchor(a, b, x: p[a], y: p[b]))
+    Some(Anchor(a, b, x: pa, y: pb))
 }
 
 // Expected number of candidates in 65536 bytes.
@@ -303,34 +330,43 @@ fn passes(p: Anchor) -> u64 noalloc {
     }
 }
 
-// Literals that share a bit admit extra candidates, never fewer. Past its end a
-// literal allows every byte.
-fn include(mut lo: Inline[u8, 16], mut hi: Inline[u8, 16], p: Bytes, at: u64, bit: u8) noalloc {
-    if at < list.len(p) {
-        let a: u64 = int.widen(p[at])
-        lo[a & 15] |= bit
-        hi[a >> 4] |= bit
-    } else {
-        for j in 0u64 .. 16 {
-            lo[j] |= bit
-            hi[j] |= bit
+// How often each of the eight bits passes a column, in 65536 bytes.
+fn column_shares(lo: Inline[u8, 16], hi: Inline[u8, 16]) -> Inline[u64, 8] noalloc {
+    let mut out: Inline[u64, 8] = [0; 8]
+    for h in 0u64 .. 8 {
+        let hbits = hi[h]
+        if hbits == 0 {
+            continue
+        }
+        let base = h << 4
+        for l in 0u64 .. 16 {
+            let mut bits: u64 = int.widen(lo[l] & hbits)
+            if bits != 0 {
+                let s = share_ascii(base | l)
+                while bits != 0 {
+                    out[int.widen(int.trailing_zeros(bits))] += s
+                    bits &= bits - 1
+                }
+            }
         }
     }
-}
-
-// How often each of the eight bits passes a column, in 65536 bytes.
-fn column(patterns: List[Bytes], at: u64) -> Inline[u64, 8] noalloc {
-    let mut lo: Inline[u8, 16] = [0; 16]
-    let mut hi: Inline[u8, 16] = [0; 16]
-    for id in 0u64 .. list.len(patterns) {
-        include(mut lo, mut hi, patterns[id], at, int.narrow(1u64 << (id & 7)))
-    }
-    let mut out: Inline[u64, 8] = [0; 8]
-    for byte in 0u64 .. 256 {
-        let mut bits: u64 = int.widen(lo[byte & 15] & hi[byte >> 4])
-        while bits != 0 {
-            out[int.widen(int.trailing_zeros(bits))] += share(int.narrow(byte))
-            bits &= bits - 1
+    let upper = hi[8] | hi[9] | hi[10] | hi[11] | hi[12] | hi[13] | hi[14] | hi[15]
+    if upper != 0 {
+        let mut hi_cnt: Inline[u64, 8] = [0; 8]
+        for h in 8u64 .. 16 {
+            let mut bits: u64 = int.widen(hi[h])
+            while bits != 0 {
+                hi_cnt[int.widen(int.trailing_zeros(bits))] += 8
+                bits &= bits - 1
+            }
+        }
+        for l in 0u64 .. 16 {
+            let mut bits: u64 = int.widen(lo[l] & upper)
+            while bits != 0 {
+                let b: u64 = int.widen(int.trailing_zeros(bits))
+                out[b] += hi_cnt[b]
+                bits &= bits - 1
+            }
         }
     }
     out
@@ -346,24 +382,63 @@ fn weight(shares: Inline[u64, 8]) -> u64 noalloc {
 
 fn tables(patterns: List[Bytes], longest: u64) -> (Tables, u64) noalloc {
     let width = order.min(longest, WINDOW)
+    let nbits = order.min(list.len(patterns), 8)
+    let full_mask: u8 = int.narrow((1u64 << nbits) - 1)
+    let mut los: Inline[Inline[u8, 16], 16] = [[0; 16]; 16]
+    let mut his: Inline[Inline[u8, 16], 16] = [[0; 16]; 16]
+    let mut wild: Inline[u8, 16] = [0; 16]
+    for id in 0u64 .. list.len(patterns) {
+        let bit: u8 = int.narrow(1u64 << (id & 7))
+        let p = patterns[id]
+        let upto = order.min(list.len(p), width)
+        for i in 0u64 .. upto {
+            let a: u64 = int.widen(p[i])
+            los[i][a & 15] |= bit
+            his[i][a >> 4] |= bit
+        }
+        if upto < width {
+            wild[upto] |= bit
+        }
+    }
     let mut columns: Inline[Inline[u64, 8], 16] = [[0; 8]; 16]
+    let mut weights: Inline[u64, 16] = [0; 16]
+    let mut wild_acc: u8 = 0
     for i in 0u64 .. width {
-        columns[i] = column(patterns, i)
+        wild_acc |= wild[i]
+        if wild_acc == full_mask {
+            los[i] = [full_mask; 16]
+            his[i] = [full_mask; 16]
+            for bit in 0u64 .. nbits {
+                columns[i][bit] = FULL_SHARE
+            }
+            weights[i] = nbits * FULL_SHARE
+            continue
+        }
+        if wild_acc != 0 {
+            for j in 0u64 .. 16 {
+                los[i][j] |= wild_acc
+                his[i][j] |= wild_acc
+            }
+        }
+        let col = column_shares(los[i], his[i])
+        columns[i] = col
+        weights[i] = weight(col)
     }
     let mut first = 0u64
     let mut second = 0u64
     let mut fewest = NOWHERE
     for i in 0u64 .. width {
+        if weights[i] < fewest {
+            fewest = weights[i]
+            first = i
+            second = i
+        }
         let left = columns[i]
-        for j in i .. width {
+        for j in i + 1 .. width {
             let right = columns[j]
             let mut total = 0u64
-            for bit in 0u64 .. 8 {
-                total += if i == j {
-                    left[bit]
-                } else {
-                    left[bit] * right[bit] >> 16
-                }
+            for bit in 0u64 .. nbits {
+                total += left[bit] * right[bit] >> 16
             }
             if total < fewest {
                 fewest = total
@@ -372,29 +447,26 @@ fn tables(patterns: List[Bytes], longest: u64) -> (Tables, u64) noalloc {
             }
         }
     }
-    if weight(columns[second]) < weight(columns[first]) {
+    if weights[second] < weights[first] {
         let other = first
         first = second
         second = other
     }
-    let mut f = Tables(
-        lo: [0; 16],
-        hi: [0; 16],
-        second_lo: [0; 16],
-        second_hi: [0; 16],
-        first,
-        second,
+    (
+        Tables(
+            lo: los[first],
+            hi: his[first],
+            second_lo: los[second],
+            second_hi: his[second],
+            first,
+            second,
+        ),
+        fewest,
     )
-    for id in 0u64 .. list.len(patterns) {
-        let bit: u8 = int.narrow(1u64 << (id & 7))
-        include(mut f.lo, mut f.hi, patterns[id], first, bit)
-        include(mut f.second_lo, mut f.second_hi, patterns[id], second, bit)
-    }
-    (f, fewest)
 }
 
 // The cheapest filter by the shares, in instructions for 65536 bytes.
-fn filter(patterns: List[Bytes]) -> Filter {
+fn filter(patterns: List[Bytes], shortest: u64, longest: u64) -> Filter {
     let mut out = Filter(
         kind: Unfiltered,
         anchors: [],
@@ -410,51 +482,81 @@ fn filter(patterns: List[Bytes]) -> Filter {
         shortest: 0,
     )
     let count = list.len(patterns)
-    if count == 0 {
+    if count == 0 || shortest == 0 {
         return take out
-    }
-    let mut shortest = list.len(patterns[0])
-    let mut longest = 0u64
-    for p in patterns {
-        shortest = order.min(shortest, list.len(p))
-        longest = order.max(longest, list.len(p))
-    }
-    if shortest == 0 {
-        return take out
-    }
-    let mut shared: List[bool] = []
-    for i in 0u64 .. order.min(shortest, 64) {
-        let mut same = true
-        for p in patterns {
-            same = same && p[i] == patterns[0][i]
-        }
-        list.push(mut shared, same)
     }
     out.shortest = shortest
-    let mut cost = NOWHERE
-    if let Some(p) = anchor(patterns[0], shared) {
-        out.kind = One
-        out.anchors = [p]
-        cost = PAIR + passes(p) * VERIFY
-        out.reach = order.max(p.a, p.b) + 1
-    }
     if count == 1 {
+        if let Some(p) = anchor(patterns[0], NOWHERE) {
+            out.kind = One
+            out.anchors = [p]
+        }
         out.reach = shortest
         return take out
     }
+    let limit = order.min(shortest, 64)
+    let mut shared = if limit == 64 {
+        NOWHERE
+    } else {
+        (1u64 << limit) - 1
+    }
+    let p0 = patterns[0]
+    if limit >= 32 {
+        let tail = limit - 32
+        let a0: Simd[u8, 32] = list.lanes(p0, 0)
+        let a1: Simd[u8, 32] = list.lanes(p0, tail)
+        for k in 1u64 .. count {
+            let pk = patterns[k]
+            let m0 = simd.bitmask(simd.eq(list.lanes(pk, 0), a0))
+            let m1 = simd.bitmask(simd.eq(list.lanes(pk, tail), a1))
+            shared &= m0 | (m1 << tail)
+            if shared == 0 {
+                break
+            }
+        }
+    } else {
+        for k in 1u64 .. count {
+            let pk = patterns[k]
+            let mut rem = shared
+            while rem != 0 {
+                let i: u64 = int.widen(int.trailing_zeros(rem))
+                rem &= rem - 1
+                if pk[i] != p0[i] {
+                    shared &= ~(1u64 << i)
+                }
+            }
+            if shared == 0 {
+                break
+            }
+        }
+    }
+    let empty_anchor = Anchor(a: 0, b: 0, x: 0, y: 0)
+    let mut chosen: Inline[Anchor, 4] = [empty_anchor; 4]
+    let mut chosen_count = 0u64
+    let mut cost = NOWHERE
+    if shared != 0 {
+        if let Some(p) = anchor(p0, shared) {
+            out.kind = One
+            chosen[0] = p
+            chosen_count = 1
+            cost = PAIR + passes(p) * VERIFY
+            out.reach = order.max(p.a, p.b) + 1
+        }
+    }
     if count <= 4 {
-        let all = std.list.filled(64, true)
-        let mut each: List[Anchor] = []
+        let mut each: Inline[Anchor, 4] = [empty_anchor; 4]
+        let mut each_count = 0u64
         let mut candidates = 0u64
         let mut apart = 0u64
         let mut far = 0u64
         for one in patterns {
-            if let Some(p) = anchor(one, all) {
+            if let Some(p) = anchor(one, NOWHERE) {
                 candidates += passes(p)
                 // The second byte is read once in 128 starts at most.
                 apart += APART + order.min(share(p.x), 512) * SECOND
                 far = order.max(far, order.max(p.a, p.b) + 1)
-                list.push(mut each, p)
+                each[each_count] = p
+                each_count += 1
             }
         }
         let together = count * TOGETHER
@@ -462,7 +564,8 @@ fn filter(patterns: List[Bytes]) -> Filter {
         if total < cost {
             cost = total
             out.reach = far
-            out.anchors = take each
+            chosen = each
+            chosen_count = each_count
             out.kind = if count < 4 && apart < together {
                 Apart
             } else if count == 2 {
@@ -478,7 +581,15 @@ fn filter(patterns: List[Bytes]) -> Filter {
             out.kind = Nibbles
             out.reach = order.max(f.first, f.second) + 1
             out.tables = f
+            chosen_count = 0
         }
+    }
+    if chosen_count > 0 {
+        let mut anchors: List[Anchor] = list.with_capacity(chosen_count)
+        for i in 0u64 .. chosen_count {
+            list.push(mut anchors, chosen[i])
+        }
+        out.anchors = take anchors
     }
     take out
 }
@@ -496,22 +607,35 @@ pub fn compile(
     let mut remaining = max_pattern_bytes
     let mut has_lf = false
     let mut has_cr = false
+    let mut shortest = if count > 0 {
+        list.len(patterns[0])
+    } else {
+        0u64
+    }
+    let mut longest = 0u64
     for pattern in patterns {
-        if list.len(pattern) > remaining {
+        let plen = list.len(pattern)
+        if plen > remaining {
             return Error(PatternByteLimit)
         }
-        remaining -= list.len(pattern)
-        has_lf = has_lf || std.list.find_byte(pattern, 0, list.len(pattern), b'\n') != None
-        has_cr = has_cr || std.list.find_byte(pattern, 0, list.len(pattern), b'\r') != None
+        remaining -= plen
+        shortest = order.min(shortest, plen)
+        longest = order.max(longest, plen)
+        has_lf = has_lf || std.list.find_byte(pattern, 0, plen, b'\n') != None
+        has_cr = has_cr || std.list.find_byte(pattern, 0, plen, b'\r') != None
     }
-    let filter = filter(patterns)
+    let filter = filter(patterns, shortest, longest)
     let mut set = Literals(
         count,
         needle: [],
         has_lf,
         has_cr,
         repeats: false,
-        nodes: [],
+        nodes: if count > 0 {
+            list.with_capacity(longest + 1)
+        } else {
+            []
+        },
         rows: [],
         duplicate: [],
         inside: [],
@@ -522,7 +646,7 @@ pub fn compile(
         list.push(mut set.nodes, node(0, 0, 0, 0, count))
         set.nodes[0].row = 1
         list.fill(mut set.rows, 256, 0u64)
-        set.duplicate = std.list.filled(count, count)
+        list.fill(mut set.duplicate, count, count)
         list.fill(mut set.inside, max_pattern_bytes - remaining, NOWHERE)
         let mut id = count
         let mut text = 0u64
@@ -776,18 +900,19 @@ fn nibbles(f: Tables, input: Bytes, last: u64, initial: u64) -> Block noalloc {
         let i = int.wrapping_add(at, f.first)
         let left = list.slice(input, i, int.wrapping_add(i, 64))
         let a: Simd[u8, 32] = list.lanes(left, 0)
+        let p = simd.swizzle(lo, a & mask) & simd.swizzle(hi, a >> 4)
         let b: Simd[u8, 32] = list.lanes(left, 32)
-        let p = simd.swizzle(lo, a & mask) & simd.swizzle(hi, (a >> 4) & mask)
-        let q = simd.swizzle(lo, b & mask) & simd.swizzle(hi, (b >> 4) & mask)
+        let q = simd.swizzle(lo, b & mask) & simd.swizzle(hi, b >> 4)
         // Where the rarer column admits nothing the other is not read.
         if simd.any(p | q) {
             let j = int.wrapping_add(at, f.second)
             let right = list.slice(input, j, int.wrapping_add(j, 64))
             let c: Simd[u8, 32] = list.lanes(right, 0)
+            let r = p & simd.swizzle(second_lo, c & mask) & simd.swizzle(second_hi, c >> 4)
+            let m0 = simd.bitmask(simd.eq(r, zero))
             let d: Simd[u8, 32] = list.lanes(right, 32)
-            let r = p & simd.swizzle(second_lo, c & mask) & simd.swizzle(second_hi, (c >> 4) & mask)
-            let s = q & simd.swizzle(second_lo, d & mask) & simd.swizzle(second_hi, (d >> 4) & mask)
-            let marks = ~(simd.bitmask(simd.eq(r, zero)) | (simd.bitmask(simd.eq(s, zero)) << 32))
+            let s = q & simd.swizzle(second_lo, d & mask) & simd.swizzle(second_hi, d >> 4)
+            let marks = ~(m0 | (simd.bitmask(simd.eq(s, zero)) << 32))
             if marks != 0 {
                 return Block(at, marks, next: at + 64)
             }
@@ -1202,6 +1327,39 @@ fn sparse(
 ) -> Result[(), Error] {
     let size = list.len(set.needle)
     let mut at = from
+    if set.count == 1 && size == 1 {
+        let target = set.needle[0]
+        let n = list.len(input)
+        let v: Simd[u8, 32] = simd.splat(target)
+        if n >= 64 {
+            let limit = n - 64
+            while at <= limit {
+                let chunk = list.slice(input, at, at + 64)
+                let a: Simd[u8, 32] = list.lanes(chunk, 0)
+                let b: Simd[u8, 32] = list.lanes(chunk, 32)
+                let mut marks = simd.bitmask(simd.eq(a, v)) | (simd.bitmask(simd.eq(b, v)) << 32)
+                while marks != 0 {
+                    if list.len(hits) == max_hits {
+                        return Error(HitLimit)
+                    }
+                    let start = at + int.widen(int.trailing_zeros(marks))
+                    list.push(mut hits, Hit(pattern: 0, start, end: start + 1))
+                    marks &= marks - 1
+                }
+                at += 64
+            }
+        }
+        while at < n {
+            if input[at] == target {
+                if list.len(hits) == max_hits {
+                    return Error(HitLimit)
+                }
+                list.push(mut hits, Hit(pattern: 0, start: at, end: at + 1))
+            }
+            at += 1
+        }
+        return Ok(())
+    }
     let mut spent = 0u64
     let mut since = from
     loop {
