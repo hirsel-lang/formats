@@ -1,0 +1,146 @@
+pub type FileKind: key + send + cross = Directory | File | Symlink | Other
+
+pub type Item: plain + cross {
+    end: u64,
+    kind: FileKind,
+    size: u64,
+    inode: u64
+}
+
+pub type Listing: cross {
+    names: String,
+    entries: List[Item]
+}
+
+pub type Metadata: key + cross = Names | Measure(u64)
+
+type Mode: key + cross = Skip | StatPaths | StatRelative
+
+fn listing(take root: Dir, take path: String, take mode: Mode) -> Result[Listing, String] waits {
+    let mut parent = root
+    let mut relative = path == ""
+    if mode == StatRelative && !relative {
+        if let Ok(dir) = std.dir.narrow(root, path) {
+            parent = dir
+            relative = true
+        }
+    }
+    let at = if relative {
+        None
+    } else {
+        Some(clone(path))
+    }
+    let mut handle = std.dir.entries(parent, at) ?=> |_| "cannot list /\(path)"
+    let mut prefix = if mode != Skip && !relative {
+        "\(path)/"
+    } else {
+        string.new()
+    }
+    let base = string.byte_len(prefix)
+    let mut raw: Bytes = list.with_capacity(8192)
+    let mut names = string.new()
+    let mut entries: List[Item] = []
+    loop {
+        list.clear(mut raw)
+        let count = std.dir.next_entries(mut handle, mut raw) ?=> |_| "cannot list /\(path)"
+        if count == 0 {
+            break
+        }
+        list.reserve(mut entries, count)
+        string.reserve(mut names, list.len(raw))
+        let mut i = 0u64
+        for _ in 0 .. count {
+            let kind: FileKind = match raw[i] {
+                0 => File,
+                1 => Directory,
+                2 => Symlink,
+                3 => Other,
+                _ => return Error("invalid directory entry in /\(path)"),
+            }
+            let len: u16 = list.word_le(raw, i + 1)
+            i += 3
+            let end = i + int.widen(len)
+            let Some(name) = string.view_utf8(list.slice(raw, i, end)) else {
+                return Error("non-UTF-8 name in /\(path)")
+            }
+            let (size, inode) = if mode != Skip {
+                let meta = if base == 0 {
+                    std.dir.stat(parent, name)
+                } else {
+                    string.truncate(mut prefix, base)
+                    string.push(mut prefix, name)
+                    std.dir.stat(root, prefix)
+                }
+                    ?=> |_| "cannot stat /\(path)/\(name)"
+                (meta.size, meta.inode)
+            } else {
+                (0u64, 0u64)
+            }
+            string.push(mut names, name)
+            list.push(mut entries, Item(end: string.byte_len(names), kind, size, inode))
+            i = end
+        }
+    }
+    Ok(Listing(names: take names, entries: take entries))
+}
+
+fn mode(metadata: Metadata, i: u64) -> Mode {
+    match metadata {
+        Names => Skip,
+        Measure(pins) => if i < pins {
+            StatRelative
+        } else {
+            StatPaths
+        },
+    }
+}
+
+type Batch = Result[Listing, String]
+
+/// Visit a growing folder queue in order. The visitor appends the children to descend into.
+/// Names occupy consecutive UTF-8 ranges ending at each item's end. Metadata is zero unless requested.
+pub fn walk_tree[T](
+    root: Dir,
+    tasks: Tasks,
+    grant: Cores,
+    jobs: u64,
+    metadata: Metadata,
+    mut folders: List[T],
+    path: scoped fn(T) -> String,
+    visit: scoped fn(mut List[T], u64, Listing) -> Result[(), String] waits,
+) -> Result[(), String] waits {
+    let width = order.max(1u64, order.min(jobs, 1u64 + int.widen(cores.available(grant))))
+    let mut start = 0u64
+    while start < list.len(folders) {
+        let end = order.min(list.len(folders), start + width)
+        let mut work: List[Task[Batch]] = []
+        for i in start + 1 .. end {
+            let Ok(
+                take handle,
+            ) = task.try_spawn_unit_on(
+                tasks,
+                grant,
+                bytes 33554432,
+                root,
+                path(folders[i]),
+                mode(metadata, i),
+                listing,
+            ) else {
+                break
+            }
+            list.push(mut work, take handle)
+        }
+        list.reverse(mut work)
+        for i in start .. end {
+            let rows = if i != start && !list.is_empty(work) {
+                let handle = option.unwrap(list.pop(mut work))
+                task.join(take handle) ?=> |_| "directory worker failed"
+            } else {
+                listing(root, path(folders[i]), mode(metadata, i))
+            }
+            visit(mut folders, i, rows?)?
+        }
+        start = end
+    }
+    Ok(())
+}

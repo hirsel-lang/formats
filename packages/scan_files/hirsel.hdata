@@ -8,6 +8,7 @@ pkg_v1.Package(
     sources: [
         ("stream.hirsel", "scan_files"),
         ("discovery.hirsel", "scan_files"),
+        ("tree.hirsel", "scan_files"),
         ("driver.hirsel", "scan_files"),
     ],
     dependencies: [
