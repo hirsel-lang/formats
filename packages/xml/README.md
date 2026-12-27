@@ -75,7 +75,7 @@ Extract the suite under the repository (for example `.xmlconf/xmlconf`), then fr
 repository root stage and run the generated laws:
 
 ```sh
-hirsel run tools/xmlconf --frozen -- .xmlconf/xmlconf .xmlconf/stage
+hirsel run tools/xmlconf --frozen -- .xmlconf/xmlconf stage
 hirsel lock .xmlconf/stage
 hirsel test .xmlconf/stage/xml --all --test-timeout 300
 ```

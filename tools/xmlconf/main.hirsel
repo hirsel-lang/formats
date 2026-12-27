@@ -1,9 +1,9 @@
 // Stage the XML package's conformance laws from the extracted W3C xmlconf 20130923 suite.
 // From the repository root, with the suite extracted under SUITE and DEST a new directory under
-// the repository:
+// .xmlconf, the only place this writes:
 //   hirsel run tools/xmlconf --frozen -- SUITE DEST
-//   hirsel lock DEST
-//   hirsel test DEST/xml --all --test-timeout 300
+//   hirsel lock .xmlconf/DEST
+//   hirsel test .xmlconf/DEST/xml --all --test-timeout 300
 // Four laws keep parser evidence apart from the package's refusal of every DTD:
 // - xmlconf_syntax_refusals: malformed documents without a DTD, never refused as DtdForbidden;
 // - xmlconf_canonical_output: well-formed documents, a declaration-only DTD removed first;
@@ -13,7 +13,7 @@
 // DEST/skipped.tsv lists each skipped test with its reason.
 
 const LAW: String =
-    "\nfn record_failure(mut failures: String, id: String, complaint: String) {\n    string.push(mut failures, id)\n    string.push(mut failures, \" \")\n    string.push(mut failures, complaint)\n    string.push(mut failures, \"\\n\")\n}\n\nfn refuse(mut failures: String, id: String, take input: Bytes, dtd: bool) {\n    match streamed(input, xml.defaults()) {\n        Error(Syntax) => {},\n        Error(BadNamespace) => {},\n        Error(BadCharacter) => {},\n        Error(BadEncoding) => {},\n        Error(UnsupportedEncoding) => {},\n        Error(UnknownEntity) => {},\n        Error(DtdForbidden) => {\n            if !dtd { record_failure(mut failures, id, \"stream DTD refusal without a DTD\") }\n        },\n        Error(_) => record_failure(mut failures, id, \"stream resource limit\"),\n        Ok(_) => record_failure(mut failures, id, \"stream accepted malformed document\"),\n    }\n    match xml.parse(take input, xml.defaults()) {\n        Error(Syntax) => {},\n        Error(BadNamespace) => {},\n        Error(BadCharacter) => {},\n        Error(BadEncoding) => {},\n        Error(UnsupportedEncoding) => {},\n        Error(UnknownEntity) => {},\n        Error(DtdForbidden) => {\n            if !dtd {\n                record_failure(mut failures, id, \"DTD refusal without a DTD\")\n            }\n        },\n        Error(_) => record_failure(mut failures, id, \"resource limit\"),\n        Ok(_) => record_failure(mut failures, id, \"accepted malformed document\"),\n    }\n}\n\nfn forbid(mut failures: String, id: String, take input: Bytes) {\n    if let Error(DtdForbidden) = streamed(input, xml.defaults()) {} else {\n        record_failure(mut failures, id, \"stream did not refuse DTD\")\n    }\n    match xml.parse(take input, xml.defaults()) {\n        Error(DtdForbidden) => {},\n        Error(_) => record_failure(mut failures, id, \"refused for something other than its DTD\"),\n        Ok(_) => record_failure(mut failures, id, \"accepted a DTD\"),\n    }\n}\n\nfn accept(mut failures: String, id: String, take input: Bytes, expected: Option[Bytes]) {\n    match streamed(input, xml.defaults()) {\n        Ok(actual) => match pulled(input) {\n            Ok(want) => {\n                if actual != want { record_failure(mut failures, id, \"stream differs from pull\") }\n            },\n            Error(_) => record_failure(mut failures, id, \"pull refused\"),\n        },\n        Error(_) => record_failure(mut failures, id, \"stream refused\"),\n    }\n    match xml.parse(take input, xml.defaults()) {\n        Ok(take doc) => {\n            if let Some(want) = expected {\n                match xml.canonical(doc, xml.defaults()) {\n                    Ok(actual) => {\n                        if actual != want {\n                            record_failure(mut failures, id, \"canonical output mismatch\")\n                        }\n                    },\n                    Error(_) => record_failure(mut failures, id, \"writer error\"),\n                }\n            }\n        },\n        Error(BadEncoding) => record_failure(mut failures, id, \"bad encoding\"),\n        Error(UnsupportedEncoding) => record_failure(mut failures, id, \"unsupported encoding\"),\n        Error(BadNamespace) => record_failure(mut failures, id, \"bad namespace\"),\n        Error(DtdForbidden) => record_failure(mut failures, id, \"DTD refused\"),\n        Error(_) => record_failure(mut failures, id, \"valid input refused\"),\n    }\n}\n"
+    "\nfn record_failure(mut failures: String, id: String, complaint: String) {\n    string.push(mut failures, id)\n    string.push(mut failures, \" \")\n    string.push(mut failures, complaint)\n    string.push(mut failures, \"\\n\")\n}\n\nfn refuse(mut failures: String, id: String, take input: Bytes, dtd: bool) {\n    match streamed(input, xml.defaults()) {\n        Error(Syntax) => {},\n        Error(BadNamespace) => {},\n        Error(BadCharacter) => {},\n        Error(BadEncoding) => {},\n        Error(UnsupportedEncoding) => {},\n        Error(UnknownEntity) => {},\n        Error(DtdForbidden) => {\n            if !dtd { record_failure(mut failures, id, \"stream DTD refusal without a DTD\") }\n        },\n        Error(ByteLimit | DepthLimit | AttributeLimit | NameLimit | StepLimit | Resources(_)) => record_failure(mut failures, id, \"stream resource limit\"),\n        Error(ParserFailed) => record_failure(mut failures, id, \"stream parser failed\"),\n        Ok(_) => record_failure(mut failures, id, \"stream accepted malformed document\"),\n    }\n    match xml.parse(take input, xml.defaults()) {\n        Error(Syntax) => {},\n        Error(BadNamespace) => {},\n        Error(BadCharacter) => {},\n        Error(BadEncoding) => {},\n        Error(UnsupportedEncoding) => {},\n        Error(UnknownEntity) => {},\n        Error(DtdForbidden) => {\n            if !dtd {\n                record_failure(mut failures, id, \"DTD refusal without a DTD\")\n            }\n        },\n        Error(ByteLimit | DepthLimit | AttributeLimit | NameLimit | StepLimit | Resources(_)) => record_failure(mut failures, id, \"resource limit\"),\n        Error(ParserFailed) => record_failure(mut failures, id, \"parser failed\"),\n        Ok(_) => record_failure(mut failures, id, \"accepted malformed document\"),\n    }\n}\n\nfn forbid(mut failures: String, id: String, take input: Bytes) {\n    if let Error(DtdForbidden) = streamed(input, xml.defaults()) {} else {\n        record_failure(mut failures, id, \"stream did not refuse DTD\")\n    }\n    match xml.parse(take input, xml.defaults()) {\n        Error(DtdForbidden) => {},\n        Error(Syntax | BadEncoding | UnsupportedEncoding | BadCharacter | BadNamespace | UnknownEntity | ByteLimit | DepthLimit | AttributeLimit | NameLimit | StepLimit | Resources(_) | ParserFailed) => record_failure(mut failures, id, \"refused for something other than its DTD\"),\n        Ok(_) => record_failure(mut failures, id, \"accepted a DTD\"),\n    }\n}\n\nfn accept(mut failures: String, id: String, take input: Bytes, expected: Option[Bytes]) {\n    match streamed(input, xml.defaults()) {\n        Ok(actual) => match pulled(input) {\n            Ok(want) => {\n                if actual != want { record_failure(mut failures, id, \"stream differs from pull\") }\n            },\n            Error(_) => record_failure(mut failures, id, \"pull refused\"),\n        },\n        Error(_) => record_failure(mut failures, id, \"stream refused\"),\n    }\n    match xml.parse(take input, xml.defaults()) {\n        Ok(take doc) => {\n            if let Some(want) = expected {\n                match xml.canonical(doc, xml.defaults()) {\n                    Ok(actual) => {\n                        if actual != want {\n                            record_failure(mut failures, id, \"canonical output mismatch\")\n                        }\n                    },\n                    Error(_) => record_failure(mut failures, id, \"writer error\"),\n                }\n            }\n        },\n        Error(BadEncoding) => record_failure(mut failures, id, \"bad encoding\"),\n        Error(UnsupportedEncoding) => record_failure(mut failures, id, \"unsupported encoding\"),\n        Error(BadNamespace) => record_failure(mut failures, id, \"bad namespace\"),\n        Error(DtdForbidden) => record_failure(mut failures, id, \"DTD refused\"),\n        Error(Syntax | BadCharacter | UnknownEntity | ByteLimit | DepthLimit | AttributeLimit | NameLimit | StepLimit | Resources(_) | ParserFailed) => record_failure(mut failures, id, \"valid input refused\"),\n    }\n}\n"
 
 type Test {
     attrs: List[(String, String)],
@@ -238,6 +238,7 @@ fn table(mut rows: List[String], header: String) -> String {
 
 fn prepare(
     root: Dir,
+    work: Dir,
     suite_path: String,
     dest_path: String,
     err: Stderr,
@@ -304,9 +305,9 @@ fn prepare(
             return Error("catalogue supplied no case for \(f.law)")
         }
     }
-    let dest = std.dir.create_dir_all(root, "\(dest_path)/xml")
+    let dest = std.dir.create_dir_all(work, "\(dest_path)/xml")
         ?=> |_| "cannot create \(dest_path)/xml"
-    let top = std.dir.narrow(root, dest_path) ?=> |_| "cannot open \(dest_path)"
+    let top = std.dir.narrow(work, dest_path) ?=> |_| "cannot open \(dest_path)"
     std.file.replace(top, "skipped.tsv", string.as_bytes(table(mut skips, "reason\tid\turi\n")))
         ?=> |_| "cannot write skipped.tsv"
     std.file.replace(top, "dtd_refused.tsv", string.as_bytes(table(mut refused, "type\tid\turi\n")))
@@ -341,14 +342,14 @@ fn prepare(
     Ok(())
 }
 
-pub fn main(argv: Args, root: Dir, err: Stderr) -> Result[(), Exit] waits {
+pub fn main(argv: Args, root: Dir, work: Dir, err: Stderr) -> Result[(), Exit] waits {
     if args.len(argv) != 2 {
         let _ = stderr.write_line(err, "usage: xmlconf SUITE DEST")
         return Error(Exit(status: 2))
     }
     let suite = clone(option.unwrap(args.get(argv, 0)))
     let dest = clone(option.unwrap(args.get(argv, 1)))
-    if let Error(why) = prepare(root, suite, dest, err) {
+    if let Error(why) = prepare(root, work, suite, dest, err) {
         let _ = stderr.write_line(err, why)
         return Error(Exit(status: 1))
     }
