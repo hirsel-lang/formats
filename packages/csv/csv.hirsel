@@ -141,6 +141,8 @@ pub fn record(
     if text[at] == 10 || text[at] == 13 {
         return line_end(text, at, eof)
     }
+    let mut block_end = at
+    let mut markers = 0u64
     let mut i = at
     loop {
         let quoted = i < n && text[i] == b'"'
@@ -150,35 +152,72 @@ pub fn record(
             i
         }
         let mut stop = start
-        loop {
-            let found = if quoted {
-                list.find_byte(text, stop, n, b'"')
-            } else {
-                list.find_byte4(text, stop, n, b'"', d.delimiter, 13, 10)
-            }
-            stop = match found {
-                Some(found_at) => found_at,
-                None => n,
-            }
-            if !quoted {
-                if stop < n && text[stop] == b'"' {
-                    return Error(Invalid(stop))
-                }
-                i = stop
-                break
-            }
-            if stop == n {
-                return if eof {
-                    Error(Invalid(i))
+        if quoted {
+            loop {
+                if n < 16 {
+                    if n - stop >= 8 {
+                        let word: u64 = list.word_le(text, stop)
+                        let quotes = int.zero_byte_marks(word ^ 0x2222222222222222)
+                        stop += int.widen(int.trailing_zeros(quotes) >> 3)
+                    }
+                    while stop < n && text[stop] != b'"' {
+                        stop += 1
+                    }
                 } else {
-                    Ok(Need)
+                    stop = match list.find_byte(text, stop, n, b'"') {
+                        Some(found) => found,
+                        None => n,
+                    }
+                }
+                if stop == n {
+                    return if eof {
+                        Error(Invalid(i))
+                    } else {
+                        Ok(Need)
+                    }
+                }
+                let after = int.wrapping_add(stop, 1)
+                if after == n || text[after] != b'"' {
+                    i = after
+                    break
+                }
+                stop += 2
+            }
+        } else {
+            if n >= 16 {
+                while stop < n {
+                    if stop >= block_end {
+                        let base = order.min(stop, n - 16)
+                        let block: Simd[u8, 16] = list.lanes(text, base)
+                        markers = simd.bitmask(
+                            simd.eq(block, simd.splat(b'"'))
+                                | simd.eq(block, simd.splat(d.delimiter))
+                                | simd.eq(block, simd.splat(13))
+                                | simd.eq(block, simd.splat(10)),
+                        )
+                        block_end = base + 16
+                    }
+                    let hits = markers >> (16 - (block_end - stop))
+                    if hits != 0 {
+                        stop += int.widen(int.trailing_zeros(hits))
+                        break
+                    }
+                    stop = block_end
+                }
+            } else {
+                let last_marker = order.max(d.delimiter, b'"')
+                while stop < n {
+                    let x = text[stop]
+                    if x <= last_marker && (x == d.delimiter || x == b'"' || x == 13 || x == 10) {
+                        break
+                    }
+                    stop += 1
                 }
             }
-            if stop + 1 == n || text[stop + 1] != b'"' {
-                i = stop + 1
-                break
+            if stop < n && text[stop] == b'"' {
+                return Error(Invalid(stop))
             }
-            stop += 2
+            i = stop
         }
         let more = i < n && text[i] == d.delimiter
         let next: Next = if more {
