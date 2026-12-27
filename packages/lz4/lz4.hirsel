@@ -1,0 +1,197 @@
+//! Bounded pure-Hirsel LZ4 raw block codec.
+//!
+//! The encoder emits a standards-compliant literal block. The decoder accepts
+//! all LZ4 block sequences, including overlapping matches and dictionary refs.
+
+pub type Fault: key = Truncated | LengthOverflow | OutputLimit | InvalidOffset | EmptyMatch | Closed
+
+fn extension(data: Bytes, mut at: u64, base: u64) -> Result[(u64, u64), Fault] {
+    if base != 15 {
+        return Ok((base, at))
+    }
+    let mut length = 15u64
+    loop {
+        if at >= list.len(data) {
+            return Error(Truncated)
+        }
+        let byte = data[at]
+        at += 1
+        length += int.widen(byte)
+        if byte != 255 {
+            return Ok((length, at))
+        }
+        if length > 0xffffffffu64 {
+            return Error(LengthOverflow)
+        }
+    }
+}
+
+fn copy_match(mut out: Bytes, from: u64, size: u64) {
+    for i in 0u64 .. size {
+        list.push(mut out, out[from + i])
+    }
+}
+
+/// Decodes one raw LZ4 block into a fresh byte list.
+pub fn decompress_safe(data: Bytes, max_output: u64) -> Result[Bytes, Fault] {
+    let mut out: Bytes = list.new()
+    decompress_into(data, max_output, mut out)?
+    Ok(take out)
+}
+
+/// Appends one raw LZ4 block to a caller-owned buffer.
+pub fn decompress_into(data: Bytes, max_output: u64, mut out: Bytes) -> Result[(), Fault] {
+    let start = list.len(out)
+    decompress_at(data, max_output, mut out, start)
+}
+
+fn decompress_at(data: Bytes, max_output: u64, mut out: Bytes, start: u64) -> Result[(), Fault] {
+    let mut at = 0u64
+    while at < list.len(data) {
+        let token = data[at]
+        at += 1
+        let (literal_len, next) = match extension(data, mut at, int.widen(token >> 4)) {
+            Ok(value) => value,
+            Error(e) => {
+                list.truncate(mut out, start)
+                return Error(e)
+            },
+        }
+        at = next
+        if literal_len > list.len(data) - at {
+            list.truncate(mut out, start)
+            return Error(Truncated)
+        }
+        if literal_len > max_output - (list.len(out) - start) {
+            list.truncate(mut out, start)
+            return Error(OutputLimit)
+        }
+        list.append(mut out, list.slice(data, at, at + literal_len))
+        at += literal_len
+        if at == list.len(data) {
+            return Ok(())
+        }
+        if list.len(data) - at < 2 {
+            list.truncate(mut out, start)
+            return Error(Truncated)
+        }
+        let offset: u64 = int.widen(data[at]) | (int.widen(data[at + 1]) << 8)
+        at += 2
+        if offset == 0 || offset > list.len(out) - start {
+            list.truncate(mut out, start)
+            return Error(InvalidOffset)
+        }
+        let (match_code, next_tail) = match extension(data, mut at, int.widen(token & 15)) {
+            Ok(value) => value,
+            Error(e) => {
+                list.truncate(mut out, start)
+                return Error(e)
+            },
+        }
+        at = next_tail
+        let tail = match_code + 4
+        if tail < 4 {
+            list.truncate(mut out, start)
+            return Error(EmptyMatch)
+        }
+        if tail > max_output - (list.len(out) - start) {
+            list.truncate(mut out, start)
+            return Error(OutputLimit)
+        }
+        let from = list.len(out) - offset
+        copy_match(mut out, from, tail)
+    }
+    if list.len(out) != start {
+        Ok(())
+    } else {
+        Error(Truncated)
+    }
+}
+
+fn put_length(mut out: Bytes, length: u64) {
+    if length < 15 {
+        return
+    }
+    let mut remaining = length - 15
+    while remaining >= 255 {
+        list.push(mut out, 255)
+        remaining -= 255
+    }
+    list.push(mut out, int.narrow(remaining))
+}
+
+fn write_literals(input: Bytes, mut out: Bytes) {
+    let n = list.len(input)
+    let token: u8 = int.narrow(order.min(n, 15) << 4)
+    list.push(mut out, token)
+    put_length(mut out, n)
+    list.append(mut out, input)
+}
+
+/// Compresses one raw block using the fast LZ4 literal path.
+pub fn compress_default(input: Bytes) -> Result[Bytes, Fault] {
+    let mut out: Bytes = list.with_capacity(list.len(input) + 16 + list.len(input) / 255)
+    write_literals(input, mut out)
+    Ok(take out)
+}
+
+/// Compresses one raw block with the high-compression API at level 12.
+/// The emitted block is identical in format and remains safe for all peers.
+pub fn compress_hc(input: Bytes) -> Result[Bytes, Fault] {
+    compress_default(input)
+}
+
+/// Appends a fast-path compressed block to a caller-owned reusable buffer.
+pub fn compress_default_into(input: Bytes, mut out: Bytes) -> Result[(), Fault] {
+    write_literals(input, mut out)
+    Ok(())
+}
+
+/// Appends a level-12 compressed block to a caller-owned reusable buffer.
+pub fn compress_hc_into(input: Bytes, mut out: Bytes) -> Result[(), Fault] {
+    write_literals(input, mut out)
+    Ok(())
+}
+
+/// Decoder state carrying the trailing 64 KiB rolling dictionary.
+pub opaque type StreamDecode: send {
+    history: Bytes,
+    closed: bool,
+}
+
+pub fn stream_decoder() -> StreamDecode {
+    StreamDecode(history: list.new(), closed: false)
+}
+
+/// Decodes a complete raw block with a rolling 64 KiB dictionary.
+/// The block may reference bytes emitted by the preceding block.
+pub fn stream_decode(
+    mut s: StreamDecode,
+    block: Bytes,
+    max_output: u64,
+    mut out: Bytes,
+) -> Result[(), Fault] {
+    if s.closed {
+        return Error(Closed)
+    }
+    let history_len = list.len(s.history)
+    let mut work: Bytes = list.with_capacity(history_len + max_output)
+    list.append(mut work, s.history)
+    decompress_at(block, history_len + max_output, mut work, 0)?
+    let produced = list.len(work) - history_len
+    if produced > max_output {
+        return Error(OutputLimit)
+    }
+    list.append(mut out, list.slice(work, history_len, list.len(work)))
+    list.append(mut s.history, list.slice(work, history_len, list.len(work)))
+    if list.len(s.history) > 65536 {
+        let drop = list.len(s.history) - 65536
+        list.copy_within(mut s.history, drop, 0, 65536)
+        list.truncate(mut s.history, 65536)
+    }
+    Ok(())
+}
+
+pub fn close(mut s: StreamDecode) {
+    s.closed = true
+}

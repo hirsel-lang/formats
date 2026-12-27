@@ -13,10 +13,11 @@ Public Hirsel format packages. Each member is its own package.
 | [hirsel.ai/ini](packages/ini/) | Pure INI parser, ordered document model, typed accessors and deterministic formatter |
 | [hirsel.ai/json_value](packages/json_value/) | Owned JSON values with preserved number spellings and deterministic rendering |
 | [hirsel.ai/jsonl](packages/jsonl/) | Streaming JSON Lines with physical line numbers and bounded records |
+| [hirsel.ai/lz4](packages/lz4/) | Bounded pure-Hirsel raw LZ4 blocks with rolling-dictionary decoding |
 | [hirsel.ai/plist](packages/plist/) | Apple XML and binary property lists |
 | [hirsel.ai/rrule](packages/rrule/) | Bounded RFC 5545 all-day recurrence sets with weekday filters and exceptions |
 | [hirsel.ai/scan](packages/scan/) | Bounded literal search over bytes with leftmost-first and overlapping matches |
-| [hirsel.ai/scan_files](packages/scan_files/) | Bounded gzip and zstd streams, ordered parallel file scans and replay |
+| [hirsel.ai/scan_files](packages/scan_files/) | Bounded gzip, zstd and LZ4 block streams, ordered parallel file scans and replay |
 | [hirsel.ai/scan_regex](packages/scan_regex/) | Bounded regular expression search over records, streams and files |
 | [hirsel.ai/schema_codegen](packages/schema_codegen/) | Hirsel declaration and `desk@1` token generator from `std.codec.Schema` descriptions |
 | [hirsel.ai/snappy](packages/snappy/) | Bounded raw Snappy block decoder |

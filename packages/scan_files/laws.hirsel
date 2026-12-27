@@ -12,6 +12,10 @@ fn joined(format: scan_files.Format) -> (Bytes, u64) {
             list.append(mut wire, b"\x28\xb5\x2f\xfd\x20\x03\x19\x00\x00abc")
             b"\x28\xb5\x2f\xfd\x20\x05\x2b\x00\x00!"
         },
+        Lz4 => {
+            list.append(mut wire, [0x40u8, b'a', b'b', b'c', b'!'])
+            [0x10u8, b'!']
+        },
     }
     let boundary = list.len(wire)
     list.append(mut wire, second)
@@ -485,6 +489,25 @@ fn head_reservation_and_refusals() -> Result[(), ()] waits {
             },
         ))
         assert(report.finish == Complete && seen == 2)
+    }
+    Ok(())
+}
+
+@test
+fn lz4_local_column_blocks() -> Result[(), ()] {
+    let first = result.unwrap(lz4.compress_default(b"column-prefix-0123456789"))
+    let second = result.unwrap(lz4.compress_default(b"blob-value"))
+    let mut s = result.unwrap(scan_files.stream(Lz4, list.len(first) + list.len(second), 64, 65536))
+    let mut out: Bytes = list.with_capacity(64)
+    let p1 = result.unwrap(scan_files.decode(mut s, mut out, first, false))
+    assert(p1.stop == NeedInput)
+    let p2 = result.unwrap(scan_files.decode(mut s, mut out, second, false))
+    assert(p2.stop == NeedInput)
+    let p3 = result.unwrap(scan_files.decode(mut s, mut out, b"", true))
+    assert(p3.stop == Done)
+    assert(out == b"column-prefix-0123456789blob-value")
+    let Error(Closed) = scan_files.decode(mut s, mut out, b"", true) else {
+        fail("lz4 stream reopened")
     }
     Ok(())
 }

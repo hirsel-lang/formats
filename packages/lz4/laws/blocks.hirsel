@@ -1,0 +1,57 @@
+fn round_trip(raw: Bytes) {
+    let compressed = result.unwrap(lz4.compress_default(raw))
+    let got = result.unwrap(lz4.decompress_safe(compressed, list.len(raw)))
+    assert(got == raw)
+    let hc = result.unwrap(lz4.compress_hc(raw))
+    let got_hc = result.unwrap(lz4.decompress_safe(hc, list.len(raw)))
+    assert(got_hc == raw)
+}
+
+@test
+fn literals_and_empty() -> Result[(), ()] {
+    round_trip(b"")
+    round_trip(b"hello lz4 hello lz4 hello")
+    let mut long: Bytes = list.with_capacity(1024)
+    for i in 0u64 .. 1024 {
+        list.push(mut long, int.narrow(i % 256))
+    }
+    round_trip(long)
+    Ok(())
+}
+
+@test
+fn c_style_matches_and_refusals() -> Result[(), ()] {
+    let match_block: Bytes = [0x10u8, 0x41, 0x01, 0x00, 0x00]
+    let got = result.unwrap(lz4.decompress_safe(match_block, 32))
+    assert(got == b"AAAAA")
+    let Error(lz4.Truncated) = lz4.decompress_safe(b"\xf0", 10) else {
+        fail("truncated extension accepted")
+    }
+    let Error(lz4.InvalidOffset) = lz4.decompress_safe(b"\x00\x01\x00", 10) else {
+        fail("invalid offset accepted")
+    }
+    let Error(lz4.OutputLimit) = lz4.decompress_safe(b"\x50hello", 4) else {
+        fail("output limit accepted")
+    }
+    let mut preserved: Bytes = [0x7fu8]
+    let Error(lz4.Truncated) = lz4.decompress_into(b"\xf0", 10, mut preserved) else {
+        fail("truncated append accepted")
+    }
+    assert(preserved == [0x7fu8])
+    Ok(())
+}
+
+@test
+fn rolling_dictionary() -> Result[(), ()] {
+    let mut s = lz4.stream_decoder()
+    let mut out: Bytes = list.new()
+    let first = result.unwrap(lz4.compress_default(b"dictionary-prefix-0123456789"))
+    result.unwrap(lz4.stream_decode(mut s, first, 64, mut out))
+    let second: Bytes = [0x00u8, 0x01, 0x00]
+    let Error(lz4.InvalidOffset) = lz4.decompress_safe(second, 64) else {
+        fail("one-shot unexpectedly saw dictionary")
+    }
+    result.unwrap(lz4.stream_decode(mut s, second, 64, mut out))
+    assert(list.len(out) > 30)
+    Ok(())
+}

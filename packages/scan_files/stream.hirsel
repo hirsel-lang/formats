@@ -1,4 +1,4 @@
-pub type Format: key = Gzip | Zstd
+pub type Format: key = Gzip | Zstd | Lz4
 
 pub type Error: key =
     InputLimit
@@ -7,9 +7,10 @@ pub type Error: key =
     | Truncated
     | GzipData(std.flate.FlateError)
     | ZstdData(std.zstd.ZstdError)
+    | Lz4Data(lz4.Fault)
     | Closed
 
-type Decoder: send = Inflate(std.flate.Decoder) | Frames(std.zstd.Decoder)
+type Decoder: send = Inflate(std.flate.Decoder) | Frames(std.zstd.Decoder) | Lz4(lz4.StreamDecode)
 
 pub opaque type Stream: send {
     decoder: Decoder,
@@ -35,6 +36,7 @@ pub fn stream(
             Inflate(std.flate.decoder(Gzip))
         },
         Zstd => Frames(std.zstd.decoder(max_window, max_output, None)),
+        Lz4 => Lz4(lz4.stream_decoder()),
     }
     Ok(Stream(
         decoder: take decoder,
@@ -68,6 +70,23 @@ fn step(mut s: Stream, mut out: Bytes, input: Bytes, at: u64) -> Result[std.flat
                 Error(WindowTooLarge(n)) => Error(WindowLimit(n)),
                 Error(e) => Error(ZstdData(e)),
             }
+        },
+        Lz4(mut d) => {
+            let start = list.len(out)
+            match lz4.stream_decode(
+                mut d,
+                list.slice(input, at, list.len(input)),
+                s.output_left,
+                mut out,
+            ) {
+                Ok(()) => {},
+                Error(e) => return Error(Lz4Data(e)),
+            }
+            Ok(std.flate.Step(
+                consumed: list.len(input) - at,
+                produced: list.len(out) - start,
+                stop: Done,
+            ))
         },
     }
 }
