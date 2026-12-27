@@ -145,15 +145,17 @@ fn render(id: Uuid, prefix: String, hyphens: bool) -> String {
     } else {
         32u64
     }
-    let mut out = string.with_capacity(size + string.byte_len(prefix))
-    string.push(mut out, prefix)
+    let mut out: Bytes = list.with_capacity(size + string.byte_len(prefix))
+    list.append(mut out, string.as_bytes(prefix))
     for i in 0u64 .. 16 {
         if hyphens && separator(i) {
-            string.push_char(mut out, '-')
+            list.push(mut out, b'-')
         }
-        string.push(mut out, "\(id.data[i]:02x)")
+        let (hi, lo) = std.hex.encode_byte(id.data[i], false)
+        list.push(mut out, hi)
+        list.push(mut out, lo)
     }
-    take out
+    result.unwrap(string.from_utf8(take out))
 }
 
 /// Lowercase 8-4-4-4-12 form. Alloc: 36 bytes.
