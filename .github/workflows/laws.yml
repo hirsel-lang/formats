@@ -246,6 +246,21 @@ jobs:
         hirsel.ai/yaml@1/laws/emitted_trees_read_back
         hirsel.ai/yaml@1/laws/fuzz_adversarial_inputs_and_canonical_roundtrip
         hirsel.ai/yaml@1/laws/text_run_boundaries
+        hirsel.ai/cbor@1/cbor_laws/duplicate_offsets_survive_the_transition_from_ordered_keys
+        hirsel.ai/cbor@1/cbor_laws/map_reservation_is_bounded_by_items_and_available_pairs
+        hirsel.ai/csv@1/csv_laws/contiguous_projection_stops_before_special_records
+        hirsel.ai/fasta@1/laws/payload_limit_at_every_split
+        hirsel.ai/plist@1/laws/array_reservation_respects_wire_and_object_limits
+        hirsel.ai/plist@1/laws/object_boundaries_follow_physical_order_for_every_table_width
+        hirsel.ai/schema_codegen@1/laws/source_order_and_liveness_across_modules
+        hirsel.ai/snappy@1/blocks/append_copy_boundaries_and_rollback
+        hirsel.ai/toml@1/conformance/root_projection_validates_skipped_tables
+        hirsel.ai/toml@1/conformance/table_order_equality_and_duplicate_offsets
+        hirsel.ai/xml@2/tests/deep_namespace_shadowing
+        hirsel.ai/xml@2/tests/name_and_index_refusals
+        hirsel.ai/xml@2/tests/wide_attribute_order_and_charges
+        hirsel.ai/xml@2/tests/wide_expanded_names_and_charges
+        hirsel.ai/yaml@1/laws/quoted_character_ranges_and_byte_offsets
       floors: '{"packages/cbor": 14, "packages/csv": 25, "packages/dotenv": 9, "packages/fasta": 9, "packages/ids": 8, "packages/ini": 8, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 13, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 7, "packages/plist": 9, "packages/rrule": 6, "packages/scan": 13, "packages/scan_files": 8, "packages/scan_regex": 5, "packages/schema_codegen": 5, "packages/snappy": 6, "packages/toml": 6, "packages/tz": 5, "packages/xml": 12, "packages/yaml": 6}'
       # The W3C archive is not vendored, so only the corpus job downloads it.
       setup: |
