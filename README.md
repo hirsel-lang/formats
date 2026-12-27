@@ -13,7 +13,7 @@ Public Hirsel format packages. Each member is its own package.
 | [hirsel.ai/ini](packages/ini/) | Pure INI parser, ordered document model, typed accessors and deterministic formatter |
 | [hirsel.ai/json_value](packages/json_value/) | Owned JSON values with preserved number spellings and deterministic rendering |
 | [hirsel.ai/jsonl](packages/jsonl/) | Streaming JSON Lines with physical line numbers and bounded records |
-| [hirsel.ai/lz4](packages/lz4/) | Bounded pure-Hirsel raw LZ4 blocks with rolling-dictionary decoding |
+| [hirsel.ai/lz4](packages/lz4/) | Raw LZ4 blocks and dependent block streams in pure Hirsel, byte for byte as liblz4 emits them |
 | [hirsel.ai/plist](packages/plist/) | Apple XML and binary property lists |
 | [hirsel.ai/rrule](packages/rrule/) | Bounded RFC 5545 all-day recurrence sets with weekday filters and exceptions |
 | [hirsel.ai/scan](packages/scan/) | Bounded literal search over bytes with leftmost-first and overlapping matches |

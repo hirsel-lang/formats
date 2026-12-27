@@ -21,7 +21,9 @@ pub opaque type Stream: send {
 }
 
 /// Both byte budgets cover the entire stream. Gzip needs a fixed 32 KiB history.
-/// Zstd checks the declared window of each frame.
+/// Zstd checks the declared window of each frame. Raw LZ4 blocks carry no
+/// length, so every nonempty decode input is one whole block. It may refer to
+/// the 64 KiB before it.
 pub fn stream(
     format: Format,
     max_input: u64,
@@ -47,6 +49,35 @@ pub fn stream(
     ))
 }
 
+fn gzip_error(e: std.flate.FlateError) -> Error {
+    match e {
+        TooLarge => OutputLimit,
+        Truncated | Corrupt(_) | Header | Checksum | TrailingData(_) => GzipData(e),
+    }
+}
+
+fn zstd_error(e: std.zstd.ZstdError) -> Error {
+    match e {
+        TooLarge => OutputLimit,
+        WindowTooLarge(n) => WindowLimit(n),
+        Truncated
+            | BadMagic
+            | ReservedBit
+            | Corrupt
+            | BlockOversize
+            | Checksum
+            | ContentSize
+            | TrailingData(_) => ZstdData(e),
+    }
+}
+
+fn lz4_error(e: lz4.Fault) -> Error {
+    match e {
+        OutputLimit => OutputLimit,
+        Truncated | InvalidOffset | InputLimit | Closed => Lz4Data(e),
+    }
+}
+
 fn step(mut s: Stream, mut out: Bytes, input: Bytes, at: u64) -> Result[std.flate.Step, Error] {
     match s.decoder {
         Inflate(mut d) => {
@@ -59,19 +90,19 @@ fn step(mut s: Stream, mut out: Bytes, input: Bytes, at: u64) -> Result[std.flat
                 s.output_left,
             ) {
                 Ok(p) => Ok(p),
-                Error(TooLarge) => Error(OutputLimit),
-                Error(e) => Error(GzipData(e)),
+                Error(e) => Error(gzip_error(e)),
             }
         },
         Frames(mut d) => {
             match std.zstd.decode_step(mut d, mut out, input, at, list.len(input)) {
                 Ok(p) => Ok(p),
-                Error(TooLarge) => Error(OutputLimit),
-                Error(WindowTooLarge(n)) => Error(WindowLimit(n)),
-                Error(e) => Error(ZstdData(e)),
+                Error(e) => Error(zstd_error(e)),
             }
         },
         Lz4(mut d) => {
+            if at == list.len(input) {
+                return Ok(std.flate.Step(consumed: 0, produced: 0, stop: NeedInput))
+            }
             let start = list.len(out)
             match lz4.stream_decode(
                 mut d,
@@ -80,7 +111,7 @@ fn step(mut s: Stream, mut out: Bytes, input: Bytes, at: u64) -> Result[std.flat
                 mut out,
             ) {
                 Ok(()) => {},
-                Error(e) => return Error(Lz4Data(e)),
+                Error(e) => return Error(lz4_error(e)),
             }
             Ok(std.flate.Step(
                 consumed: list.len(input) - at,
@@ -92,7 +123,8 @@ fn step(mut s: Stream, mut out: Bytes, input: Bytes, at: u64) -> Result[std.flat
 }
 
 /// Append into spare capacity. On NeedOutput drain the buffer and resubmit
-/// the unconsumed suffix (even if empty) with the same eof flag. Only Done
+/// the unconsumed suffix (even if empty) with the same eof flag. An LZ4 block
+/// is appended whole and never stops at NeedOutput. Only Done
 /// commits the stream. Done and errors seal it.
 /// Bytes appended before an error remain unconfirmed. Only Done confirms
 /// the checksums. Defer final hits until then or disclose a provisional policy.

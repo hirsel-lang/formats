@@ -1,64 +1,278 @@
-fn round_trip(raw: Bytes) {
-    let compressed = result.unwrap(lz4.compress_default(raw))
-    let got = result.unwrap(lz4.decompress_safe(compressed, list.len(raw)))
-    assert(got == raw)
-    let hc = result.unwrap(lz4.compress_hc(raw))
-    let got_hc = result.unwrap(lz4.decompress_safe(hc, list.len(raw)))
-    assert(got_hc == raw)
+// Every digest here is the start of the SHA-256 of what liblz4 1.10.0
+// (ebb370ca83af193212df4dcbadcc5d87bc0de2f0) returned for the same input.
+
+fn draw(mut s: u64) -> u64 {
+    s = int.wrapping_add(s, 0x9e3779b97f4a7c15)
+    let mut z = s
+    z = int.wrapping_mul(z ^ (z >> 30), 0xbf58476d1ce4e5b9)
+    z = int.wrapping_mul(z ^ (z >> 27), 0x94d049bb133111eb)
+    z ^ (z >> 31)
+}
+
+// Kind 0 alternates a fixed byte with noise. Kind 1 mixes words and byte runs.
+fn sample(mut s: u64, kind: u64, n: u64) -> Bytes {
+    let mut out: Bytes = list.with_capacity(n)
+    if kind == 0 {
+        for i in 0u64 .. n {
+            let b: u8 = if i % 2 == 1 {
+                int.truncate(draw(mut s))
+            } else {
+                b'A'
+            }
+            list.push(mut out, b)
+        }
+        return out
+    }
+    while list.len(out) < n {
+        let r = draw(mut s)
+        if r % 8 == 0 {
+            let run = order.min((r >> 16) % 300, n - list.len(out))
+            list.fill(mut out, run, int.truncate(r >> 8))
+        } else {
+            let w = (r >> 8) % 200
+            for j in 0u64 .. 2 + w % 9 {
+                list.push(mut out, int.narrow(97 + (w * 7 + j * j * 3 + w * j) % 26))
+            }
+            list.push(mut out, b' ')
+            if list.len(out) > n {
+                list.truncate(mut out, n)
+            }
+        }
+    }
+    out
+}
+
+fn digest(data: Bytes) -> String {
+    let mut h = std.sha256.start()
+    std.sha256.add(mut h, data, 0, list.len(data))
+    let hex = std.sha256.hex_of(std.sha256.finish(h))
+    "\(string.slice(hex, 0, 16))"
+}
+
+fn put_word(mut out: Bytes, v: u32) {
+    for i in 0u32 .. 4 {
+        list.push(mut out, int.truncate(v >> (8 * i)))
+    }
+}
+
+fn agree(got: Bytes, want: String, what: String) -> Result[(), String] {
+    let have = digest(got)
+    if have == want {
+        Ok(())
+    } else {
+        Error("\(what): \(have) for \(want)")
+    }
+}
+
+// The lengths returned for output buffers around the encoded size n.
+fn rooms(raw: Bytes, n: u64, hc: bool) -> Bytes {
+    let mut state = lz4.hc_state()
+    let mut seen: Bytes = list.new()
+    for cap in int.saturating_sub(n, 4) .. n + 12 {
+        let mut out: Bytes = list.new()
+        list.fill(mut out, cap, 0)
+        let got = if hc {
+            lz4.compress_hc_to(mut state, raw, mut out)
+        } else {
+            lz4.compress_default_to(raw, mut out)
+        }
+        put_word(
+            mut seen,
+            match got {
+                Ok(k) => int.narrow(k),
+                Error(_) => 0,
+            },
+        )
+    }
+    seen
 }
 
 @test
-fn literals_and_empty() -> Result[(), ()] {
-    round_trip(b"")
-    round_trip(b"hello lz4 hello lz4 hello")
-    let mut repeated: Bytes = list.with_capacity(128)
-    for _ in 0u64 .. 128 {
-        list.push(mut repeated, b'Z')
+fn encoders_emit_the_reference_bytes() -> Result[(), String] {
+    let cases: List[
+        (u64, u64, String, String, String, String),
+    ] = [
+        (0, 0, "6e340b9cffb37a98", "0e67bd7f02907eb3", "6e340b9cffb37a98", "0e67bd7f02907eb3"),
+        (0, 1, "4e5071a28ebde707", "667babdf0a2e4a6c", "4e5071a28ebde707", "667babdf0a2e4a6c"),
+        (0, 12, "31654d4e3da67b2a", "2eed099d42511678", "31654d4e3da67b2a", "2eed099d42511678"),
+        (0, 13, "081d53ac5d592d9d", "7da67fb9f502e3b5", "081d53ac5d592d9d", "7da67fb9f502e3b5"),
+        (0, 40, "1a8fa40095e145cc", "31dcccc29c76a1b7", "1a8fa40095e145cc", "31dcccc29c76a1b7"),
+        (0, 4096, "7c0547a16a7a7385", "1a8f0b59eb51d5b2", "912c9646c7228f77", "4e80a0dd7e8188bd"),
+        (0, 65546, "24dc6ff0337ea452", "77fe907b81576ed5", "9fe5e5bad7cc036f", "5bf41e1405ec009f"),
+        (0, 65547, "de3188d36cff37af", "cd86224925b4d625", "882fec6c24fcea34", "7edeacc875a4222b"),
+        (0, 300000, "f4724f823cbb3198", "a37a483db3bb79a1", "8af83cf3962a8648", "7fee394a97053af5"),
+        (1, 0, "6e340b9cffb37a98", "0e67bd7f02907eb3", "6e340b9cffb37a98", "0e67bd7f02907eb3"),
+        (1, 1, "a237cdac5a6f6e01", "667babdf0a2e4a6c", "a237cdac5a6f6e01", "667babdf0a2e4a6c"),
+        (1, 12, "d067e50049207a0d", "2eed099d42511678", "d067e50049207a0d", "2eed099d42511678"),
+        (1, 13, "bb409e0d5404eae5", "7da67fb9f502e3b5", "bb409e0d5404eae5", "7da67fb9f502e3b5"),
+        (1, 40, "6ddc5c6aca653144", "cdf0d8de4875ecdc", "83d00da6e0edfad7", "d5961304c2a05eb3"),
+        (1, 4096, "52fa2706cb4d0d17", "852619bca3f34bb6", "ca862ebefb1436c9", "03a3a56dde46d3f1"),
+        (1, 65546, "027fe1cba7500d25", "3a3d34720c003929", "e6e7bca78691470e", "971c615ee264d83d"),
+        (1, 65547, "f507769b590e95d3", "3d495f97a2e9da80", "7855a45f6d39bc75", "cf4274815ef88a1a"),
+        (1, 300000, "2f306e74473170a6", "6144aa4d86ae3ac5", "d07b752016763da9", "b5b4b834a2f5cdcf"),
+    ]
+    for (kind, n, fast, fast_room, high, high_room) in cases {
+        let mut s = n
+        let raw = sample(mut s, kind, n)
+        let a = lz4.compress_default(raw) ?=> |_| "default refused"
+        agree(a, fast, "default \(kind) \(n)")?
+        let b = lz4.compress_hc(raw) ?=> |_| "hc refused"
+        agree(b, high, "hc \(kind) \(n)")?
+        let back = lz4.decompress_safe(a, n) ?=> |_| "own default block refused"
+        let back_hc = lz4.decompress_safe(b, n) ?=> |_| "own hc block refused"
+        if back != raw || back_hc != raw {
+            return Error("decoded \(kind) \(n)")
+        }
+        agree(rooms(raw, list.len(a), false), fast_room, "default room \(kind) \(n)")?
+        agree(rooms(raw, list.len(b), true), high_room, "hc room \(kind) \(n)")?
     }
-    let packed = result.unwrap(lz4.compress_default(repeated))
-    assert(list.len(packed) < list.len(repeated))
-    round_trip(repeated)
-    let mut long: Bytes = list.with_capacity(1024)
-    for i in 0u64 .. 1024 {
-        list.push(mut long, int.narrow(i % 256))
+    Ok(())
+}
+
+// 640 KiB in 4 KiB blocks, so that both windows slide.
+@test
+fn dependent_blocks_match_the_reference() -> Result[(), String] {
+    let wants = ["077d0214f6b37b2f", "e3f7262f020af010"]
+    for kind in 0u64 .. 2 {
+        let mut s = kind
+        let raw = sample(mut s, kind, 655360)
+        let mut encoder = lz4.stream_encoder()
+        let mut decoder = lz4.stream_decoder()
+        let mut wire: Bytes = list.new()
+        let mut back: Bytes = list.new()
+        let mut out: Bytes = list.new()
+        list.fill(mut out, lz4.compress_bound(4096), 0)
+        for i in 0u64 .. 160 {
+            let part = list.slice(raw, i * 4096, (i + 1) * 4096)
+            let n = lz4.stream_encode(mut encoder, part, mut out) ?=> |_| "block refused"
+            put_word(mut wire, int.narrow(n))
+            let block = list.slice(out, 0, n)
+            list.append(mut wire, block)
+            lz4.stream_decode(mut decoder, block, 4096, mut back) ?=> |_| "own block refused"
+        }
+        agree(wire, wants[kind], "stream \(kind)")?
+        if back != raw {
+            return Error("decoded stream \(kind)")
+        }
     }
-    round_trip(long)
+    Ok(())
+}
+
+// Truncated, overwritten and flipped blocks and short outputs. The reference
+// accepts a zero distance, which the format forbids: those cases count as
+// refused.
+@test
+fn damaged_blocks_get_the_reference_verdict() -> Result[(), String] {
+    let wants = [
+        "fb0f75b2f7ef734d",
+        "d6a4423cd899ba29",
+        "44cde6e4e84162bb",
+        "4998592f1d22a855",
+        "9eb9c96dd9ef2f26",
+        "8fa9b3408f491056",
+        "172c6d043e5bdfec",
+        "6ddc409edc04094b",
+    ]
+    let mut hc = lz4.hc_state()
+    let mut packed: Bytes = list.new()
+    list.fill(mut packed, 600, 0)
+    for g in 0u64 .. 8 {
+        let mut s = g
+        let mut seen: Bytes = list.new()
+        for _ in 0u64 .. 500 {
+            let m = draw(mut s) % 400
+            let kind = draw(mut s) % 2
+            let raw = sample(mut s, kind, m)
+            let mut n = if draw(mut s) % 2 == 1 {
+                lz4.compress_hc_to(mut hc, raw, mut packed) ?=> |_| "hc refused"
+            } else {
+                lz4.compress_default_to(raw, mut packed) ?=> |_| "default refused"
+            }
+            let mut room = m
+            match draw(mut s) % 5 {
+                0 => {},
+                1 => {
+                    room = draw(mut s) % (m + 1)
+                },
+                2 => {
+                    n = draw(mut s) % (n + 1)
+                    room += draw(mut s) % 40
+                },
+                3 => {
+                    for _ in 0u64 .. 1 + draw(mut s) % 3 {
+                        let at = draw(mut s) % n
+                        packed[at] = int.truncate(draw(mut s))
+                    }
+                    room += draw(mut s) % 100
+                },
+                _ => {
+                    let at = draw(mut s) % n
+                    let bit: u8 = int.narrow(draw(mut s) % 8)
+                    packed[at] = packed[at] ^ (1u8 << bit)
+                    room += draw(mut s) % 20
+                },
+            }
+            match lz4.decompress_safe(list.slice(packed, 0, n), room) {
+                Ok(out) => {
+                    put_word(mut seen, int.narrow(list.len(out)))
+                    list.append(mut seen, out)
+                },
+                Error(_) => put_word(mut seen, 0xffffffff),
+            }
+        }
+        agree(seen, wants[g], "damage \(g)")?
+    }
     Ok(())
 }
 
 @test
-fn c_style_matches_and_refusals() -> Result[(), ()] {
-    let match_block: Bytes = [0x10u8, 0x41, 0x01, 0x00, 0x00]
-    let got = result.unwrap(lz4.decompress_safe(match_block, 32))
-    assert(got == b"AAAAA")
-    let Error(lz4.Truncated) = lz4.decompress_safe(b"\xf0", 10) else {
-        fail("truncated extension accepted")
+fn refusals_name_the_fault() -> Result[(), String] {
+    let cases: List[
+        (Bytes, u64, lz4.Fault),
+    ] = [
+        ([], 10, lz4.Truncated),
+        ([0xf0], 10, lz4.Truncated),
+        ([0xf0, 255, 255], 1000, lz4.Truncated),
+        ([0x50, b'h', b'e', b'l', b'l'], 10, lz4.Truncated),
+        ([0x50, b'h', b'e', b'l', b'l', b'o'], 4, lz4.OutputLimit),
+        ([0x1f, b'A', 1, 0, 200, 0x50, 1, 2, 3, 4, 5], 100, lz4.OutputLimit),
+        ([0x10, b'A', 0, 0, 0x50, 1, 2, 3, 4, 5], 100, lz4.InvalidOffset),
+        ([0x10, b'A', 2, 0, 0x50, 1, 2, 3, 4, 5], 100, lz4.InvalidOffset),
+    ]
+    for (block, room, want) in cases {
+        let mut kept: Bytes = [7]
+        match lz4.decompress_into(block, room, mut kept) {
+            Error(e) => {
+                if e != want {
+                    return Error("wrong fault for \(list.len(block)) bytes")
+                }
+            },
+            Ok(()) => return Error("accepted \(list.len(block)) bytes"),
+        }
+        if kept != [7] {
+            return Error("refusal changed the destination")
+        }
     }
-    let Error(lz4.InvalidOffset) = lz4.decompress_safe(b"\x00\x01\x00", 10) else {
-        fail("invalid offset accepted")
-    }
-    let Error(lz4.OutputLimit) = lz4.decompress_safe(b"\x50hello", 4) else {
-        fail("output limit accepted")
-    }
-    let mut preserved: Bytes = [0x7fu8]
-    let Error(lz4.Truncated) = lz4.decompress_into(b"\xf0", 10, mut preserved) else {
-        fail("truncated append accepted")
-    }
-    assert(preserved == [0x7fu8])
     Ok(())
 }
 
 @test
-fn rolling_dictionary() -> Result[(), ()] {
+fn a_refused_block_ends_the_stream() -> Result[(), String] {
     let mut s = lz4.stream_decoder()
     let mut out: Bytes = list.new()
-    let first = result.unwrap(lz4.compress_default(b"dictionary-prefix-0123456789"))
-    result.unwrap(lz4.stream_decode(mut s, first, 64, mut out))
-    let second: Bytes = [0x00u8, 0x01, 0x00]
-    let Error(lz4.InvalidOffset) = lz4.decompress_safe(second, 64) else {
-        fail("one-shot unexpectedly saw dictionary")
+    let first = lz4.compress_default(b"dictionary") ?=> |_| "refused"
+    let second: Bytes = [0x06, 10, 0, 0x50, b'1', b'2', b'3', b'4', b'5']
+    lz4.stream_decode(mut s, first, 64, mut out) ?=> |_| "first block"
+    lz4.stream_decode(mut s, second, 64, mut out) ?=> |_| "dictionary match"
+    if out != b"dictionarydictionary12345" {
+        return Error("wrong bytes")
     }
-    result.unwrap(lz4.stream_decode(mut s, second, 64, mut out))
-    assert(list.len(out) > 30)
+    lz4.stream_reset(mut s)
+    let Error(lz4.InvalidOffset) = lz4.stream_decode(mut s, second, 64, mut out) else {
+        return Error("the reset kept the dictionary")
+    }
+    let Error(lz4.Closed) = lz4.stream_decode(mut s, first, 64, mut out) else {
+        return Error("the refused stream went on")
+    }
     Ok(())
 }

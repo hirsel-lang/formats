@@ -49,7 +49,7 @@ fn searchable[D](
     while let Some(take e) = advance(mut d)? {
         match e.kind {
             File | Directory => return Ok(Some(take e)),
-            _ => (),
+            Symlink | Other => (),
         }
     }
     Ok(None)

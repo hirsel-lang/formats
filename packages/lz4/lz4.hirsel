@@ -1,231 +1,1412 @@
-//! Bounded pure-Hirsel LZ4 raw block codec.
-//!
-//! The encoder emits a standards-compliant literal block. The decoder accepts
-//! all LZ4 block sequences, including overlapping matches and dictionary refs.
+//! Raw LZ4 blocks: fast and optimal encoders, a bounded decoder and
+//! dependent block streams with a 64 KiB window.
 
-pub type Fault: key = Truncated | LengthOverflow | OutputLimit | InvalidOffset | EmptyMatch | Closed
+pub type Fault: key = Truncated | OutputLimit | InvalidOffset | InputLimit | Closed
 
-fn extension(data: Bytes, mut at: u64, base: u64) -> Result[(u64, u64), Fault] {
-    if base != 15 {
-        return Ok((base, at))
+const MAX_INPUT: u64 = 0x7e000000
+
+const WINDOW: u64 = 65536
+
+const MAX_DISTANCE: u64 = 65535
+
+const PRIME: u32 = 2654435761
+
+// Pattern[d] repeats the first d bytes over a lane, and Stride[d] is the
+// largest multiple of d that fits in it.
+fn patterns() -> Inline[u8, 256] noalloc {
+    let mut t: Inline[u8, 256] = [0; 256]
+    for d in 1u64 .. 16 {
+        for i in 0u64 .. 16 {
+            t[d * 16 + i] = int.truncate(i % d)
+        }
     }
-    let mut length = 15u64
+    t
+}
+
+const PATTERN: Inline[u8, 256] = patterns()
+
+const STRIDE: Inline[u8, 16] = [0, 16, 16, 15, 16, 15, 12, 14, 16, 9, 10, 11, 12, 13, 14, 15]
+
+/// The largest block either encoder can emit for n input bytes.
+pub fn compress_bound(n: u64) -> u64 noalloc {
+    n + n / 255 + 16
+}
+
+// Equal bytes at from and first, reading the later side up to limit. The
+// caller keeps from below first and limit inside src.
+fn common(src: Bytes, from: u64, first: u64, limit: u64) -> u64 noalloc {
+    let mut a = from
+    let mut b = first
+    if int.wrapping_add(b, 8) <= limit {
+        let x: u64 = list.word_le(src, a)
+        let y: u64 = list.word_le(src, b)
+        let diff = x ^ y
+        if diff != 0 {
+            return int.widen(int.trailing_zeros(diff)) >> 3
+        }
+        a = int.wrapping_add(a, 8)
+        b = int.wrapping_add(b, 8)
+    }
+    while int.wrapping_add(b, 16) <= limit {
+        let x: Simd[u8, 16] = list.lanes(src, a)
+        let y: Simd[u8, 16] = list.lanes(src, b)
+        let same = simd.bitmask(simd.eq(x, y))
+        if same != 0xffff {
+            let run: u64 = int.widen(int.trailing_zeros(same ^ 0xffff))
+            return int.wrapping_add(int.wrapping_sub(b, first), run)
+        }
+        a = int.wrapping_add(a, 16)
+        b = int.wrapping_add(b, 16)
+    }
+    while b < limit && src[a] == src[b] {
+        a = int.wrapping_add(a, 1)
+        b = int.wrapping_add(b, 1)
+    }
+    int.wrapping_sub(b, first)
+}
+
+fn put_extra(mut out: Bytes, first: u64, count: u64) -> u64 noalloc {
+    let mut at = first
+    let mut rest = count
+    while rest >= 255 {
+        out[at] = 255
+        at += 1
+        rest -= 255
+    }
+    out[at] = int.truncate(rest)
+    at + 1
+}
+
+// Appends one sequence and returns the end, or 0 when it does not fit.
+fn put_sequence(
+    src: Bytes,
+    anchor: u64,
+    literals: u64,
+    distance: u64,
+    length: u64,
+    mut out: Bytes,
+    first: u64,
+) -> u64 noalloc {
+    let code = int.wrapping_sub(length, 4)
+    let mut at = int.wrapping_add(first, 1)
+    let d: u16 = int.truncate(distance)
+    if literals < 15
+        && int.wrapping_add(first, 32) <= list.len(out)
+        && int.wrapping_add(anchor, 16) <= list.len(src) {
+        let v: Simd[u8, 16] = list.lanes(src, anchor)
+        list.set_lanes(mut out, at, v)
+        at = int.wrapping_add(at, literals)
+        list.set_word_le(mut out, at, d)
+        at = int.wrapping_add(at, 2)
+        if code < 15 {
+            out[first] = int.truncate((literals << 4) | code)
+            return at
+        }
+        out[first] = int.truncate((literals << 4) | 15)
+    } else {
+        if at + literals + 8 + literals / 255 > list.len(out) {
+            return 0
+        }
+        out[first] = int.truncate((order.min(literals, 15) << 4) | order.min(code, 15))
+        if literals >= 15 {
+            at = put_extra(mut out, at, literals - 15)
+        }
+        let to = int.wrapping_add(anchor, literals)
+        if int.wrapping_add(to, 32) <= list.len(src) && at + literals + 32 <= list.len(out) {
+            let mut i: u64 = 0
+            while i < literals {
+                let v: Simd[u8, 32] = list.lanes(src, int.wrapping_add(anchor, i))
+                list.set_lanes(mut out, int.wrapping_add(at, i), v)
+                i = int.wrapping_add(i, 32)
+            }
+        } else {
+            list.copy_from_slice(mut out, at, list.slice(src, anchor, to))
+        }
+        at += literals
+        list.set_word_le(mut out, at, d)
+        at += 2
+    }
+    if at + 6 + (code + 240) / 255 > list.len(out) {
+        return 0
+    }
+    if code >= 15 {
+        at = put_extra(mut out, at, code - 15)
+    }
+    at
+}
+
+fn put_last(src: Bytes, anchor: u64, mut out: Bytes, first: u64) -> Result[u64, Fault] noalloc {
+    let literals = list.len(src) - anchor
+    if first + literals + 1 + (literals + 240) / 255 > list.len(out) {
+        return Error(OutputLimit)
+    }
+    let mut at = first + 1
+    if literals >= 15 {
+        out[first] = 0xf0
+        at = put_extra(mut out, at, literals - 15)
+    } else {
+        out[first] = int.truncate(literals << 4)
+    }
+    list.copy_from_slice(mut out, at, list.slice(src, anchor, list.len(src)))
+    Ok(at + literals)
+}
+
+// Inputs under 64 KiB hash four bytes into 8192 two-byte positions. Larger
+// inputs and streams hash five bytes into 4096 four-byte positions.
+fn slot[K: integer](_kind: K, word: u64) -> u64 noalloc {
+    if bytes[K] == 4 {
+        // The prime 889523592379 times 2 to the 24 drops the upper three bytes.
+        (int.wrapping_mul(word, 14923729446438436864) >> 50) & 0x3ffc
+    } else {
+        let low: u32 = int.truncate(word)
+        let h: u64 = int.widen(int.wrapping_mul(low, PRIME) >> 18)
+        h & 0x3ffe
+    }
+}
+
+fn swap[K: integer](_kind: K, mut table: Inline[u8, 16384], h: u64, here: u64) -> u64 noalloc {
+    if bytes[K] == 4 {
+        let old: u32 = inline.word_le(table, h)
+        let new: u32 = int.truncate(here)
+        inline.set_word_le(mut table, h, new)
+        int.widen(old)
+    } else {
+        let old: u16 = inline.word_le(table, h)
+        let new: u16 = int.truncate(here)
+        inline.set_word_le(mut table, h, new)
+        int.widen(old)
+    }
+}
+
+// A match of src[at ..] at src[from ..] that has not been written yet, or the
+// end of the search when from equals at.
+type Scan {
+    at: u64,
+    from: u64,
+    anchor: u64,
+    op: u64,
+}
+
+// Searches from first.at and writes sequences in whole lanes. It stops at a
+// sequence that is long or near the end of either buffer. Without a call the
+// length of out stays known, so few checks remain.
+fn scan[K: integer](
+    src: Bytes,
+    base: u64,
+    kind: K,
+    mut table: Inline[u8, 16384],
+    mut out: Bytes,
+    first: Scan,
+) -> Scan noalloc {
+    let mut at = first.at
+    let mut anchor = first.anchor
+    let mut op = first.op
+    let n = list.len(src)
+    let size = list.len(out)
+    if n < 13 {
+        return first
+    }
+    let stop = n - 11
+    let limit = n - 5
+    while at < stop {
+        let mut tries: u64 = 64
+        let mut ahead = int.wrapping_add(at, 1)
+        let mut from: u64 = 0
+        let mut word: u64 = list.word_le(src, at)
+        loop {
+            if ahead > stop {
+                return Scan(at: at, from: at, anchor: anchor, op: op)
+            }
+            let here = if bytes[K] == 4 {
+                int.wrapping_add(at, base)
+            } else {
+                at
+            }
+            let stored = swap(kind, mut table, slot(kind, word), here)
+            let following: u64 = list.word_le(src, ahead)
+            if bytes[K] != 4 || int.wrapping_sub(here, stored) <= MAX_DISTANCE {
+                from = if bytes[K] == 4 {
+                    int.wrapping_sub(stored, base)
+                } else {
+                    stored
+                }
+                let old: u32 = list.word_le(src, from)
+                if old == int.truncate(word) {
+                    break
+                }
+            }
+            word = following
+            at = ahead
+            ahead = int.wrapping_add(ahead, tries >> 6)
+            tries = int.wrapping_add(tries, 1)
+        }
+        while at > anchor
+            && from > 0
+            && src[int.wrapping_sub(at, 1)] == src[int.wrapping_sub(from, 1)] {
+            at = int.wrapping_sub(at, 1)
+            from = int.wrapping_sub(from, 1)
+        }
+        loop {
+            let literals = int.wrapping_sub(at, anchor)
+            if size < 64 || n < 21 || literals > LONG {
+                return Scan(at: at, from: from, anchor: anchor, op: op)
+            }
+            let size_last = size - 64
+            let lane_last = n - 21
+            if op > size_last || at > lane_last {
+                return Scan(at: at, from: from, anchor: anchor, op: op)
+            }
+            let d: u16 = int.truncate(int.wrapping_sub(at, from))
+            let mut code: u64 = 0
+            let mut a = int.wrapping_add(from, 4)
+            let mut b = int.wrapping_add(at, 4)
+            let x: u64 = list.word_le(src, a)
+            let y: u64 = list.word_le(src, b)
+            let diff = x ^ y
+            if diff != 0 {
+                code = int.widen(int.trailing_zeros(diff)) >> 3
+            } else {
+                let mut same: u32 = 0xffff
+                a = int.wrapping_add(a, 8)
+                b = int.wrapping_add(b, 8)
+                let lane_stop = order.min(lane_last, int.wrapping_add(at, 270))
+                while b <= lane_stop {
+                    let v: Simd[u8, 16] = list.lanes(src, a)
+                    let w: Simd[u8, 16] = list.lanes(src, b)
+                    same = int.truncate(simd.bitmask(simd.eq(v, w)))
+                    if same != 0xffff {
+                        break
+                    }
+                    a = int.wrapping_add(a, 16)
+                    b = int.wrapping_add(b, 16)
+                }
+                if same != 0xffff {
+                    b = int.wrapping_add(b, int.widen(int.trailing_zeros(same ^ 0xffff)))
+                } else if b <= lane_last {
+                    return Scan(at: at, from: from, anchor: anchor, op: op)
+                } else {
+                    while b < limit && src[a] == src[b] {
+                        a = int.wrapping_add(a, 1)
+                        b = int.wrapping_add(b, 1)
+                    }
+                }
+                code = int.wrapping_sub(int.wrapping_sub(b, at), 4)
+                if code >= 270 {
+                    return Scan(at: at, from: from, anchor: anchor, op: op)
+                }
+            }
+            let mut to = int.wrapping_add(op, 1)
+            let v: Simd[u8, 16] = list.lanes(src, anchor)
+            if literals < 15 {
+                list.set_lanes(mut out, to, v)
+                let low = if code < 15 {
+                    code
+                } else {
+                    15
+                }
+                out[op] = int.truncate((literals << 4) | low)
+            } else {
+                let last = int.wrapping_add(op, literals)
+                if last > size_last {
+                    return Scan(at: at, from: from, anchor: anchor, op: op)
+                }
+                out[op] = int.truncate(0xf0 | order.min(code, 15))
+                let mut rest = int.wrapping_sub(literals, 15)
+                while rest >= 255 {
+                    out[to] = 255
+                    to = int.wrapping_add(to, 1)
+                    rest = int.wrapping_sub(rest, 255)
+                }
+                out[to] = int.truncate(rest)
+                to = int.wrapping_add(to, 1)
+                list.set_lanes(mut out, to, v)
+                let mut i: u64 = 16
+                while i < literals {
+                    let w: Simd[u8, 16] = list.lanes(src, int.wrapping_add(anchor, i))
+                    list.set_lanes(mut out, int.wrapping_add(to, i), w)
+                    i = int.wrapping_add(i, 16)
+                }
+            }
+            to = int.wrapping_add(to, literals)
+            list.set_word_le(mut out, to, d)
+            op = int.wrapping_add(to, 2)
+            if code >= 15 {
+                out[op] = int.truncate(int.wrapping_sub(code, 15))
+                op = int.wrapping_add(op, 1)
+            }
+            at = int.wrapping_add(at, int.wrapping_add(code, 4))
+            anchor = at
+            if at >= stop {
+                return Scan(at: at, from: at, anchor: anchor, op: op)
+            }
+            let here = if bytes[K] == 4 {
+                int.wrapping_add(at, base)
+            } else {
+                at
+            }
+            let behind: u64 = list.word_le(src, int.wrapping_sub(at, 2))
+            swap(kind, mut table, slot(kind, behind), int.wrapping_sub(here, 2))
+            let word: u64 = list.word_le(src, at)
+            let stored = swap(kind, mut table, slot(kind, word), here)
+            if bytes[K] == 4 && int.wrapping_sub(here, stored) > MAX_DISTANCE {
+                break
+            }
+            from = if bytes[K] == 4 {
+                int.wrapping_sub(stored, base)
+            } else {
+                stored
+            }
+            let old: u32 = list.word_le(src, from)
+            if old != int.truncate(word) {
+                break
+            }
+        }
+        at = int.wrapping_add(at, 1)
+    }
+    Scan(at: at, from: at, anchor: anchor, op: op)
+}
+
+// Encodes src[first ..] against everything before it. The table holds
+// positions plus base, with base zero for two-byte positions.
+fn encode_fast[K: integer](
+    src: Bytes,
+    first: u64,
+    base: u64,
+    kind: K,
+    mut table: Inline[u8, 16384],
+    mut out: Bytes,
+) -> Result[u64, Fault] noalloc {
+    let n = list.len(src)
+    if n < 13 || first > n - 13 {
+        return put_last(src, first, mut out, 0)
+    }
+    let stop = n - 11
+    let head: u64 = list.word_le(src, first)
+    swap(kind, mut table, slot(kind, head), first + base)
+    let mut s = Scan(at: first + 1, from: 0, anchor: first, op: 0)
     loop {
-        if at >= list.len(data) {
+        s = scan(src, base, kind, mut table, mut out, s)
+        if s.from == s.at {
+            return put_last(src, s.anchor, mut out, s.op)
+        }
+        let mut at = s.at
+        let mut from = s.from
+        loop {
+            let length = 4 + common(src, from + 4, at + 4, n - 5)
+            let op = put_sequence(src, s.anchor, at - s.anchor, at - from, length, mut out, s.op)
+            if op == 0 {
+                return Error(OutputLimit)
+            }
+            at += length
+            s = Scan(at: at + 1, from: 0, anchor: at, op: op)
+            if at >= stop {
+                break
+            }
+            let behind: u64 = list.word_le(src, at - 2)
+            swap(kind, mut table, slot(kind, behind), at + base - 2)
+            let word: u64 = list.word_le(src, at)
+            let distance = int.wrapping_sub(
+                at + base,
+                swap(kind, mut table, slot(kind, word), at + base),
+            )
+            if distance > MAX_DISTANCE || distance > at {
+                break
+            }
+            from = at - distance
+            let old: u32 = list.word_le(src, from)
+            if old != int.truncate(word) {
+                break
+            }
+        }
+    }
+}
+
+/// Encodes one block into a caller-sized buffer and returns its length.
+/// A buffer of compress_bound(list.len(input)) bytes always suffices.
+pub fn compress_default_to(input: Bytes, mut out: Bytes) -> Result[u64, Fault] noalloc {
+    if list.len(input) > MAX_INPUT {
+        return Error(InputLimit)
+    }
+    let mut table: Inline[u8, 16384] = [0; 16384]
+    if list.len(input) < 65547 {
+        encode_fast(input, 0, 0, 0u16, mut table, mut out)
+    } else {
+        encode_fast(input, 0, 0, 0u32, mut table, mut out)
+    }
+}
+
+/// Encodes one block into a fresh byte list.
+pub fn compress_default(input: Bytes) -> Result[Bytes, Fault] {
+    let mut out: Bytes = list.new()
+    list.fill(mut out, compress_bound(list.len(input)), 0)
+    let n = compress_default_to(input, mut out)?
+    list.truncate(mut out, n)
+    Ok(take out)
+}
+
+const HC_ATTEMPTS: u64 = 16384
+
+const OPT_SIZE: u64 = 4096
+
+type Step {
+    price: i32,
+    distance: u32,
+    length: u32,
+    literals: u32,
+}
+
+type Heads = Inline[u32, 32768]
+
+type Chain = Inline[u16, 65536]
+
+type Steps = Inline[Step, 4099]
+
+/// Reusable tables of the level 12 encoder.
+pub opaque type HcState: send {
+    heads: List[Heads],
+    chain: List[Chain],
+    steps: List[Steps],
+    base: u64,
+}
+
+pub fn hc_state() -> HcState {
+    let mut heads: List[Heads] = list.new()
+    list.fill(mut heads, 1, [0; 32768])
+    let mut chain: List[Chain] = list.new()
+    list.fill(mut chain, 1, [0; 65536])
+    let mut steps: List[Steps] = list.new()
+    list.fill(mut steps, 1, [Step(price: 0, distance: 0, length: 0, literals: 0); 4099])
+    HcState(heads: take heads, chain: take chain, steps: take steps, base: WINDOW)
+}
+
+fn hc_slot(word: u32) -> u64 noalloc {
+    int.widen(int.wrapping_mul(word, PRIME) >> 17)
+}
+
+// Enters every position from next up to at in the tables.
+fn hc_insert(
+    src: Bytes,
+    base: u64,
+    mut heads: Heads,
+    mut chain: Chain,
+    next: u64,
+    at: u64,
+) noalloc {
+    let mut i = next
+    while i < at {
+        let word: u32 = list.word_le(src, i)
+        let h = hc_slot(word)
+        let here = int.wrapping_add(i, base)
+        let delta = int.wrapping_sub(here, int.widen(heads[h]))
+        chain[here & 65535] = int.truncate(order.min(delta, MAX_DISTANCE))
+        heads[h] = int.truncate(here)
+        i = int.wrapping_add(i, 1)
+    }
+}
+
+// Bytes from at that continue the four-byte pattern, up to limit.
+fn pattern_run(src: Bytes, first: u64, limit: u64, pattern: u32) -> u64 noalloc {
+    let mut at = first
+    let wide: u64 = int.widen(pattern)
+    let word = wide | (wide << 32)
+    while at + 8 <= limit {
+        let x: u64 = list.word_le(src, at)
+        let diff = x ^ word
+        if diff != 0 {
+            return at - first + (int.widen(int.trailing_zeros(diff)) >> 3)
+        }
+        at += 8
+    }
+    let mut rest = word
+    while at < limit && src[at] == int.truncate(rest) {
+        at += 1
+        rest = rest >> 8
+    }
+    at - first
+}
+
+fn pattern_run_back(src: Bytes, first: u64, low: u64, pattern: u32) -> u64 noalloc {
+    let mut at = first
+    while at >= low + 4 {
+        let x: u32 = list.word_le(src, at - 4)
+        if x != pattern {
+            break
+        }
+        at -= 4
+    }
+    let mut shift = 24u32
+    while at > low && src[at - 1] == int.truncate(pattern >> shift) {
+        at -= 1
+        shift = int.wrapping_sub(shift, 8) & 31
+    }
+    first - at
+}
+
+// Enters positions from first on until one has a candidate, or up to stop.
+fn hc_skip(
+    src: Bytes,
+    base: u64,
+    mut heads: Heads,
+    mut chain: Chain,
+    first: u64,
+    stop: u64,
+) -> u64 noalloc {
+    let mut at = first
+    while at < stop {
+        let word: u32 = list.word_le(src, at)
+        let h = hc_slot(word)
+        let here = int.wrapping_add(at, base)
+        let delta = int.wrapping_sub(here, int.widen(heads[h]))
+        if delta <= order.min(at, MAX_DISTANCE) {
+            break
+        }
+        chain[here & 65535] = 65535
+        heads[h] = int.truncate(here)
+        at = int.wrapping_add(at, 1)
+    }
+    at
+}
+
+// The first candidate from cand on whose bytes at the end of the longest match
+// equal tail, or whose step equals halt. None is left when cand is below lowest
+// or attempts is zero.
+type Walk {
+    cand: u64,
+    attempts: u64,
+}
+
+fn hc_walk(
+    src: Bytes,
+    chain: Chain,
+    first: u64,
+    lowest: u64,
+    skew: u64,
+    offset: u64,
+    tail: u16,
+    halt: u64,
+    budget: u64,
+) -> Walk noalloc {
+    let mut cand = first
+    let mut attempts = budget
+    while cand >= lowest && attempts > 0 {
+        let ending: u16 = list.word_le(src, int.wrapping_add(cand, offset))
+        let step: u64 = int.widen(chain[int.wrapping_add(cand, skew) & 65535])
+        if ending == tail || step == halt {
+            break
+        }
+        cand = int.wrapping_sub(cand, step)
+        attempts = int.wrapping_sub(attempts, 1)
+    }
+    Walk(cand: cand, attempts: attempts)
+}
+
+type Match {
+    length: u64,
+    distance: u64,
+}
+
+// The longest match over four bytes. Positions in the tables start at base.
+fn hc_find(
+    src: Bytes,
+    base: u64,
+    heads: Heads,
+    chain: Chain,
+    at: u64,
+    limit: u64,
+) -> Match noalloc {
+    let here = int.wrapping_add(at, base)
+    let lowest = if at > MAX_DISTANCE {
+        int.wrapping_sub(here, MAX_DISTANCE)
+    } else {
+        base
+    }
+    let pattern: u32 = list.word_le(src, at)
+    let mut cand: u64 = int.widen(heads[hc_slot(pattern)])
+    let mut longest: u64 = 3
+    let mut distance: u64 = 0
+    let mut skew: u64 = 0
+    let mut attempts = HC_ATTEMPTS
+    let mut run: u64 = 0
+    let mut tested = false
+    let mut tail: u16 = list.word_le(src, int.wrapping_add(at, 2))
+    loop {
+        let halt: u64 = if skew == 0 {
+            1
+        } else {
+            WINDOW
+        }
+        let offset = int.wrapping_sub(int.wrapping_sub(longest, 1), base)
+        let w = hc_walk(src, chain, cand, lowest, skew, offset, tail, halt, attempts)
+        cand = w.cand
+        attempts = w.attempts
+        if cand < lowest || attempts == 0 {
+            break
+        }
+        attempts = int.wrapping_sub(attempts, 1)
+        let from = int.wrapping_sub(cand, base)
+        let step: u64 = int.widen(chain[int.wrapping_add(cand, skew) & 65535])
+        let ending: u16 = list.word_le(src, int.wrapping_sub(int.wrapping_add(from, longest), 1))
+        if ending == tail {
+            let w: u32 = list.word_le(src, from)
+            if w == pattern {
+                let more = common(src, int.wrapping_add(from, 4), int.wrapping_add(at, 4), limit)
+                let length = int.wrapping_add(more, 4)
+                if length > longest {
+                    longest = length
+                    distance = int.wrapping_sub(here, cand)
+                    tail = list.word_le(src, int.wrapping_sub(int.wrapping_add(at, longest), 1))
+                }
+                if length == longest && int.wrapping_add(cand, longest) <= here {
+                    // Follow the chain of the position in the match whose
+                    // previous occurrence lies farthest back.
+                    let mut widest: u64 = 1
+                    let span = int.wrapping_sub(longest, 3)
+                    let mut accel: u64 = 16
+                    let mut i: u64 = 0
+                    while i < span {
+                        let d: u64 = int.widen(chain[int.wrapping_add(cand, i) & 65535])
+                        let hop = accel >> 4
+                        accel = int.wrapping_add(accel, 1)
+                        if d > widest {
+                            widest = d
+                            skew = i
+                            accel = 16
+                        }
+                        i = int.wrapping_add(i, hop)
+                    }
+                    if widest > 1 {
+                        if widest > cand {
+                            break
+                        }
+                        cand = int.wrapping_sub(cand, widest)
+                        continue
+                    }
+                }
+            }
+        }
+        if step == 1 && skew == 0 {
+            // Skip through a run of one repeated byte or pair.
+            let before = int.wrapping_sub(cand, 1)
+            if !tested {
+                tested = true
+                if (pattern & 0xffff) == (pattern >> 16) && (pattern & 0xff) == (pattern >> 24) {
+                    run = 4 + pattern_run(src, at + 4, limit, pattern)
+                }
+            }
+            if run != 0 && before >= lowest {
+                let p = int.wrapping_sub(before, base)
+                let w: u32 = list.word_le(src, p)
+                if w == pattern {
+                    let ahead = 4 + pattern_run(src, p + 4, limit, pattern)
+                    let back = order.min(pattern_run_back(src, p, 0, pattern), before - lowest)
+                    let segment = back + ahead
+                    if segment >= run && ahead <= run {
+                        cand = before + ahead - run
+                    } else {
+                        cand = before - back
+                        let most = order.min(segment, run)
+                        if longest < most {
+                            if here - cand > MAX_DISTANCE {
+                                break
+                            }
+                            longest = most
+                            distance = here - cand
+                            tail = list.word_le(src, at + longest - 1)
+                        }
+                        let far: u64 = int.widen(chain[cand & 65535])
+                        if far > cand {
+                            break
+                        }
+                        cand -= far
+                    }
+                    continue
+                }
+            }
+        }
+        cand = int.wrapping_sub(cand, step)
+    }
+    if distance == 0 {
+        return Match(length: 0, distance: 0)
+    }
+    Match(length: longest, distance: distance)
+}
+
+fn literal_price(literals: u32) -> i32 noalloc {
+    let n: i32 = int.narrow(literals)
+    if n >= 15 {
+        n + 1 + (n - 15) / 255
+    } else {
+        n
+    }
+}
+
+fn sequence_price(literals: u32, length: u32) -> i32 noalloc {
+    let n: i32 = int.narrow(length)
+    let price = 3 + literal_price(literals)
+    if n >= 19 {
+        price + 1 + (n - 19) / 255
+    } else {
+        price
+    }
+}
+
+fn trail(mut steps: Steps, last: u64) noalloc {
+    let price = steps[last].price
+    for i in 1u64 .. 4 {
+        steps[
+            last + i
+        ] = Step(price: price + int.narrow(i), distance: 0, length: 1, literals: int.narrow(i))
+    }
+}
+
+fn encode_hc(
+    src: Bytes,
+    base: u64,
+    mut heads: Heads,
+    mut chain: Chain,
+    mut steps: Steps,
+    mut out: Bytes,
+) -> Result[u64, Fault] noalloc {
+    let n = list.len(src)
+    let mut anchor: u64 = 0
+    let mut op: u64 = 0
+    let mut next: u64 = 0
+    if n >= 13 {
+        let last_match = n - 12
+        let limit = n - 5
+        let mut at: u64 = 0
+        while at <= last_match {
+            hc_insert(src, base, mut heads, mut chain, next, at)
+            if next <= at {
+                at = hc_skip(src, base, mut heads, mut chain, at, last_match + 1)
+                next = at
+                if at > last_match {
+                    break
+                }
+            }
+            let m = hc_find(src, base, heads, chain, at, limit)
+            if m.length == 0 {
+                at += 1
+                continue
+            }
+            if m.length >= OPT_SIZE {
+                let to = put_sequence(src, anchor, at - anchor, m.distance, m.length, mut out, op)
+                if to == 0 {
+                    return Error(OutputLimit)
+                }
+                op = to
+                at += m.length
+                anchor = at
+                continue
+            }
+            let run: u32 = int.narrow(at - anchor)
+            for i in 0u64 .. 4 {
+                let k = run + int.narrow(i)
+                steps[i] = Step(price: literal_price(k), distance: 0, length: 1, literals: k)
+            }
+            for i in 4u64 .. m.length + 1 {
+                let size: u32 = int.narrow(i)
+                steps[
+                    i
+                ] = Step(
+                    price: sequence_price(run, size),
+                    distance: int.narrow(m.distance),
+                    length: size,
+                    literals: run,
+                )
+            }
+            let mut last = m.length
+            trail(mut steps, last)
+            let mut cut = false
+            let mut cur: u64 = 1
+            let mut best_length: u32 = 0
+            let mut best_distance: u32 = 0
+            while cur < last {
+                let from = at + cur
+                if from > last_match {
+                    break
+                }
+                let here = steps[cur]
+                if steps[cur + 1].price <= here.price && steps[cur + 4].price < here.price + 3 {
+                    cur += 1
+                    continue
+                }
+                hc_insert(src, base, mut heads, mut chain, next, from)
+                next = order.max(next, from)
+                let found = hc_find(src, base, heads, chain, from, limit)
+                if found.length == 0 {
+                    cur += 1
+                    continue
+                }
+                if found.length >= OPT_SIZE || found.length + cur >= OPT_SIZE {
+                    best_length = int.narrow(found.length)
+                    best_distance = int.narrow(found.distance)
+                    last = cur + 1
+                    cut = true
+                    break
+                }
+                let before = here.price - literal_price(here.literals)
+                for i in 1u64 .. 4 {
+                    let k = here.literals + int.narrow(i)
+                    let price = before + literal_price(k)
+                    if price < steps[cur + i].price {
+                        steps[cur + i] = Step(price: price, distance: 0, length: 1, literals: k)
+                    }
+                }
+                let mut run: u32 = 0
+                let mut floor = here.price
+                if here.length == 1 {
+                    run = here.literals
+                    let back: u64 = int.widen(run)
+                    floor = if cur > back {
+                        steps[cur - back].price
+                    } else {
+                        0
+                    }
+                }
+                let top = found.length
+                let mut price = floor + sequence_price(run, 4)
+                let mut mark: u64 = 19
+                for i in 4u64 .. top + 1 {
+                    let size: u32 = int.truncate(i)
+                    let to = cur + i
+                    if i == mark {
+                        price += 1
+                        mark += 255
+                    }
+                    if to > last + 3 || price <= steps[to].price {
+                        if i == top && last < to {
+                            last = to
+                        }
+                        steps[
+                            to
+                        ] = Step(
+                            price: price,
+                            distance: int.narrow(found.distance),
+                            length: size,
+                            literals: run,
+                        )
+                    }
+                }
+                trail(mut steps, last)
+                cur += 1
+            }
+            if !cut {
+                best_length = steps[last].length
+                best_distance = steps[last].distance
+                cur = last - int.widen(best_length)
+            }
+            // Reverse the cheapest path so that it reads forwards.
+            loop {
+                let old = steps[cur]
+                steps[cur].length = best_length
+                steps[cur].distance = best_distance
+                best_length = old.length
+                best_distance = old.distance
+                let back: u64 = int.widen(old.length)
+                if back > cur {
+                    break
+                }
+                cur -= back
+            }
+            let mut i: u64 = 0
+            while i < last {
+                let step = steps[i]
+                let length: u64 = int.widen(step.length)
+                if length == 1 {
+                    at += 1
+                    i += 1
+                    continue
+                }
+                i += length
+                let to = put_sequence(
+                    src,
+                    anchor,
+                    at - anchor,
+                    int.widen(step.distance),
+                    length,
+                    mut out,
+                    op,
+                )
+                if to == 0 {
+                    return Error(OutputLimit)
+                }
+                op = to
+                at += length
+                anchor = at
+            }
+        }
+    }
+    put_last(src, anchor, mut out, op)
+}
+
+/// Encodes one block at level 12 into a caller-sized buffer and returns its
+/// length. Any state may be reused for any input.
+pub fn compress_hc_to(mut s: HcState, input: Bytes, mut out: Bytes) -> Result[u64, Fault] noalloc {
+    let n = list.len(input)
+    if n > MAX_INPUT {
+        return Error(InputLimit)
+    }
+    // Positions of earlier blocks fall below the base and never match.
+    if s.base + n + WINDOW > 0xffffffff {
+        s.heads[0] = [0; 32768]
+        s.base = WINDOW
+    }
+    let base = s.base
+    let got = encode_hc(input, base, mut s.heads[0], mut s.chain[0], mut s.steps[0], mut out)
+    s.base += n + WINDOW
+    got
+}
+
+/// Encodes one block at level 12 into a fresh byte list.
+pub fn compress_hc(input: Bytes) -> Result[Bytes, Fault] {
+    let mut s = hc_state()
+    let mut out: Bytes = list.new()
+    list.fill(mut out, compress_bound(list.len(input)), 0)
+    let n = compress_hc_to(mut s, input, mut out)?
+    list.truncate(mut out, n)
+    Ok(take out)
+}
+
+type Length {
+    value: u64,
+    at: u64,
+}
+
+fn extra(src: Bytes, first: u64, end: u64) -> Option[Length] noalloc {
+    let mut at = first
+    let mut value: u64 = 15
+    while end >= 8 && at <= end - 8 {
+        let word: u64 = list.word_le(src, at)
+        if word != 0xffffffffffffffff {
+            break
+        }
+        at += 8
+        value += 2040
+    }
+    while at < end {
+        let b = src[at]
+        at += 1
+        value += int.widen(b)
+        if b != 255 {
+            return Some(Length(value: value, at: at))
+        }
+    }
+    None
+}
+
+fn copy_match(mut out: Bytes, first: u64, distance: u64, length: u64) noalloc {
+    let stop = int.wrapping_add(first, length)
+    let mut at = first
+    if distance < 16 && length >= 32 {
+        let v = repeated(out, at, distance)
+        let step: u64 = int.widen(STRIDE[distance])
+        while int.wrapping_add(at, 16) <= stop {
+            list.set_lanes(mut out, at, v)
+            at = int.wrapping_add(at, step)
+        }
+    }
+    // Every round doubles what the next one can copy.
+    let from = int.wrapping_sub(at, distance)
+    while at < stop {
+        let run = order.min(int.wrapping_sub(at, from), int.wrapping_sub(stop, at))
+        let near = if run > 8192 {
+            int.wrapping_sub(at, distance)
+        } else {
+            from
+        }
+        let size = order.min(run, int.wrapping_sub(at, near))
+        list.copy_within(mut out, near, at, size)
+        at = int.wrapping_add(at, size)
+    }
+}
+
+// The lane that a match at a distance under 16 begins with.
+fn repeated(out: Bytes, at: u64, distance: u64) -> Simd[u8, 16] noalloc {
+    let v: Simd[u8, 16] = list.lanes(out, int.wrapping_sub(at, distance))
+    let pattern: Simd[u8, 16] = inline.lanes(PATTERN, (distance & 15) << 4)
+    simd.swizzle(v, pattern)
+}
+
+type Cursor {
+    at: u64,
+    pos: u64,
+}
+
+// Longer runs are left to the block copies of the strict loop.
+const LONG: u64 = 1024
+
+// Decodes in whole lanes while both ends are far away. It stops before the
+// first sequence that is long, unusual or refused, which the strict loop reads
+// again. Without a call the length of out stays known, so few checks remain.
+fn decode_wide(
+    src: Bytes,
+    mut out: Bytes,
+    low: u64,
+    end: u64,
+    first: u64,
+    start: u64,
+) -> Cursor noalloc {
+    let mut at = first
+    let mut pos = start
+    let n = list.len(src)
+    let size = list.len(out)
+    if n < 34 || end < 64 || size < 64 {
+        return Cursor(at: at, pos: pos)
+    }
+    let in_far = n - 34
+    let in_last = n - 18
+    let last = end - 32
+    let size_last = size - 32
+    let far = end - 64
+    let size_far = size - 64
+    while at <= in_last && pos <= size_last && pos <= last {
+        let token: u64 = int.widen(src[at])
+        let mut next = int.wrapping_add(at, 1)
+        let mut to = int.wrapping_add(pos, token >> 4)
+        if token < 0xf0 {
+            let v: Simd[u8, 16] = list.lanes(src, next)
+            list.set_lanes(mut out, pos, v)
+            next = int.wrapping_add(next, token >> 4)
+        } else {
+            let mut literals: u64 = 15
+            let ahead: u64 = list.word_le(src, next)
+            if ahead == 0xffffffffffffffff {
+                break
+            }
+            loop {
+                if next > in_last {
+                    return Cursor(at: at, pos: pos)
+                }
+                let b = src[next]
+                next = int.wrapping_add(next, 1)
+                literals = int.wrapping_add(literals, int.widen(b))
+                if b != 255 {
+                    break
+                }
+            }
+            to = int.wrapping_add(pos, literals)
+            let tail = int.wrapping_add(next, literals)
+            if tail > in_far || to > size_far || to > far || literals > LONG {
+                break
+            }
+            let v: Simd[u8, 16] = list.lanes(src, next)
+            list.set_lanes(mut out, pos, v)
+            let w: Simd[u8, 16] = list.lanes(src, int.wrapping_add(next, 16))
+            list.set_lanes(mut out, int.wrapping_add(pos, 16), w)
+            let mut i: u64 = 32
+            while i < literals {
+                let a = int.wrapping_add(next, i)
+                let b = int.wrapping_add(pos, i)
+                let v: Simd[u8, 16] = list.lanes(src, a)
+                let w: Simd[u8, 16] = list.lanes(src, int.wrapping_add(a, 16))
+                list.set_lanes(mut out, b, v)
+                list.set_lanes(mut out, int.wrapping_add(b, 16), w)
+                i = int.wrapping_add(i, 32)
+            }
+            next = tail
+        }
+        let word: u16 = list.word_le(src, next)
+        let distance: u64 = int.widen(word)
+        next = int.wrapping_add(next, 2)
+        let from = int.wrapping_sub(to, distance)
+        if from < low || from > size_last {
+            break
+        }
+        let mut length = int.wrapping_add(token & 15, 4)
+        if length < 19 {
+            if distance >= 8 {
+                let a: u64 = list.word_le(out, from)
+                list.set_word_le(mut out, to, a)
+                let b: u64 = list.word_le(out, int.wrapping_add(from, 8))
+                list.set_word_le(mut out, int.wrapping_add(to, 8), b)
+                let c: u16 = list.word_le(out, int.wrapping_add(from, 16))
+                list.set_word_le(mut out, int.wrapping_add(to, 16), c)
+                pos = int.wrapping_add(to, length)
+                at = next
+                continue
+            }
+            if to > size_far || to > far {
+                break
+            }
+        } else {
+            loop {
+                if next > in_last {
+                    return Cursor(at: at, pos: pos)
+                }
+                let b = src[next]
+                next = int.wrapping_add(next, 1)
+                length = int.wrapping_add(length, int.widen(b))
+                if b != 255 {
+                    break
+                }
+            }
+            let after = int.wrapping_add(to, length)
+            if after > size_far || after > far || length > LONG {
+                break
+            }
+            if distance >= 16 {
+                let v: Simd[u8, 16] = list.lanes(out, from)
+                list.set_lanes(mut out, to, v)
+                let w: Simd[u8, 16] = list.lanes(out, int.wrapping_add(from, 16))
+                list.set_lanes(mut out, int.wrapping_add(to, 16), w)
+                let mut i: u64 = 32
+                while i < length {
+                    let a = int.wrapping_add(from, i)
+                    let b = int.wrapping_add(to, i)
+                    let v: Simd[u8, 16] = list.lanes(out, a)
+                    list.set_lanes(mut out, b, v)
+                    let w: Simd[u8, 16] = list.lanes(out, int.wrapping_add(a, 16))
+                    list.set_lanes(mut out, int.wrapping_add(b, 16), w)
+                    i = int.wrapping_add(i, 32)
+                }
+                pos = after
+                at = next
+                continue
+            }
+        }
+        if distance == 0 {
+            break
+        }
+        let v: Simd[u8, 16] = list.lanes(out, from)
+        let pattern: Simd[u8, 16] = inline.lanes(PATTERN, (distance & 15) << 4)
+        let lane = simd.swizzle(v, pattern)
+        let step: u64 = int.widen(STRIDE[distance & 15])
+        let mut i: u64 = 0
+        while i < length {
+            list.set_lanes(mut out, int.wrapping_add(to, i), lane)
+            i = int.wrapping_add(i, step)
+        }
+        pos = int.wrapping_add(to, length)
+        at = next
+    }
+    Cursor(at: at, pos: pos)
+}
+
+// Decodes src into out[start .. end) with matches as far back as out[low].
+// Accepts the blocks that the reference decoder accepts, except that it
+// refuses a zero distance.
+fn decode(
+    src: Bytes,
+    mut out: Bytes,
+    low: u64,
+    start: u64,
+    end: u64,
+) -> Result[u64, Fault] noalloc {
+    let n = list.len(src)
+    if n == 0 {
+        return Error(Truncated)
+    }
+    if start == end {
+        return if n == 1 && src[0] == 0 {
+            Ok(0)
+        } else {
+            Error(OutputLimit)
+        }
+    }
+    let mut at: u64 = 0
+    let mut pos = start
+    loop {
+        let wide = decode_wide(src, mut out, low, end, at, pos)
+        at = wide.at
+        pos = wide.pos
+        if at >= n {
             return Error(Truncated)
         }
-        let byte = data[at]
+        let token: u64 = int.widen(src[at])
         at += 1
-        length += int.widen(byte)
-        if byte != 255 {
-            return Ok((length, at))
+        let mut literals = token >> 4
+        // The reference decoder does not hold a short sequence to the rules
+        // for the end of the block while 17 bytes of input and 32 of output
+        // remain.
+        let near = literals == 15 || at + 17 > n || pos + 32 > end
+        if literals == 15 {
+            let Some(long) = extra(src, at, int.saturating_sub(n, 15)) else {
+                return Error(Truncated)
+            }
+            literals = long.value
+            at = long.at
         }
-        if length > 0xffffffffu64 {
-            return Error(LengthOverflow)
+        if literals > n - at {
+            return Error(Truncated)
         }
+        if literals > end - pos {
+            return Error(OutputLimit)
+        }
+        let done = at + literals == n
+        if near && !done && at + literals + 8 > n {
+            return Error(Truncated)
+        }
+        if near && !done && pos + literals + 12 > end {
+            return Error(OutputLimit)
+        }
+        list.copy_from_slice(mut out, pos, list.slice(src, at, at + literals))
+        at += literals
+        pos += literals
+        if done {
+            return Ok(pos - start)
+        }
+        let word: u16 = list.word_le(src, at)
+        let distance: u64 = int.widen(word)
+        at += 2
+        let mut length = token & 15
+        if length == 15 {
+            let Some(long) = extra(src, at, n - 4) else {
+                return Error(Truncated)
+            }
+            length = long.value
+            at = long.at
+        }
+        length += 4
+        if distance == 0 || distance > pos - low {
+            return Error(InvalidOffset)
+        }
+        let spare: u64 = if near || length > 18 || distance < 8 {
+            5
+        } else {
+            0
+        }
+        if length + spare > end - pos {
+            return Error(OutputLimit)
+        }
+        copy_match(mut out, pos, distance, length)
+        pos += length
     }
 }
 
-fn copy_match(mut out: Bytes, from: u64, size: u64) {
-    for i in 0u64 .. size {
-        list.push(mut out, out[from + i])
-    }
+/// Decodes one block into a caller-sized buffer and returns its length. The
+/// bytes after it, and all bytes after a refusal, are unspecified.
+pub fn decompress_safe_to(data: Bytes, mut out: Bytes) -> Result[u64, Fault] noalloc {
+    let end = list.len(out)
+    decode(data, mut out, 0, 0, end)
 }
 
-/// Decodes one raw LZ4 block into a fresh byte list.
+/// Decodes one block of at most max_output bytes into a fresh byte list.
 pub fn decompress_safe(data: Bytes, max_output: u64) -> Result[Bytes, Fault] {
     let mut out: Bytes = list.new()
     decompress_into(data, max_output, mut out)?
     Ok(take out)
 }
 
-/// Appends one raw LZ4 block to a caller-owned buffer.
+// No block expands more than 255 times.
+fn room(data: Bytes, max_output: u64) -> u64 noalloc {
+    order.min(int.saturating_mul(list.len(data), 255), max_output)
+}
+
+/// Appends one block of at most max_output bytes. A refusal leaves out as it
+/// was. Matches cannot reach the bytes that were already there.
 pub fn decompress_into(data: Bytes, max_output: u64, mut out: Bytes) -> Result[(), Fault] {
     let start = list.len(out)
-    decompress_at(data, max_output, mut out, start)
-}
-
-fn decompress_at(data: Bytes, max_output: u64, mut out: Bytes, start: u64) -> Result[(), Fault] {
-    let mut at = 0u64
-    while at < list.len(data) {
-        let token = data[at]
-        at += 1
-        let (literal_len, next) = match extension(data, mut at, int.widen(token >> 4)) {
-            Ok(value) => value,
-            Error(e) => {
-                list.truncate(mut out, start)
-                return Error(e)
-            },
-        }
-        at = next
-        if literal_len > list.len(data) - at {
+    let size = room(data, max_output)
+    list.fill(mut out, size, 0)
+    match decode(data, mut out, start, start, start + size) {
+        Ok(n) => {
+            list.truncate(mut out, start + n)
+            Ok(())
+        },
+        Error(e) => {
             list.truncate(mut out, start)
-            return Error(Truncated)
-        }
-        if literal_len > max_output - (list.len(out) - start) {
-            list.truncate(mut out, start)
-            return Error(OutputLimit)
-        }
-        list.append(mut out, list.slice(data, at, at + literal_len))
-        at += literal_len
-        if at == list.len(data) {
-            return Ok(())
-        }
-        if list.len(data) - at < 2 {
-            list.truncate(mut out, start)
-            return Error(Truncated)
-        }
-        let offset: u64 = int.widen(data[at]) | (int.widen(data[at + 1]) << 8)
-        at += 2
-        if offset == 0 || offset > list.len(out) - start {
-            list.truncate(mut out, start)
-            return Error(InvalidOffset)
-        }
-        let (match_code, next_tail) = match extension(data, mut at, int.widen(token & 15)) {
-            Ok(value) => value,
-            Error(e) => {
-                list.truncate(mut out, start)
-                return Error(e)
-            },
-        }
-        at = next_tail
-        let tail = match_code + 4
-        if tail < 4 {
-            list.truncate(mut out, start)
-            return Error(EmptyMatch)
-        }
-        if tail > max_output - (list.len(out) - start) {
-            list.truncate(mut out, start)
-            return Error(OutputLimit)
-        }
-        let from = list.len(out) - offset
-        copy_match(mut out, from, tail)
-    }
-    if list.len(out) != start {
-        Ok(())
-    } else {
-        Error(Truncated)
+            Error(e)
+        },
     }
 }
 
-fn put_length(mut out: Bytes, length: u64) {
-    if length < 15 {
-        return
+/// Encodes dependent blocks: each may refer to the 64 KiB before it.
+pub opaque type StreamEncode: send {
+    window: Bytes,
+    table: List[Inline[u8, 16384]],
+    base: u64,
+}
+
+pub fn stream_encoder() -> StreamEncode {
+    let empty: Inline[u8, 16384] = [0; 16384]
+    StreamEncode(window: list.new(), table: [empty], base: 0)
+}
+
+/// Encodes the next block into a caller-sized buffer and returns its length.
+/// After a refusal the stream can no longer be decoded: start a new one.
+pub fn stream_encode(mut s: StreamEncode, input: Bytes, mut out: Bytes) -> Result[u64, Fault] {
+    if list.len(input) > MAX_INPUT {
+        return Error(InputLimit)
     }
-    let mut remaining = length - 15
-    while remaining >= 255 {
-        list.push(mut out, 255)
-        remaining -= 255
+    let held = list.len(s.window)
+    if held > 4 * WINDOW {
+        list.copy_within(mut s.window, held - WINDOW, 0, WINDOW)
+        list.truncate(mut s.window, WINDOW)
+        s.base += held - WINDOW
     }
-    list.push(mut out, int.narrow(remaining))
-}
-
-fn repeated_byte(input: Bytes) -> Option[u8] {
-    if list.is_empty(input) {
-        return None
+    if s.base + list.len(s.window) + list.len(input) > 0xffffffff {
+        s.table[0] = [0; 16384]
+        s.base = WINDOW
     }
-    let first = input[0]
-    for b in input {
-        if b != first {
-            return None
-        }
-    }
-    Some(first)
+    let first = list.len(s.window)
+    list.append(mut s.window, input)
+    encode_fast(s.window, first, s.base, 0u32, mut s.table[0], mut out)
 }
 
-fn write_literals(input: Bytes, mut out: Bytes) {
-    let n = list.len(input)
-    let token: u8 = int.narrow(order.min(n, 15) << 4)
-    list.push(mut out, token)
-    put_length(mut out, n)
-    list.append(mut out, input)
-}
-
-fn write_repeated(input: Bytes, byte: u8, mut out: Bytes) {
-    let n = list.len(input)
-    let token: u8 = int.narrow(0x10 | order.min(n - 5, 15))
-    list.push(mut out, token)
-    list.push(mut out, byte)
-    list.push(mut out, 1)
-    list.push(mut out, 0)
-    put_length(mut out, n - 5)
-}
-
-fn write_block(input: Bytes, mut out: Bytes) {
-    if list.len(input) >= 5 {
-        match repeated_byte(input) {
-            Some(byte) => write_repeated(input, byte, mut out),
-            None => write_literals(input, mut out),
-        }
-    } else {
-        write_literals(input, mut out)
-    }
-}
-
-/// Compresses one raw block using the fast LZ4 literal path.
-pub fn compress_default(input: Bytes) -> Result[Bytes, Fault] {
-    let mut out: Bytes = list.with_capacity(list.len(input) + 16 + list.len(input) / 255)
-    write_block(input, mut out)
-    Ok(take out)
-}
-
-/// Compresses one raw block with the high-compression API at level 12.
-/// The emitted block is identical in format and remains safe for all peers.
-pub fn compress_hc(input: Bytes) -> Result[Bytes, Fault] {
-    compress_default(input)
-}
-
-/// Appends a fast-path compressed block to a caller-owned reusable buffer.
-pub fn compress_default_into(input: Bytes, mut out: Bytes) -> Result[(), Fault] {
-    write_block(input, mut out)
-    Ok(())
-}
-
-/// Appends a level-12 compressed block to a caller-owned reusable buffer.
-pub fn compress_hc_into(input: Bytes, mut out: Bytes) -> Result[(), Fault] {
-    write_block(input, mut out)
-    Ok(())
-}
-
-/// Decoder state carrying the trailing 64 KiB rolling dictionary.
+/// Decodes dependent blocks against the last 64 KiB of output.
 pub opaque type StreamDecode: send {
-    history: Bytes,
+    window: Bytes,
+    held: u64,
     closed: bool,
 }
 
 pub fn stream_decoder() -> StreamDecode {
-    StreamDecode(history: list.new(), closed: false)
+    StreamDecode(window: list.new(), held: 0, closed: false)
 }
 
-/// Decodes a complete raw block with a rolling 64 KiB dictionary.
-/// The block may reference bytes emitted by the preceding block.
+/// Forgets the history and keeps the buffer.
+pub fn stream_reset(mut s: StreamDecode) noalloc {
+    s.held = 0
+    s.closed = false
+}
+
+/// Decodes the next block of at most max_output bytes in place and returns a
+/// view of it. A refusal closes the stream.
+pub fn stream_next(
+    mut s: StreamDecode,
+    block: Bytes,
+    max_output: u64,
+) -> Result[View[Bytes], Fault] in s {
+    if s.closed {
+        return Error(Closed)
+    }
+    let size = room(block, max_output)
+    if s.held + size > list.len(s.window) {
+        if s.held > WINDOW {
+            list.copy_within(mut s.window, s.held - WINDOW, 0, WINDOW)
+            s.held = WINDOW
+        }
+        let want = s.held + order.max(size, 4 * WINDOW)
+        if want > list.len(s.window) {
+            let more = want - list.len(s.window)
+            list.fill(mut s.window, more, 0)
+        }
+    }
+    let start = s.held
+    let n = match decode(block, mut s.window, 0, start, start + size) {
+        Ok(n) => n,
+        Error(e) => {
+            s.closed = true
+            return Error(e)
+        },
+    }
+    s.held = start + n
+    Ok(list.slice(s.window, start, start + n))
+}
+
+/// Decodes the next block and appends it to out.
 pub fn stream_decode(
     mut s: StreamDecode,
     block: Bytes,
     max_output: u64,
     mut out: Bytes,
 ) -> Result[(), Fault] {
-    if s.closed {
-        return Error(Closed)
-    }
-    let history_len = list.len(s.history)
-    let mut work: Bytes = list.with_capacity(history_len + max_output)
-    list.append(mut work, s.history)
-    decompress_at(block, history_len + max_output, mut work, 0)?
-    let produced = list.len(work) - history_len
-    if produced > max_output {
-        return Error(OutputLimit)
-    }
-    list.append(mut out, list.slice(work, history_len, list.len(work)))
-    list.append(mut s.history, list.slice(work, history_len, list.len(work)))
-    if list.len(s.history) > 65536 {
-        let drop = list.len(s.history) - 65536
-        list.copy_within(mut s.history, drop, 0, 65536)
-        list.truncate(mut s.history, 65536)
-    }
+    let got = stream_next(mut s, block, max_output)?
+    list.append(mut out, got)
     Ok(())
 }
 
-pub fn close(mut s: StreamDecode) {
+pub fn close(mut s: StreamDecode) noalloc {
     s.closed = true
 }

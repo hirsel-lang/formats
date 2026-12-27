@@ -304,7 +304,22 @@ fn scenario(
                 Error(Read(NotFound)) => assert(path == "d"),
                 Error(Search(InputLimit)) => assert(path == "e"),
                 Error(Listing(Io(NotFound))) => assert(path == "g"),
-                _ => fail("unexpected result"),
+                Ok(_)
+                    | Error(
+                        Listing(
+                            std.file.Io(NotFound | Denied | Exists | Closed | Other(_) | NoSpace)
+                                | std.file.NotUtf8,
+                        )
+                            | scan_files.Read(
+                                NotFound | Denied | Exists | Closed | Other(_) | NoSpace,
+                            )
+                            | scan_files.Search(
+                                scan.PatternLimit
+                                    | scan.PatternByteLimit
+                                    | scan.InputLimit
+                                    | scan.HitLimit,
+                            ),
+                    ) => fail("unexpected result"),
             }
             list.len(seen) != stop
         },
@@ -482,7 +497,17 @@ fn head_reservation_and_refusals() -> Result[(), ()] waits {
                             && seen == 1
                             && hits == [scan.Hit(pattern: 0, start: 0, end: 1)],
                     ),
-                    _ => fail("partial hit list"),
+                    Ok(_)
+                        | Error(
+                            Listing(_)
+                                | scan_files.Read(_)
+                                | scan_files.Search(
+                                    scan.PatternLimit
+                                        | scan.PatternByteLimit
+                                        | scan.InputLimit
+                                        | scan.HitLimit,
+                                ),
+                        ) => fail("partial hit list"),
                 }
                 seen += 1
                 true
@@ -493,21 +518,46 @@ fn head_reservation_and_refusals() -> Result[(), ()] waits {
     Ok(())
 }
 
+fn block_taken(mut s: scan_files.Stream, mut out: Bytes, block: Bytes) {
+    let p = result.unwrap(scan_files.decode(mut s, mut out, block, false))
+    assert(p.stop == NeedInput && p.consumed == list.len(block))
+}
+
 @test
-fn lz4_local_column_blocks() -> Result[(), ()] {
+fn lz4_blocks_share_history_and_budget() -> Result[(), ()] {
     let first = result.unwrap(lz4.compress_default(b"column-prefix-0123456789"))
-    let second = result.unwrap(lz4.compress_default(b"blob-value"))
-    let mut s = result.unwrap(scan_files.stream(Lz4, list.len(first) + list.len(second), 64, 65536))
-    let mut out: Bytes = list.with_capacity(64)
-    let p1 = result.unwrap(scan_files.decode(mut s, mut out, first, false))
-    assert(p1.stop == NeedInput)
-    let p2 = result.unwrap(scan_files.decode(mut s, mut out, second, false))
-    assert(p2.stop == NeedInput)
-    let p3 = result.unwrap(scan_files.decode(mut s, mut out, b"", true))
-    assert(p3.stop == Done)
-    assert(out == b"column-prefix-0123456789blob-value")
+    // Ten bytes from the start of the first block, then five literals.
+    let second: Bytes = [0x06, 24, 0, 0x50, b'a', b'b', b'c', b'd', b'e']
+    let n = list.len(first) + list.len(second)
+    let mut s = result.unwrap(scan_files.stream(Lz4, n, 39, 0))
+    let mut out: Bytes = list.new()
+    block_taken(mut s, mut out, b"")
+    block_taken(mut s, mut out, first)
+    block_taken(mut s, mut out, b"")
+    block_taken(mut s, mut out, second)
+    let p = result.unwrap(scan_files.decode(mut s, mut out, b"", true))
+    assert(p.stop == Done)
+    assert(out == b"column-prefix-0123456789column-preabcde")
     let Error(Closed) = scan_files.decode(mut s, mut out, b"", true) else {
-        fail("lz4 stream reopened")
+        fail("completed stream reopened")
+    }
+    let mut short = result.unwrap(scan_files.stream(Lz4, n, 38, 0))
+    result.unwrap(scan_files.decode(mut short, mut out, first, false))
+    let Error(OutputLimit) = scan_files.decode(mut short, mut out, second, true) else {
+        fail("output budget ignored")
+    }
+    let mut lone = result.unwrap(scan_files.stream(Lz4, n, 39, 0))
+    let Error(
+        Lz4Data(lz4.InvalidOffset),
+    ) = scan_files.decode(mut lone, mut out, second, true) else {
+        fail("match before the stream accepted")
+    }
+    let Error(Closed) = scan_files.decode(mut lone, mut out, first, true) else {
+        fail("damaged stream reopened")
+    }
+    let mut none = result.unwrap(scan_files.stream(Lz4, n, 39, 0))
+    let Error(Truncated) = scan_files.decode(mut none, mut out, b"", true) else {
+        fail("empty stream accepted")
     }
     Ok(())
 }

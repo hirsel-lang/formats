@@ -117,7 +117,10 @@ fn drive[D, P, E](
                     Some(payload + name)
                 }
             },
-            _ => None,
+            Ok(None | Some(std.dir.Entry(kind: Directory | Symlink | Other, name: _)))
+                | Error(_) => {
+                None
+            },
         }
         loop {
             if let Some(n) = cost {
@@ -172,8 +175,8 @@ fn drive[D, P, E](
                 sim.peak_open = order.max(sim.peak_open, running)
                 sim.peak_queued = order.max(sim.peak_queued, queued)
             },
-            Ok(Some(e)) => {
-                if !descend(e.name) {
+            Ok(Some(std.dir.Entry(kind: Directory | Symlink | Other, name: name))) => {
+                if !descend(name) {
                     prune(mut d)
                 }
             },
