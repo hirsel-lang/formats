@@ -11,6 +11,13 @@ fn round_trip(raw: Bytes) {
 fn literals_and_empty() -> Result[(), ()] {
     round_trip(b"")
     round_trip(b"hello lz4 hello lz4 hello")
+    let mut repeated: Bytes = list.with_capacity(128)
+    for _ in 0u64 .. 128 {
+        list.push(mut repeated, b'Z')
+    }
+    let packed = result.unwrap(lz4.compress_default(repeated))
+    assert(list.len(packed) < list.len(repeated))
+    round_trip(repeated)
     let mut long: Bytes = list.with_capacity(1024)
     for i in 0u64 .. 1024 {
         list.push(mut long, int.narrow(i % 256))

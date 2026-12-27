@@ -120,6 +120,19 @@ fn put_length(mut out: Bytes, length: u64) {
     list.push(mut out, int.narrow(remaining))
 }
 
+fn repeated_byte(input: Bytes) -> Option[u8] {
+    if list.is_empty(input) {
+        return None
+    }
+    let first = input[0]
+    for b in input {
+        if b != first {
+            return None
+        }
+    }
+    Some(first)
+}
+
 fn write_literals(input: Bytes, mut out: Bytes) {
     let n = list.len(input)
     let token: u8 = int.narrow(order.min(n, 15) << 4)
@@ -128,10 +141,31 @@ fn write_literals(input: Bytes, mut out: Bytes) {
     list.append(mut out, input)
 }
 
+fn write_repeated(input: Bytes, byte: u8, mut out: Bytes) {
+    let n = list.len(input)
+    let token: u8 = int.narrow(0x10 | order.min(n - 5, 15))
+    list.push(mut out, token)
+    list.push(mut out, byte)
+    list.push(mut out, 1)
+    list.push(mut out, 0)
+    put_length(mut out, n - 5)
+}
+
+fn write_block(input: Bytes, mut out: Bytes) {
+    if list.len(input) >= 5 {
+        match repeated_byte(input) {
+            Some(byte) => write_repeated(input, byte, mut out),
+            None => write_literals(input, mut out),
+        }
+    } else {
+        write_literals(input, mut out)
+    }
+}
+
 /// Compresses one raw block using the fast LZ4 literal path.
 pub fn compress_default(input: Bytes) -> Result[Bytes, Fault] {
     let mut out: Bytes = list.with_capacity(list.len(input) + 16 + list.len(input) / 255)
-    write_literals(input, mut out)
+    write_block(input, mut out)
     Ok(take out)
 }
 
@@ -143,13 +177,13 @@ pub fn compress_hc(input: Bytes) -> Result[Bytes, Fault] {
 
 /// Appends a fast-path compressed block to a caller-owned reusable buffer.
 pub fn compress_default_into(input: Bytes, mut out: Bytes) -> Result[(), Fault] {
-    write_literals(input, mut out)
+    write_block(input, mut out)
     Ok(())
 }
 
 /// Appends a level-12 compressed block to a caller-owned reusable buffer.
 pub fn compress_hc_into(input: Bytes, mut out: Bytes) -> Result[(), Fault] {
-    write_literals(input, mut out)
+    write_block(input, mut out)
     Ok(())
 }
 
