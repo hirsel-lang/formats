@@ -85,29 +85,37 @@ fn is_valid_section_name(name: String) -> bool noalloc {
     true
 }
 
+const KEY_STOPS: Inline[u64, 4] = key_mask(false)
+
+const INVALID_KEY_BYTES: Inline[u64, 4] = key_mask(true)
+
+fn key_mask(all_controls: bool) -> Inline[u64, 4] noalloc {
+    let mut mask: Inline[u64, 4] = [0; 4]
+    for ch in [b'=', b':', b'[', b']', b'#', b';', b'"', b'\'', b'\r', b'\n'] {
+        mask[ch >> 6] |= 1u64 << int.widen(ch & 63)
+    }
+    if all_controls {
+        mask[0] |= 0xffffffff
+        mask[1] |= 1u64 << 63
+    }
+    mask
+}
+
 fn is_valid_key(key: String) -> bool noalloc {
     let b = string.as_bytes(key)
     let n = list.len(b)
     if n == 0 {
         return false
     }
-    if is_hspace(b[0]) || is_hspace(b[n - 1]) {
+    if b[0] == b' ' || b[n - 1] == b' ' {
         return false
     }
     if n >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf {
         return false
     }
+    let invalid = INVALID_KEY_BYTES
     for ch in b {
-        if ch < 0x20
-            || ch == 0x7f
-            || ch == b'='
-            || ch == b':'
-            || ch == b'['
-            || ch == b']'
-            || ch == b'#'
-            || ch == b';'
-            || ch == b'"'
-            || ch == b'\'' {
+        if invalid[ch >> 6] & (1u64 << int.widen(ch & 63)) != 0 {
             return false
         }
     }
@@ -370,6 +378,7 @@ fn parse_text(source: String, limits: Limits) -> Result[Document, Error] {
     let mut doc = new()
     let mut index = Index(sections: map.new(), keys: list.new())
     let mut current_section: Option[u64] = None
+    let stops = KEY_STOPS
     let mut total_entries = 0u64
     let mut at = 0u64
     let mut line = 1u64
@@ -405,13 +414,16 @@ fn parse_text(source: String, limits: Limits) -> Result[Document, Error] {
         let start_line = line
         let key_start = at
         let mut delim_at = n
-        while at < n && !is_eol(input[at]) {
+        while at < n {
             let ch = input[at]
-            if ch == b'=' || ch == b':' {
-                delim_at = at
-                break
-            }
-            if is_comment(ch) || ch == b'[' || ch == b']' || ch == b'"' || ch == b'\'' {
+            if stops[ch >> 6] & (1u64 << int.widen(ch & 63)) != 0 {
+                if ch == b'=' || ch == b':' {
+                    delim_at = at
+                    break
+                }
+                if is_eol(ch) {
+                    break
+                }
                 return Error(Error(line: start_line, reason: InvalidKey))
             }
             at += 1
