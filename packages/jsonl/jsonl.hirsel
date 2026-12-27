@@ -33,26 +33,59 @@ pub opaque type Decoder {
 }
 
 pub fn decoder(options: Options) -> Decoder {
-    Decoder(options, line: 1, pending: list.new(), cr: false, closed: false)
+    let mut bounded = options
+    bounded.depth = order.min(options.depth, 128)
+    Decoder(options: bounded, line: 1, pending: list.new(), cr: false, closed: false)
 }
 
-fn check_depth(raw: Bytes, depth: u64) -> Result[(), Reason] {
+const BRACKET_FOLD: u8 = b'[' ^ b'{'
+
+fn check_depth(raw: Bytes, limit: u64) -> Result[(), Reason] {
+    let n = list.len(raw)
+    let mut at = 0u64
+    let mut openings = 0u64
+    while n - at >= 32 {
+        let block: Simd[u8, 32] = list.lanes(raw, at)
+        let mask = simd.bitmask(simd.eq(block | simd.splat(BRACKET_FOLD), simd.splat(b'{')))
+        openings += int.widen(int.count_ones(mask))
+        if openings > limit {
+            break
+        }
+        at += 32
+        if n - at <= limit - openings {
+            return Ok(())
+        }
+    }
+    if openings <= limit {
+        for i in at .. n {
+            if raw[i] | BRACKET_FOLD == b'{' {
+                openings += 1
+            }
+        }
+        if openings <= limit {
+            return Ok(())
+        }
+    }
     let mut level = 0u64
     let mut quoted = false
     let mut escape = false
     for b in raw {
-        if escape {
-            escape = false
-        } else if quoted && b == b'\\' {
-            escape = true
+        if quoted {
+            if escape {
+                escape = false
+            } else if b == b'"' {
+                quoted = false
+            } else {
+                escape = b == b'\\'
+            }
         } else if b == b'"' {
-            quoted = !quoted
-        } else if !quoted && (b == b'{' || b == b'[') {
-            if level == depth || level == 128 {
+            quoted = true
+        } else if b | BRACKET_FOLD == b'{' {
+            if level == limit {
                 return Error(DepthLimit)
             }
             level += 1
-        } else if !quoted && level > 0 && (b == b'}' || b == b']') {
+        } else if b | BRACKET_FOLD == b'}' && level > 0 {
             level -= 1
         }
     }
@@ -62,7 +95,9 @@ fn check_depth(raw: Bytes, depth: u64) -> Result[(), Reason] {
 fn record(d: Decoder, mut out: List[json_value.JsonValue]) -> Result[(), Reason] {
     for b in d.pending {
         if b != b' ' && b != b'\t' {
-            check_depth(d.pending, d.options.depth)?
+            if list.len(d.pending) > d.options.depth {
+                check_depth(d.pending, d.options.depth)?
+            }
             let Some(raw) = string.view_utf8(d.pending) else {
                 return Error(InvalidUtf8)
             }
