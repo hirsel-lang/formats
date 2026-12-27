@@ -68,25 +68,27 @@ fn length(mut out: Bytes, kind: u8, count: u64) {
 }
 
 fn put_string(mut out: Bytes, s: String) {
-    let mut ascii = true
-    let mut units = 0u64
     let mut at = 0u64
+    let raw = string.as_bytes(s)
+    let n = list.len(raw)
+    while at < n && raw[at] < 128 {
+        at += 1
+    }
+    if at == n {
+        length(mut out, 0x50, n)
+        list.append(mut out, raw)
+        return
+    }
+    let mut units = 0u64
+    at = 0
     while let Some((c, next)) = string.next_scalar(s, at) {
         let cp = char.to_u32(c)
-        if cp > 127 {
-            ascii = false
-        }
         units += if cp > 65535 {
             2
         } else {
             1
         }
         at = next
-    }
-    if ascii {
-        length(mut out, 0x50, units)
-        list.append(mut out, string.as_bytes(s))
-        return
     }
     length(mut out, 0x60, units)
     at = 0
