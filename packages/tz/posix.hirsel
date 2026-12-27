@@ -169,8 +169,13 @@ fn parse_footer(
     }
     match parse_tz_string(list.slice(raw, start + 1, end - 1), wire_version == b'3', mut names) {
         Ok(parsed) => Ok(Some(parsed)),
-        Error(Invalid(at)) => Error(Invalid(start + 1 + at)),
-        Error(e) => Error(e),
+        Error(e) => Error(
+            if let Invalid(at) = e {
+                Invalid(start + 1 + at)
+            } else {
+                e
+            },
+        ),
     }
 }
 

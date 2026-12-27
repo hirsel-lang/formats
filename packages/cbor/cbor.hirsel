@@ -736,7 +736,16 @@ pub fn tag0_text(value: Value) -> Option[View[String]] in value {
     if let Tag(0, content) = value {
         match content {
             Text(text) => return Some(text),
-            _ => (),
+            Unsigned(..)
+                | Negative(..)
+                | ByteString(..)
+                | Array(..)
+                | Map(..)
+                | Tag(..)
+                | Simple(..)
+                | Float16(..)
+                | Float32(..)
+                | Float64(..) => (),
         }
     }
     None
@@ -753,7 +762,7 @@ pub fn tag1_epoch(value: Value) -> Option[View[Value]] in value {
 fn epoch_number(content: Value) -> Option[View[Value]] in content {
     match content {
         Unsigned(_) | Negative(_) | Float16(_) | Float32(_) | Float64(_) => Some(view content),
-        _ => None,
+        ByteString(..) | Text(..) | Array(..) | Map(..) | Tag(..) | Simple(..) => None,
     }
 }
 
@@ -761,7 +770,16 @@ pub fn tag2_positive_bignum(value: Value) -> Option[View[Bytes]] in value {
     if let Tag(2, content) = value {
         match content {
             ByteString(raw) => return Some(raw),
-            _ => (),
+            Unsigned(..)
+                | Negative(..)
+                | Text(..)
+                | Array(..)
+                | Map(..)
+                | Tag(..)
+                | Simple(..)
+                | Float16(..)
+                | Float32(..)
+                | Float64(..) => (),
         }
     }
     None
@@ -771,7 +789,16 @@ pub fn tag3_negative_bignum(value: Value) -> Option[View[Bytes]] in value {
     if let Tag(3, content) = value {
         match content {
             ByteString(raw) => return Some(raw),
-            _ => (),
+            Unsigned(..)
+                | Negative(..)
+                | Text(..)
+                | Array(..)
+                | Map(..)
+                | Tag(..)
+                | Simple(..)
+                | Float16(..)
+                | Float32(..)
+                | Float64(..) => (),
         }
     }
     None
@@ -781,7 +808,16 @@ pub fn tag24_encoded(value: Value) -> Option[View[Bytes]] in value {
     if let Tag(24, content) = value {
         match content {
             ByteString(raw) => return Some(raw),
-            _ => (),
+            Unsigned(..)
+                | Negative(..)
+                | Text(..)
+                | Array(..)
+                | Map(..)
+                | Tag(..)
+                | Simple(..)
+                | Float16(..)
+                | Float32(..)
+                | Float64(..) => (),
         }
     }
     None

@@ -36,7 +36,7 @@ fn read_is(text: Bytes, d: csv.Dialect, expected: List[List[String]]) -> bool {
             Ok(End) => {
                 return row == list.len(expected) && at == list.len(text) && list.len(fields) == 0
             },
-            _ => {
+            Ok(csv.Record(..) | csv.End | csv.Need) | Error(..) => {
                 return false
             },
         }
@@ -54,7 +54,7 @@ fn invalid_at(text: Bytes, expected: u64) -> bool {
             Error(Invalid(i)) => {
                 return i == expected
             },
-            _ => {
+            Ok(csv.Record(..) | csv.End | csv.Need) | Error(csv.Invalid(..) | csv.NotUtf8(..)) => {
                 return false
             },
         }
@@ -72,7 +72,7 @@ fn syntax_error(text: Bytes) -> bool {
             Error(Invalid(_)) => {
                 return true
             },
-            _ => {
+            Ok(csv.Record(..) | csv.End | csv.Need) | Error(csv.Invalid(..) | csv.NotUtf8(..)) => {
                 return false
             },
         }
@@ -142,7 +142,7 @@ fn every_split_holds() -> bool {
                         }
                         refill = true
                     },
-                    _ => {
+                    Ok(csv.Record(..) | csv.End | csv.Need) | Error(..) => {
                         return false
                     },
                 }
@@ -676,7 +676,8 @@ fn bad_read_lf() -> Result[(), ()] {
         },
     ) {
         Ok(Error(_)) => Ok(()),
-        _ => fail("bad_read_lf: an invalid delimiter did not fail"),
+        Ok(Ok(..) | Error(..))
+            | Error(..) => fail("bad_read_lf: an invalid delimiter did not fail"),
     }
 }
 
@@ -694,7 +695,8 @@ fn bad_read_cr() -> Result[(), ()] {
         },
     ) {
         Ok(Error(_)) => Ok(()),
-        _ => fail("bad_read_cr: an invalid delimiter did not fail"),
+        Ok(Ok(..) | Error(..))
+            | Error(..) => fail("bad_read_cr: an invalid delimiter did not fail"),
     }
 }
 
@@ -712,7 +714,8 @@ fn bad_read_quote() -> Result[(), ()] {
         },
     ) {
         Ok(Error(_)) => Ok(()),
-        _ => fail("bad_read_quote: an invalid delimiter did not fail"),
+        Ok(Ok(..) | Error(..))
+            | Error(..) => fail("bad_read_quote: an invalid delimiter did not fail"),
     }
 }
 
@@ -731,7 +734,8 @@ fn bad_read_non_ascii() -> Result[(), ()] {
         },
     ) {
         Ok(Error(_)) => Ok(()),
-        _ => fail("bad_read_non_ascii: an invalid delimiter did not fail"),
+        Ok(Ok(..) | Error(..))
+            | Error(..) => fail("bad_read_non_ascii: an invalid delimiter did not fail"),
     }
 }
 
@@ -870,7 +874,8 @@ fn bad_write_delimiter() -> Result[(), ()] {
         },
     ) {
         Ok(Error(_)) => Ok(()),
-        _ => fail("bad_write_delimiter: an invalid delimiter did not fail"),
+        Ok(Ok(..) | Error(..))
+            | Error(..) => fail("bad_write_delimiter: an invalid delimiter did not fail"),
     }
 }
 

@@ -350,7 +350,7 @@ fn check_json_roundtrip(raw: String) {
     match json_value.parse(raw) {
         Error(Syntax(at)) => assert(at <= string.byte_len(raw)),
         Error(NotFinite(at)) => assert(at <= string.byte_len(raw)),
-        Error(_) => {},
+        Error(json_value.Depth | json_value.Resources(..) | json_value.SizeOverflow) => {},
         Ok(val) => {
             let compact = json_value.stringify(val)
             let pretty = json_value.stringify_pretty(val)

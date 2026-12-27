@@ -141,7 +141,7 @@ fn prolog(mut p: Parser) -> Result[(), Error] {
         match p.enc {
             Bare16Be => return Error(BadEncoding),
             Bare16Le => return Error(BadEncoding),
-            _ => {},
+            xml.Utf8 | xml.Utf8Bom | xml.Utf16Be | xml.Utf16Le | xml.Latin1 | xml.Ascii => {},
         }
     }
     Ok(())
@@ -298,7 +298,7 @@ fn declaration(mut p: Parser) -> Result[(), Error] {
     let bare_utf16 = match p.enc {
         Bare16Be => true,
         Bare16Le => true,
-        _ => false,
+        xml.Utf8 | xml.Utf8Bom | xml.Utf16Be | xml.Utf16Le | xml.Latin1 | xml.Ascii => false,
     }
     if bare_utf16 && !has_encoding {
         return Error(BadEncoding)

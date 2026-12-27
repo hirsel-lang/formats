@@ -25,7 +25,7 @@ fn read_points(source: String) -> Result[List[Point], Exit] {
             Record(end) => {
                 at = end
             },
-            _ => return Error(Exit(status: 1u8)),
+            csv.End | csv.Need => return Error(Exit(status: 1u8)),
         }
         if list.len(fields) != 6 {
             return Error(Exit(status: 1u8))

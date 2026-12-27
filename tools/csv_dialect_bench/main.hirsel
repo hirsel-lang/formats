@@ -97,7 +97,7 @@ pub fn main(out: Stdout, err: Stderr, clock: Clock) -> Result[(), Exit] waits {
                     false_detect += 1
                 }
             },
-            _ => {
+            csv.Tie(..) | csv.Undetermined => {
                 false_detect += 1
             },
         }
@@ -108,7 +108,7 @@ pub fn main(out: Stdout, err: Stderr, clock: Clock) -> Result[(), Exit] waits {
             Tie(_) => {
                 tie_ok += 1
             },
-            _ => {
+            csv.Detected(..) | csv.Undetermined => {
                 false_detect += 1
             },
         }
@@ -119,7 +119,7 @@ pub fn main(out: Stdout, err: Stderr, clock: Clock) -> Result[(), Exit] waits {
             Undetermined => {
                 undet_ok += 1
             },
-            _ => {
+            csv.Detected(..) | csv.Tie(..) => {
                 false_detect += 1
             },
         }
@@ -128,7 +128,7 @@ pub fn main(out: Stdout, err: Stderr, clock: Clock) -> Result[(), Exit] waits {
 
     let detected_large = match csv.detect(large) {
         Detected(d) => d,
-        _ => return Error(Exit(status: 2u8)),
+        csv.Tie(..) | csv.Undetermined => return Error(Exit(status: 2u8)),
     }
     visited += if list.len(large) < 65536 {
         list.len(large)

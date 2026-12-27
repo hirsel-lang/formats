@@ -703,7 +703,7 @@ fn check_depth(value: Value, depth: u64) -> Result[(), Error] {
                 check_depth(entry.value, depth - 1)?
             }
         },
-        _ => (),
+        yaml.Null | yaml.Boolean(..) | yaml.Integer(..) | yaml.Float(..) | yaml.Text(..) => (),
     }
     Ok(())
 }

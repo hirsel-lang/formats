@@ -38,7 +38,7 @@ fn unit_width(enc: Encoding) -> u64 {
         Utf16Le => 2,
         Bare16Be => 2,
         Bare16Le => 2,
-        _ => 1,
+        Utf8 | Utf8Bom | Latin1 | Ascii => 1,
     }
 }
 
@@ -56,7 +56,7 @@ fn unit(input: Bytes, enc: Encoding, at: u64) -> u32 {
     let word: u16 = match enc {
         Utf16Be => list.word_be(input, at),
         Bare16Be => list.word_be(input, at),
-        _ => list.word_le(input, at),
+        Utf8 | Utf8Bom | Utf16Le | Bare16Le | Latin1 | Ascii => list.word_le(input, at),
     }
     int.widen(word)
 }
@@ -105,7 +105,7 @@ fn scalar(input: Bytes, enc: Encoding, at: u64) -> (u32, u64) {
         } else {
             (BAD_SCALAR, 0)
         },
-        _ => {
+        Utf16Be | Utf16Le | Bare16Be | Bare16Le => {
             if x < 0xd800 || x > 0xdfff {
                 return (x, 2)
             }
@@ -127,13 +127,13 @@ fn declared_encoding(enc: Encoding, label: String) -> Result[Encoding, Error] {
         match enc {
             Utf8 => return Ok(enc),
             Utf8Bom => return Ok(enc),
-            _ => {},
+            Utf16Be | Utf16Le | Bare16Be | Bare16Le | Latin1 | Ascii => {},
         }
     } else if ascii_equal(name, b"utf-16") {
         match enc {
             Utf16Be => return Ok(enc),
             Utf16Le => return Ok(enc),
-            _ => {},
+            Utf8 | Utf8Bom | Bare16Be | Bare16Le | Latin1 | Ascii => {},
         }
     } else if ascii_equal(name, b"utf-16be") {
         if let Bare16Be = enc {

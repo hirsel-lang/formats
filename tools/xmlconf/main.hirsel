@@ -119,7 +119,7 @@ fn cases(suite: Dir) -> Result[List[Test], String] waits {
             End(_) => {
                 let _ = list.pop(mut bases)
             },
-            _ => {},
+            xml.Text(..) | xml.Comment(..) | xml.ProcessingInstruction(..) => {},
         }
     }
     Ok(take out)

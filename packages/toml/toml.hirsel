@@ -135,7 +135,19 @@ pub fn append(mut doc: Document, array: u64, take item: Value) -> Option[u64] {
 fn is_array(doc: Document, index: u64) -> bool {
     match value(doc, index) {
         Some(Array(_)) => true,
-        _ => false,
+        None
+            | Some(
+                Table(..)
+                    | Array(..)
+                    | Text(..)
+                    | Boolean(..)
+                    | Integer(..)
+                    | Float(..)
+                    | Date(..)
+                    | LocalTime(..)
+                    | LocalDateTime(..)
+                    | OffsetDateTime(..),
+            ) => false,
     }
 }
 
@@ -165,15 +177,30 @@ fn add_built(mut doc: Document, parent: u64, take item: Value) -> Option[u64] {
         } else {
             return None
         },
-        _ => Atom,
+        Text(..)
+            | Boolean(..)
+            | Integer(..)
+            | Float(..)
+            | Date(..)
+            | LocalTime(..)
+            | LocalDateTime(..)
+            | OffsetDateTime(..) => Atom,
     }
-    let node_value = match take item {
+    let node_value = match item {
         Float(bits) => if bits & (SIGN_BIT - 1) > INFINITY_BITS {
             Float(NAN_BITS)
         } else {
             Float(bits)
         },
-        take other => take other,
+        Table(..)
+            | Array(..)
+            | Text(..)
+            | Boolean(..)
+            | Integer(..)
+            | Date(..)
+            | LocalTime(..)
+            | LocalDateTime(..)
+            | OffsetDateTime(..) => take item,
     }
     Some(add_node(mut doc, origin, level, take node_value))
 }
@@ -337,7 +364,7 @@ fn table_path(
                 }
                 Ok(items[list.len(items) - 1])
             },
-            _ => Error(Redefined(pos)),
+            InlineTable | Atom => Error(Redefined(pos)),
         }
     }
     let origin = if header {
@@ -805,7 +832,7 @@ fn scalar(input: Bytes, mut c: Cursor) -> Result[Value, Error] {
         match float.parse64(token) {
             Ok(x) => Ok(Float(float.to_bits64(x))),
             Error(OutOfRange) => Error(NumberRange(start)),
-            Error(_) => Error(Syntax(start)),
+            Error(Empty | Invalid(..)) => Error(Syntax(start)),
         }
     } else {
         integer(take spelling, 10, start)
@@ -845,7 +872,7 @@ fn integer(take spelling: Bytes, radix: u32, start: u64) -> Result[Value, Error]
     match int.parse_int(token, radix) {
         Ok(x) => Ok(Integer(x)),
         Error(OutOfRange) => Error(NumberRange(start)),
-        Error(_) => Error(Syntax(start)),
+        Error(Empty | Invalid(..)) => Error(Syntax(start)),
     }
 }
 
@@ -1006,12 +1033,27 @@ fn kind(doc: Document, index: u64) -> Kind {
             for item in items {
                 match view doc.nodes[item].data {
                     Table(_) => {},
-                    _ => return Inline,
+                    Array(..)
+                        | Text(..)
+                        | Boolean(..)
+                        | Integer(..)
+                        | Float(..)
+                        | Date(..)
+                        | LocalTime(..)
+                        | LocalDateTime(..)
+                        | OffsetDateTime(..) => return Inline,
                 }
             }
             Sections
         },
-        _ => Inline,
+        Text(..)
+            | Boolean(..)
+            | Integer(..)
+            | Float(..)
+            | Date(..)
+            | LocalTime(..)
+            | LocalDateTime(..)
+            | OffsetDateTime(..) => Inline,
     }
 }
 

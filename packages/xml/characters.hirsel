@@ -15,7 +15,12 @@ fn quick_characters(mut p: Parser, end: u64) -> Option[String] {
     match p.enc {
         Utf8 => {},
         Utf8Bom => {},
-        _ => return None,
+        xml.Utf16Be
+            | xml.Utf16Le
+            | xml.Bare16Be
+            | xml.Bare16Le
+            | xml.Latin1
+            | xml.Ascii => return None,
     }
     let start = p.at
     let total = list.len(p.input)

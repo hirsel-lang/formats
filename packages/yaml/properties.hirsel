@@ -86,7 +86,11 @@ fn apply_properties(
         let compatible = match value {
             Sequence(_) => props.tag == SeqTag,
             Mapping(_) => props.tag == MapTag,
-            _ => props.tag != SeqTag && props.tag != MapTag,
+            yaml.Null
+                | yaml.Boolean(..)
+                | yaml.Integer(..)
+                | yaml.Float(..)
+                | yaml.Text(..) => props.tag != SeqTag && props.tag != MapTag,
         }
         if !compatible {
             return Error(Syntax(at))

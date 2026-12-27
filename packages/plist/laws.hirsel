@@ -479,7 +479,30 @@ fn adversarial_bombs_cycles_depth_and_edge_scalars() -> Result[(), String] {
     }
     match take dag_bounded {
         Ok(Error(ObjectLimit)) => {},
-        _ => return Error("binary DAG bomb did not hit ObjectLimit within 64 KiB"),
+        Ok(
+            Ok(..)
+                | Error(
+                    plist.Header
+                        | plist.Trailer
+                        | plist.Offset
+                        | plist.Reference
+                        | plist.Cycle
+                        | plist.Truncated
+                        | plist.Unsupported
+                        | plist.InvalidString
+                        | plist.InvalidDate
+                        | plist.InvalidNumber
+                        | plist.InvalidData
+                        | plist.InvalidXml
+                        | plist.InvalidKey
+                        | plist.DuplicateKey
+                        | plist.UidRequiresBinary
+                        | plist.DepthLimit
+                        | plist.ObjectLimit
+                        | plist.ByteLimit,
+                ),
+        )
+            | Error(..) => return Error("binary DAG bomb did not hit ObjectLimit within 64 KiB"),
     }
     // 2. Shared-string amplification bomb: 200 references to one 200-byte string = 40 KB payload
     //    must hit ByteLimit when limits.bytes is 4096.
@@ -522,9 +545,28 @@ fn adversarial_bombs_cycles_depth_and_edge_scalars() -> Result[(), String] {
     match take xml_deep_res {
         Ok(Error(DepthLimit)) => {},
         Ok(
-            Error(other),
+            Error(
+                plist.Header
+                    | plist.Trailer
+                    | plist.Offset
+                    | plist.Reference
+                    | plist.Cycle
+                    | plist.Truncated
+                    | plist.Unsupported
+                    | plist.InvalidString
+                    | plist.InvalidDate
+                    | plist.InvalidNumber
+                    | plist.InvalidData
+                    | plist.InvalidXml
+                    | plist.InvalidKey
+                    | plist.DuplicateKey
+                    | plist.UidRequiresBinary
+                    | plist.ObjectLimit
+                    | plist.ByteLimit,
+            ),
         ) => return Error("deep XML plist returned wrong error instead of DepthLimit"),
-        _ => return Error("deep XML plist did not hit DepthLimit cleanly"),
+        Ok(Ok(..) | Error(..))
+            | Error(..) => return Error("deep XML plist did not hit DepthLimit cleanly"),
     }
     // Binary deep chain of 130 nested arrays must also return DepthLimit.
     let mut deep_bin = b"bplist00"

@@ -437,7 +437,9 @@ pub fn upfront_allocation_and_decompression_bombs() -> Result[(), String] {
             Ok(Error(LengthMismatch)) => {},
             Ok(Error(Truncated)) => {},
             Ok(Ok(_)) => return Error("crafted huge header unexpectedly decoded"),
-            Ok(Error(_)) => return Error("unexpected fault for crafted huge header"),
+            Ok(
+                Error(snappy.LengthOverflow | snappy.OutputLimit | snappy.InvalidOffset),
+            ) => return Error("unexpected fault for crafted huge header"),
             Error(_) => return Error("upfront allocation bomb exceeded 16 KiB budget"),
         }
     }
@@ -457,7 +459,19 @@ pub fn upfront_allocation_and_decompression_bombs() -> Result[(), String] {
     }
     match take blocked {
         Ok(Error(OutputLimit)) => {},
-        _ => return Error("decompression bomb did not stop at OutputLimit within 4 KiB"),
+        Ok(
+            Ok(..)
+                | Error(
+                    snappy.Truncated
+                        | snappy.LengthOverflow
+                        | snappy.OutputLimit
+                        | snappy.InvalidOffset
+                        | snappy.LengthMismatch,
+                ),
+        )
+            | Error(
+                ..,
+            ) => return Error("decompression bomb did not stop at OutputLimit within 4 KiB"),
     }
     let ok = snappy.decode(bomb, 65537) ?=> |_| "valid bomb within limit refused"
     if list.len(ok) != 65537 || ok[0] != b'Z' || ok[65536] != b'Z' {

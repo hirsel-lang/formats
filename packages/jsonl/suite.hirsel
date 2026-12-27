@@ -96,7 +96,9 @@ fn read_split(c: Case, cuts: List[u64], options: jsonl.Options) -> Result[(), St
                 BareCr => "bare CR",
                 Json(Syntax(_)) => "syntax",
                 Json(NotFinite(_)) => "range",
-                Json(_) => "another JSON refusal",
+                Json(
+                    json_value.Depth | json_value.Resources(..) | json_value.SizeOverflow,
+                ) => "another JSON refusal",
                 Closed => "closed",
             }
         },

@@ -748,7 +748,23 @@ fn fuzz_arbitrary_and_mutated_bytes_never_panic_and_roundtrip() -> Result[(), St
                     "decode_prefix/Trailing offset mismatch",
                 )?
             },
-            (Error(_), Error(_)) => {
+            (
+                Error(_),
+                Error(
+                    cbor.Truncated(..)
+                        | cbor.ReservedAdditionalInfo(..)
+                        | cbor.InvalidBreak(..)
+                        | cbor.InvalidIndefinite(..)
+                        | cbor.BadUtf8(..)
+                        | cbor.DuplicateKey(..)
+                        | cbor.InputLimit
+                        | cbor.DepthLimit(..)
+                        | cbor.ItemLimit(..)
+                        | cbor.StringLimit(..)
+                        | cbor.Malformed(..)
+                        | cbor.Trailing(..),
+                )
+            ) => {
                 assert(!cbor.well_formed(input, strict), "well_formed accepted invalid input")?
             },
             _ => return Error("decode and decode_prefix disagreed"),
@@ -791,7 +807,26 @@ fn adversarial_depth_duplicate_keys_and_allocation_bombs() -> Result[(), String]
             }
             match take bounded {
                 Ok(Error(DepthLimit(..))) => {},
-                _ => return Error("deep nesting bomb did not hit DepthLimit within 64 KiB"),
+                Ok(
+                    Ok(..)
+                        | Error(
+                            cbor.Truncated(..)
+                                | cbor.ReservedAdditionalInfo(..)
+                                | cbor.InvalidBreak(..)
+                                | cbor.InvalidIndefinite(..)
+                                | cbor.BadUtf8(..)
+                                | cbor.DuplicateKey(..)
+                                | cbor.InputLimit
+                                | cbor.DepthLimit(..)
+                                | cbor.ItemLimit(..)
+                                | cbor.StringLimit(..)
+                                | cbor.Malformed(..)
+                                | cbor.Trailing(..),
+                        ),
+                )
+                    | Error(
+                        ..,
+                    ) => return Error("deep nesting bomb did not hit DepthLimit within 64 KiB"),
             }
         }
     }
@@ -819,7 +854,24 @@ fn adversarial_depth_duplicate_keys_and_allocation_bombs() -> Result[(), String]
         }
         match take bounded {
             Ok(Error(Truncated(..))) => {},
-            _ => return Error("upfront allocation bomb failed for \(hex)"),
+            Ok(
+                Ok(..)
+                    | Error(
+                        cbor.Truncated(..)
+                            | cbor.ReservedAdditionalInfo(..)
+                            | cbor.InvalidBreak(..)
+                            | cbor.InvalidIndefinite(..)
+                            | cbor.BadUtf8(..)
+                            | cbor.DuplicateKey(..)
+                            | cbor.InputLimit
+                            | cbor.DepthLimit(..)
+                            | cbor.ItemLimit(..)
+                            | cbor.StringLimit(..)
+                            | cbor.Malformed(..)
+                            | cbor.Trailing(..),
+                    ),
+            )
+                | Error(..) => return Error("upfront allocation bomb failed for \(hex)"),
         }
     }
     // 3. Semantic duplicate map keys across non-canonical/indefinite/preferred-float/reordered encodings.

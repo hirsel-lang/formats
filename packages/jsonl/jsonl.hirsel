@@ -217,7 +217,7 @@ fn validate_tree(v: json_value.JsonValue, depth: u64, mut budget: u64) -> Result
             }
             budget -= n - 1
         },
-        _ => {},
+        json_value.Null | json_value.Bool(..) => {},
     }
     Ok(())
 }

@@ -635,13 +635,15 @@ fn drain_records(mut r: Reader, eof: bool, mut out: List[Row]) -> Result[(), Rea
                     let mut val = string.new()
                     match checked_field_text(r.buf, f, r.caps.max_field_bytes, mut val) {
                         Ok(()) => {},
-                        Error(Parse(NotUtf8(pos))) => {
-                            r.closed = true
-                            return Error(Parse(NotUtf8(r.base_offset + pos)))
-                        },
                         Error(e) => {
                             r.closed = true
-                            return Error(e)
+                            return Error(
+                                if let Parse(NotUtf8(pos)) = e {
+                                    Parse(NotUtf8(r.base_offset + pos))
+                                } else {
+                                    e
+                                },
+                            )
                         },
                     }
                     list.push(

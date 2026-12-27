@@ -25,7 +25,12 @@ fn quick(mut p: Parser) -> Option[Event] {
     match p.enc {
         Utf8 => {},
         Utf8Bom => {},
-        _ => return None,
+        xml.Utf16Be
+            | xml.Utf16Le
+            | xml.Bare16Be
+            | xml.Bare16Le
+            | xml.Latin1
+            | xml.Ascii => return None,
     }
     if list.len(p.input) - p.at < 2 || p.input[p.at] != b'<' {
         return None

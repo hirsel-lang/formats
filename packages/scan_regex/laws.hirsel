@@ -29,7 +29,22 @@ fn match_exceeds_record_limit() -> Result[(), ()] {
                         refused = true
                         break
                     },
-                    _ => return Error(()),
+                    Ok(None | Some(..))
+                        | Error(
+                            scan_regex.CacheLimit
+                                | scan_regex.Record(
+                                    scan.InputLimit
+                                        | scan.RecordLimit
+                                        | scan.ScratchLimit
+                                        | scan.OutputLimit
+                                        | scan.CountLimit
+                                        | scan.InvalidUtf8
+                                        | scan.Nul
+                                        | scan.Upstream
+                                        | scan.Closed,
+                                )
+                                | scan_regex.HitLimit,
+                        ) => return Error(()),
                 }
             }
             assert(refused && scan_regex.finish_first(mut s, Ok(())) == Error(Record(Closed)))
@@ -201,7 +216,31 @@ fn replay(pattern: scan_regex.Pattern, cut: u64, workers: u64, stop: bool) waits
                 Error(Read(Denied)) => assert(path == "c"),
                 Error(Read(NotFound)) => assert(path == "d"),
                 Error(Listing(Io(Denied))) => assert(path == "f"),
-                _ => fail("unexpected result"),
+                Ok(..)
+                    | Error(
+                        Listing(
+                            std.file.Io(NotFound | Denied | Exists | Closed | Other(..) | NoSpace)
+                                | std.file.NotUtf8,
+                        )
+                            | scan_files.Read(
+                                NotFound | Denied | Exists | Closed | Other(..) | NoSpace,
+                            )
+                            | scan_files.Search(
+                                scan_regex.CacheLimit
+                                    | scan_regex.Record(
+                                        scan.InputLimit
+                                            | scan.RecordLimit
+                                            | scan.ScratchLimit
+                                            | scan.OutputLimit
+                                            | scan.CountLimit
+                                            | scan.InvalidUtf8
+                                            | scan.Nul
+                                            | scan.Upstream
+                                            | scan.Closed,
+                                    )
+                                    | scan_regex.HitLimit,
+                            ),
+                    ) => fail("unexpected result"),
             }
             !stop
         },
@@ -278,7 +317,26 @@ fn ordered_budget_refusals() -> Result[(), ()] waits {
                     },
                     Error(Search(HitLimit)) => assert(path == "b"),
                     Error(Search(Record(InputLimit))) => assert(path == "c"),
-                    _ => fail("unexpected result"),
+                    Ok(..)
+                        | Error(
+                            Listing(..)
+                                | scan_files.Read(..)
+                                | scan_files.Search(
+                                    scan_regex.CacheLimit
+                                        | scan_regex.Record(
+                                            scan.InputLimit
+                                                | scan.RecordLimit
+                                                | scan.ScratchLimit
+                                                | scan.OutputLimit
+                                                | scan.CountLimit
+                                                | scan.InvalidUtf8
+                                                | scan.Nul
+                                                | scan.Upstream
+                                                | scan.Closed,
+                                        )
+                                        | scan_regex.HitLimit,
+                                ),
+                        ) => fail("unexpected result"),
                 }
                 true
             },

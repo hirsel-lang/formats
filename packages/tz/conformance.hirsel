@@ -243,7 +243,18 @@ fn check_zone_invariants(z: zone.Zone, probe_secs: List[i64]) -> Result[(), Stri
                     return Error("to_local produced a civil time that from_local classified as Gap")
                 },
                 Error(MultipleMatches) | Error(Range) => {},
-                Error(_) => {
+                Error(
+                    zone.Invalid(..)
+                        | zone.UnsupportedVersion(..)
+                        | zone.MissingRules
+                        | zone.Limit
+                        | zone.Allocation(..)
+                        | zone.Unspecified
+                        | zone.MissingZone
+                        | zone.InvalidName
+                        | zone.Io(..)
+                        | zone.DatabaseData(..),
+                ) => {
                     return Error("from_local unexpectedly failed on to_local output")
                 },
             }
@@ -393,7 +404,26 @@ fn fuzz_tzif_bytes_mutations_and_transition_traps() -> Result[(), String] {
     }
     match take bounded {
         Ok(Error(Limit)) | Ok(Error(Invalid(_))) => {},
-        _ => return Error("TZif header allocation bomb did not fail cleanly within 8 KiB"),
+        Ok(
+            Ok(..)
+                | Error(
+                    zone.Invalid(..)
+                        | zone.UnsupportedVersion(..)
+                        | zone.MissingRules
+                        | zone.Limit
+                        | zone.Allocation(..)
+                        | zone.Unspecified
+                        | zone.Range
+                        | zone.MultipleMatches
+                        | zone.MissingZone
+                        | zone.InvalidName
+                        | zone.Io(..)
+                        | zone.DatabaseData(..),
+                ),
+        )
+            | Error(
+                ..,
+            ) => return Error("TZif header allocation bomb did not fail cleanly within 8 KiB"),
     }
     // 4. Leap-second table validation: valid leap record, non-monotonic time, jump != +/-1,
     //    and non-month-boundary timestamp.

@@ -50,7 +50,7 @@ fn json_test_suite(suite: Dir) -> Result[(), String] waits {
             },
             Error(NotFinite(_)) => "range",
             Error(Depth) => "depth",
-            Error(_) => "a resource refusal",
+            Error(json_value.Resources(..) | json_value.SizeOverflow) => "a resource refusal",
         }
         if got != outcome {
             return Error("\(name): expected \(outcome), got \(got)")

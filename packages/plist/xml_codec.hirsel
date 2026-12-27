@@ -83,7 +83,7 @@ fn next_tag(mut reader: xml.Parser) -> Result[Option[String], Error] {
                     }
                 }
             },
-            _ => {},
+            xml.Comment(..) | xml.ProcessingInstruction(..) => {},
         }
     }
     Error(InvalidXml)
@@ -102,7 +102,7 @@ fn text_content(mut reader: xml.Parser) -> Result[String, Error] {
             },
             End(_) => return Ok(take out),
             Start(_) => return Error(InvalidXml),
-            _ => {},
+            xml.Comment(..) | xml.ProcessingInstruction(..) => {},
         }
     }
     Error(InvalidXml)

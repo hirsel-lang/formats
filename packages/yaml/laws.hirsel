@@ -29,7 +29,23 @@ fn conformance() -> Result[(), String] {
     match yaml.parse(bomb) {
         Error(ByteLimit) => (),
         Error(StepLimit) => (),
-        _ => string.push(mut failures, "9-level alias expansion: expected a resource refusal\n"),
+        Ok(..)
+            | Error(
+                yaml.Syntax(..)
+                    | yaml.InvalidCharacter(..)
+                    | yaml.UnknownTag(..)
+                    | yaml.UnknownAlias(..)
+                    | yaml.RecursiveAlias(..)
+                    | yaml.DuplicateKey(..)
+                    | yaml.InputLimit
+                    | yaml.ByteLimit
+                    | yaml.StepLimit
+                    | yaml.DepthLimit
+                    | yaml.InvalidValue,
+            ) => string.push(
+            mut failures,
+            "9-level alias expansion: expected a resource refusal\n",
+        ),
     }
     let mut limits = yaml.defaults()
     limits.steps = 10000
@@ -113,7 +129,12 @@ fn vector(mut failures: String, id: String, input: Bytes, expected: Bytes, valid
                 UnknownTag(at) => error_at(mut detail, "tag", at),
                 UnknownAlias(at) => error_at(mut detail, "alias", at),
                 DuplicateKey(at) => error_at(mut detail, "duplicate key", at),
-                _ => (),
+                yaml.RecursiveAlias(..)
+                    | yaml.InputLimit
+                    | yaml.ByteLimit
+                    | yaml.StepLimit
+                    | yaml.DepthLimit
+                    | yaml.InvalidValue => (),
             }
             mismatch(mut failures, id, detail)
             return
@@ -285,7 +306,20 @@ fn refuses(
         Error(InvalidValue) => "InvalidValue",
         Error(DepthLimit) => "DepthLimit",
         Error(InputLimit) => "InputLimit",
-        _ => "",
+        Ok(..)
+            | Error(
+                yaml.Syntax(..)
+                    | yaml.InvalidCharacter(..)
+                    | yaml.UnknownTag(..)
+                    | yaml.UnknownAlias(..)
+                    | yaml.RecursiveAlias(..)
+                    | yaml.DuplicateKey(..)
+                    | yaml.InputLimit
+                    | yaml.ByteLimit
+                    | yaml.StepLimit
+                    | yaml.DepthLimit
+                    | yaml.InvalidValue,
+            ) => "",
     }
     if actual != expected {
         mismatch(mut failures, id, "expected another refusal")
@@ -860,7 +894,22 @@ fn adversarial_bombs_depth_aliases_and_edge_cases() -> Result[(), String] {
         for bomb in [flow_seq, flow_map, block_seq, block_map] {
             match yaml.parse_with(bomb, caps) {
                 Error(DepthLimit) | Error(StepLimit) | Error(ByteLimit) => {},
-                _ => return Error("deep YAML nesting bomb was not rejected with resource limit"),
+                Ok(..)
+                    | Error(
+                        yaml.Syntax(..)
+                            | yaml.InvalidCharacter(..)
+                            | yaml.UnknownTag(..)
+                            | yaml.UnknownAlias(..)
+                            | yaml.RecursiveAlias(..)
+                            | yaml.DuplicateKey(..)
+                            | yaml.InputLimit
+                            | yaml.ByteLimit
+                            | yaml.StepLimit
+                            | yaml.DepthLimit
+                            | yaml.InvalidValue,
+                    ) => return Error(
+                    "deep YAML nesting bomb was not rejected with resource limit",
+                ),
             }
         }
     }

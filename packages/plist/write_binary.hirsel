@@ -20,7 +20,14 @@ fn object_count(v: Value, depth: u64) -> Result[u64, Error] {
                 count += 1 + object_count(item, depth + 1)?
             }
         },
-        _ => {},
+        plist.Text(..)
+            | plist.Integer(..)
+            | plist.Unsigned(..)
+            | plist.Real(..)
+            | plist.Boolean(..)
+            | plist.Date(..)
+            | plist.Data(..)
+            | plist.Uid(..) => {},
     }
     Ok(count)
 }
@@ -186,7 +193,7 @@ fn write_object(mut w: Writer, v: Value) -> u64 {
             list.push(mut w.data, 0x80 | int.narrow(width - 1))
             put(mut w.data, n, width)
         },
-        _ => fail("unexpected container"),
+        plist.Array(..) | plist.Dict(..) => fail("unexpected container"),
     }
     id
 }

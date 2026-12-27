@@ -152,7 +152,7 @@ fn yaml_float(s: String) -> Option[u64] {
     match float.parse64(normalized) {
         Ok(value) => Some(float.to_bits64(value)),
         Error(OutOfRange) => Some(sign | 0x7ff0000000000000),
-        Error(_) => None,
+        Error(Empty | Invalid(..)) => None,
     }
 }
 

@@ -96,7 +96,7 @@ fn reason_tag(r: jsonl.Reason) -> u64 {
         Json(Syntax(_)) => 6,
         Json(NotFinite(_)) => 7,
         Json(Depth) => 8,
-        Json(_) => 9,
+        Json(json_value.Resources(..) | json_value.SizeOverflow) => 9,
         Closed => 10,
     }
 }

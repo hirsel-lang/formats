@@ -158,11 +158,13 @@ fn candidate(z: Zone, mut found: Matches, wall: i64, east: i32) -> Result[(), Er
     let utc = wall - delta
     let current = match utc_offset(z, utc) {
         Ok(current) => current,
-        Error(Unspecified) => {
+        Error(e) => {
+            let Unspecified = e else {
+                return Error(e)
+            }
             found.unknown = true
             return Ok(())
         },
-        Error(e) => return Error(e),
     }
     if east != current {
         return Ok(())

@@ -75,7 +75,25 @@ fn scalar_matches[in a](actual: toml.Value, fields: IndexedSpan[std.json.Member]
                 && (component(parts, 7) == 1) == offset.negative
                 && component(parts, 8) == int.widen(offset.minutes)
         },
-        _ => false,
+        (
+            toml.Table(..)
+                | toml.Array(..)
+                | toml.Text(..)
+                | toml.Boolean(..)
+                | toml.Integer(..)
+                | toml.Float(..)
+                | toml.Date(..)
+                | toml.LocalTime(..)
+                | toml.LocalDateTime(..)
+                | toml.OffsetDateTime(..),
+            std.json.Null
+                | std.json.False
+                | std.json.True
+                | std.json.Num(..)
+                | std.json.Str(..)
+                | std.json.Arr(..)
+                | std.json.Obj(..)
+        ) => false,
     }
 }
 
@@ -112,8 +130,28 @@ fn matches(doc: toml.Document, at: u64, expected: std.json.Json) -> bool {
             }
             true
         },
-        (_, Obj(fields)) => scalar_matches(actual, fields),
-        _ => false,
+        (
+            toml.Array(..)
+                | toml.Text(..)
+                | toml.Boolean(..)
+                | toml.Integer(..)
+                | toml.Float(..)
+                | toml.Date(..)
+                | toml.LocalTime(..)
+                | toml.LocalDateTime(..)
+                | toml.OffsetDateTime(..),
+            Obj(fields)
+        ) => scalar_matches(actual, fields),
+        (
+            _,
+            std.json.Null
+                | std.json.False
+                | std.json.True
+                | std.json.Num(..)
+                | std.json.Str(..)
+                | std.json.Arr(..)
+                | std.json.Obj(..)
+        ) => false,
     }
 }
 
@@ -172,10 +210,14 @@ fn shell(node: std.json.Json) -> toml.Value {
                         ),
                     )
                 },
-                _ => fail("TOML oracle: unexpected tagged payload"),
+                std.json.Null | std.json.Obj(..) => fail("TOML oracle: unexpected tagged payload"),
             }
         },
-        _ => fail("TOML oracle: unexpected JSON value"),
+        std.json.Null
+            | std.json.False
+            | std.json.True
+            | std.json.Num(..)
+            | std.json.Str(..) => fail("TOML oracle: unexpected JSON value"),
     }
 }
 
@@ -200,7 +242,7 @@ fn fill(mut doc: toml.Document, index: u64, node: std.json.Json) {
                 fill(mut doc, child, member.value)
             }
         },
-        _ => {},
+        std.json.Null | std.json.False | std.json.True | std.json.Num(..) | std.json.Str(..) => {},
     }
 }
 
@@ -222,7 +264,12 @@ fn check_case(mut cases: Cases, name: String, input: Bytes, expected: String) {
                 InvalidEscape(_) => {},
                 Redefined(_) => {},
                 NumberRange(_) => {},
-                _ => issue(mut cases, name, "resource refusal instead of syntax refusal"),
+                toml.Depth(..)
+                    | toml.ByteLimit
+                    | toml.StepLimit
+                    | toml.Memory(
+                        ..,
+                    ) => issue(mut cases, name, "resource refusal instead of syntax refusal"),
             },
         }
         return

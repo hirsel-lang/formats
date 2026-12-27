@@ -116,7 +116,7 @@ pub fn load(directory: Dir, name: String) -> Result[Zone, Error] waits {
     }
     match status.kind {
         File => {},
-        _ => return Error(InvalidName),
+        Directory | Symlink | Other => return Error(InvalidName),
     }
     if status.size > MAX_FILE {
         return Error(Limit)

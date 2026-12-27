@@ -279,7 +279,21 @@ fn fits(input: Bytes, half: u64, room: u64) -> bool {
                     Error(Resources(_)) => {
                         good = false
                     },
-                    Error(_) => fail("a memory refusal became another error"),
+                    Error(
+                        xml.Syntax
+                            | xml.BadEncoding
+                            | xml.UnsupportedEncoding
+                            | xml.BadCharacter
+                            | xml.BadNamespace
+                            | xml.UnknownEntity
+                            | xml.DtdForbidden
+                            | xml.ByteLimit
+                            | xml.DepthLimit
+                            | xml.AttributeLimit
+                            | xml.NameLimit
+                            | xml.StepLimit
+                            | xml.ParserFailed,
+                    ) => fail("a memory refusal became another error"),
                 }
             }
         }
@@ -393,7 +407,16 @@ fn refusal(input: Bytes, piece: u64, caps: xml.Limits) -> String {
         Error(BadNamespace) => "namespace",
         Error(UnknownEntity) => "entity",
         Error(StepLimit) => "steps",
-        Error(_) => "other",
+        Error(
+            xml.UnsupportedEncoding
+                | xml.DtdForbidden
+                | xml.ByteLimit
+                | xml.DepthLimit
+                | xml.AttributeLimit
+                | xml.NameLimit
+                | xml.Resources(..)
+                | xml.ParserFailed,
+        ) => "other",
     }
 }
 
@@ -453,7 +476,21 @@ fn stream_tags_do_not_depend_on_pieces() {
             Error(StepLimit) => if let Error(StepLimit) = whole {} else {
                 fail("the step budget depends on the pieces")
             },
-            Error(_) => fail("refusal under a small budget"),
+            Error(
+                xml.Syntax
+                    | xml.BadEncoding
+                    | xml.UnsupportedEncoding
+                    | xml.BadCharacter
+                    | xml.BadNamespace
+                    | xml.UnknownEntity
+                    | xml.DtdForbidden
+                    | xml.ByteLimit
+                    | xml.DepthLimit
+                    | xml.AttributeLimit
+                    | xml.NameLimit
+                    | xml.Resources(..)
+                    | xml.ParserFailed,
+            ) => fail("refusal under a small budget"),
         }
     }
     assert(least > list.len(input))
@@ -577,7 +614,23 @@ fn name_and_index_refusals() {
         let read = bound bytes room {
             match xml.next(mut p) {
                 Error(Resources(c)) => (c.requested, c.available),
-                _ => (0u64, 0u64),
+                Ok(..)
+                    | Error(
+                        xml.Syntax
+                            | xml.BadEncoding
+                            | xml.UnsupportedEncoding
+                            | xml.BadCharacter
+                            | xml.BadNamespace
+                            | xml.UnknownEntity
+                            | xml.DtdForbidden
+                            | xml.ByteLimit
+                            | xml.DepthLimit
+                            | xml.AttributeLimit
+                            | xml.NameLimit
+                            | xml.StepLimit
+                            | xml.Resources(..)
+                            | xml.ParserFailed,
+                    ) => (0u64, 0u64),
             }
         }
         let (req, avail) = result.unwrap(read)
@@ -884,7 +937,26 @@ fn adversarial_bombs_encoding_and_escape_traps() -> Result[(), String] {
         }
         match take bounded {
             Ok(Error(DepthLimit)) => {},
-            _ => return Error("deep XML DOM did not hit DepthLimit within 128 KiB"),
+            Ok(
+                Ok(..)
+                    | Error(
+                        xml.Syntax
+                            | xml.BadEncoding
+                            | xml.UnsupportedEncoding
+                            | xml.BadCharacter
+                            | xml.BadNamespace
+                            | xml.UnknownEntity
+                            | xml.DtdForbidden
+                            | xml.ByteLimit
+                            | xml.DepthLimit
+                            | xml.AttributeLimit
+                            | xml.NameLimit
+                            | xml.StepLimit
+                            | xml.Resources(..)
+                            | xml.ParserFailed,
+                    ),
+            )
+                | Error(..) => return Error("deep XML DOM did not hit DepthLimit within 128 KiB"),
         }
         if let Error(DepthLimit) = in_pieces(raw, 13, caps) {} else {
             return Error("deep XML stream did not hit DepthLimit")

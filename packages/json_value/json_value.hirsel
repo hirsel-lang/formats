@@ -146,7 +146,13 @@ fn read_owned(
                 return match cause.kind {
                     Capacity(c) => Error(Resources(c)),
                     Stack => Error(Depth),
-                    _ => fail("unexpected JSON parse failure"),
+                    Overflow
+                        | Bounds
+                        | Division
+                        | Unwrap
+                        | Fail(..)
+                        | Cancelled
+                        | OutOfTime(..) => fail("unexpected JSON parse failure"),
                 }
             }
             fail("missing JSON parse failure cause")
@@ -296,28 +302,28 @@ pub fn stringify_object(m: Map[String, JsonValue]) -> String {
 pub fn is_null(v: JsonValue) -> bool {
     match v {
         Null => true,
-        _ => false,
+        Bool(..) | Number(..) | String(..) | Array(..) | Object(..) => false,
     }
 }
 
 pub fn as_bool(v: JsonValue) -> Option[bool] {
     match v {
         Bool(b) => Some(b),
-        _ => None,
+        Null | Number(..) | String(..) | Array(..) | Object(..) => None,
     }
 }
 
 pub fn as_str(v: JsonValue) -> Option[View[String]] in v {
     match v {
         String(s) => Some(view s),
-        _ => None,
+        Null | Bool(..) | Number(..) | Array(..) | Object(..) => None,
     }
 }
 
 pub fn as_number_str(v: JsonValue) -> Option[View[String]] in v {
     match v {
         Number(s) => Some(view s.text),
-        _ => None,
+        Null | Bool(..) | String(..) | Array(..) | Object(..) => None,
     }
 }
 
@@ -330,7 +336,7 @@ pub fn as_i64(v: JsonValue) -> Option[i64] {
                 Error(_) => None,
             }
         },
-        _ => None,
+        Null | Bool(..) | String(..) | Array(..) | Object(..) => None,
     }
 }
 
@@ -343,7 +349,7 @@ pub fn as_u64(v: JsonValue) -> Option[u64] {
                 Error(_) => None,
             }
         },
-        _ => None,
+        Null | Bool(..) | String(..) | Array(..) | Object(..) => None,
     }
 }
 
@@ -355,21 +361,21 @@ pub fn as_f64(v: JsonValue) -> Option[f64] {
                 Error(_) => None,
             }
         },
-        _ => None,
+        Null | Bool(..) | String(..) | Array(..) | Object(..) => None,
     }
 }
 
 pub fn as_array(v: JsonValue) -> Option[View[List[JsonValue]]] in v {
     match v {
         Array(xs) => Some(view xs),
-        _ => None,
+        Null | Bool(..) | Number(..) | String(..) | Object(..) => None,
     }
 }
 
 pub fn as_object(v: JsonValue) -> Option[View[Map[String, JsonValue]]] in v {
     match v {
         Object(m) => Some(view m),
-        _ => None,
+        Null | Bool(..) | Number(..) | String(..) | Array(..) => None,
     }
 }
 
@@ -477,7 +483,7 @@ fn count_elements_rec(v: JsonValue, limit: u64, mut total: u64) {
                 }
             }
         },
-        _ => {},
+        Null | Bool(..) | Number(..) | String(..) => {},
     }
 }
 
@@ -489,19 +495,19 @@ pub fn equal(a: JsonValue, b: JsonValue) -> bool {
         Bool(ab) => {
             match b {
                 Bool(bb) => ab == bb,
-                _ => false,
+                Null | Number(..) | String(..) | Array(..) | Object(..) => false,
             }
         },
         Number(an) => {
             match b {
                 Number(bn) => an.text == bn.text,
-                _ => false,
+                Null | Bool(..) | String(..) | Array(..) | Object(..) => false,
             }
         },
         String(as_val) => {
             match b {
                 String(bs_val) => as_val == bs_val,
-                _ => false,
+                Null | Bool(..) | Number(..) | Array(..) | Object(..) => false,
             }
         },
         Array(axs) => {
@@ -519,7 +525,7 @@ pub fn equal(a: JsonValue, b: JsonValue) -> bool {
                     }
                     true
                 },
-                _ => false,
+                Null | Bool(..) | Number(..) | String(..) | Object(..) => false,
             }
         },
         Object(am) => {
@@ -538,7 +544,7 @@ pub fn equal(a: JsonValue, b: JsonValue) -> bool {
                     }
                     true
                 },
-                _ => false,
+                Null | Bool(..) | Number(..) | String(..) | Array(..) => false,
             }
         },
     }

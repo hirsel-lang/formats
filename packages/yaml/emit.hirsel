@@ -56,7 +56,13 @@ fn write_root(mut out: Bytes, value: Value, depth: u64) -> Result[(), Error] {
             write_literal(mut out, v, 2)
             Ok(())
         },
-        _ => {
+        yaml.Null
+            | yaml.Boolean(..)
+            | yaml.Integer(..)
+            | yaml.Float(..)
+            | yaml.Text(..)
+            | yaml.Sequence(..)
+            | yaml.Mapping(..) => {
             write_inline(mut out, value, depth)?
             list.push(mut out, b'\n')
             Ok(())
@@ -87,7 +93,13 @@ fn write_child(
             write_literal(mut out, v, indent + 2)
             Ok(())
         },
-        _ => {
+        yaml.Null
+            | yaml.Boolean(..)
+            | yaml.Integer(..)
+            | yaml.Float(..)
+            | yaml.Text(..)
+            | yaml.Sequence(..)
+            | yaml.Mapping(..) => {
             list.push(mut out, b' ')
             write_inline(mut out, value, depth)?
             list.push(mut out, b'\n')
@@ -145,8 +157,13 @@ fn write_mapping(
     for entry in entries {
         match remember_key(mut seen, entry.key, depth - 1, 0) {
             Ok(_) => (),
-            Error(DuplicateKey(_)) => return Error(InvalidValue),
-            Error(issue) => return Error(issue),
+            Error(issue) => return Error(
+                if let DuplicateKey(_) = issue {
+                    InvalidValue
+                } else {
+                    issue
+                },
+            ),
         }
         if !first {
             push_spaces(mut out, indent)
@@ -156,7 +173,11 @@ fn write_mapping(
         let mut explicit = match entry.key {
             Sequence(_) => true,
             Mapping(_) => true,
-            _ => false,
+            yaml.Null
+                | yaml.Boolean(..)
+                | yaml.Integer(..)
+                | yaml.Float(..)
+                | yaml.Text(..) => false,
         }
         if !explicit {
             write_inline(mut out, entry.key, depth - 1)?
@@ -203,7 +224,7 @@ fn write_inline(mut out: Bytes, value: Value, depth: u64) -> Result[(), Error] {
         Text(v) => match text_style(v, false) {
             Plain => list.append(mut out, string.as_bytes(v)),
             Single => write_single(mut out, v),
-            _ => write_double(mut out, v),
+            yaml.Double | yaml.Literal => write_double(mut out, v),
         },
         Sequence(_) => {
             collection_depth(depth)?
