@@ -3,14 +3,38 @@ type Anchor {
     value: Option[Value],
 }
 
+// The line that holds a position: its first byte, its leading spaces and where its
+// leading white space ends.
+type Line {
+    start: u64,
+    indent: u64,
+    head: u64,
+}
+
+// What the source holds at one position, read once however many callers ask.
+type Ahead {
+    at: u64,
+    // Whether a block mapping entry starts here.
+    pair: bool,
+    // No byte in at..stop ends a plain scalar that starts here.
+    stop: u64,
+    // Where a quoted scalar that starts here and stays on its line ends, or at.
+    close: u64,
+    body: Body,
+}
+
+// Verbatim text is the source between the quotes. Decoded text has this many bytes.
+type Body = Verbatim | Decoded(u64) | Unmeasured
+
 type Reader {
     at: u64,
-    line: u64,
+    line: Line,
+    // The last line measured. A scalar looks at the line after its own.
+    next: Line,
     anchors: Map[String, Anchor],
     handles: Map[String, String],
     version: bool,
-    pair_at: u64,
-    pair: bool,
+    ahead: Ahead,
 }
 
 type Mode: key = Block | Flow | Key
@@ -32,8 +56,9 @@ fn line_break(b: u8) -> bool {
     b == b'\r' || b == b'\n'
 }
 
+// White space, a line break or the end. check_characters leaves no other byte this low.
 fn separated(b: u8) -> bool {
-    b == 0 || white(b) || line_break(b)
+    b <= b' '
 }
 
 fn indicator(s: String, at: u64, b: u8) -> bool {
@@ -41,7 +66,7 @@ fn indicator(s: String, at: u64, b: u8) -> bool {
 }
 
 fn marker(s: String, p: Reader, mark: u8) -> bool {
-    p.at == p.line
+    p.at == p.line.start
         && byte(s, p.at) == mark
         && byte(s, p.at + 1) == mark
         && byte(s, p.at + 2) == mark
@@ -49,47 +74,90 @@ fn marker(s: String, p: Reader, mark: u8) -> bool {
 }
 
 fn boundary(s: String, p: Reader) -> bool {
-    p.at == p.line && (marker(s, p, b'-') || marker(s, p, b'.') || is_bom(s, p.at))
+    if p.at != p.line.start {
+        return false
+    }
+    match byte(s, p.at) {
+        b'-' => marker(s, p, b'-'),
+        b'.' => marker(s, p, b'.'),
+        0xef => is_bom(s, p.at),
+        _ => false,
+    }
 }
 
-fn break_line(s: String, mut p: Reader) {
-    if byte(s, p.at) == b'\r' {
-        p.at += 1
-        if byte(s, p.at) == b'\n' {
-            p.at += 1
+fn line_at(raw: Bytes, n: u64, start: u64) -> Line {
+    let mut at = start
+    while n - at >= 32 && raw[at] == b' ' {
+        let row: Simd[u8, 32] = list.lanes(raw, at)
+        let others = simd.bitmask(simd.eq(row, simd.splat(b' '))) ^ 0xffffffff
+        if others != 0 {
+            at += int.widen(int.trailing_zeros(others))
+            break
         }
-    } else {
-        p.at += 1
+        at += 32
     }
-    p.line = p.at
+    while at < n && raw[at] == b' ' {
+        at += 1
+    }
+    let indent = at - start
+    while at < n && (raw[at] == b' ' || raw[at] == b'\t') {
+        at += 1
+    }
+    Line(start: start, indent: indent, head: at)
+}
+
+// Moves from a line break to the line after it.
+fn break_line(s: String, mut p: Reader) {
+    let raw = string.as_bytes(s)
+    let n = list.len(raw)
+    let crlf = raw[p.at] == b'\r' && p.at + 1 < n && raw[p.at + 1] == b'\n'
+    p.at += if crlf {
+        2
+    } else {
+        1
+    }
+    if p.next.start != p.at {
+        p.next = line_at(raw, n, p.at)
+    }
+    p.line = p.next
 }
 
 fn horizontal(s: String, mut p: Reader) {
     let raw = string.as_bytes(s)
+    let n = list.len(raw)
     let mut at = p.at
-    while at < list.len(raw) && white(raw[at]) {
+    while at < n && white(raw[at]) {
         at += 1
     }
     p.at = at
 }
 
 fn line_content(s: String, mut p: Reader) -> Result[(), Error] {
-    while !line_break(byte(s, p.at)) && p.at < string.byte_len(s) {
+    let raw = string.as_bytes(s)
+    let n = list.len(raw)
+    loop {
+        p.at = option.unwrap_or(list.find_byte3(raw, p.at, n, b'\n', b'\r', 0xef), n)
+        if p.at == n || raw[p.at] != 0xef {
+            return Ok(())
+        }
         if is_bom(s, p.at) {
             return Error(InvalidCharacter(p.at))
         }
         p.at += 1
     }
-    Ok(())
 }
 
 fn finish(s: String, mut p: Reader) -> Result[(), Error] {
     let start = p.at
-    horizontal(s, mut p)
-    if byte(s, p.at) == b'#' && (p.at > start || p.at == p.line || separated(byte(s, p.at - 1))) {
-        line_content(s, mut p)?
+    let mut b = byte(s, start)
+    if b == b' ' || b == b'\t' || b == b'#' {
+        horizontal(s, mut p)
+        if byte(s, p.at) == b'#'
+            && (p.at > start || p.at == p.line.start || separated(byte(s, p.at - 1))) {
+            line_content(s, mut p)?
+        }
+        b = byte(s, p.at)
     }
-    let b = byte(s, p.at)
     if line_break(b) {
         break_line(s, mut p)
     } else if b != 0 {
@@ -99,18 +167,17 @@ fn finish(s: String, mut p: Reader) -> Result[(), Error] {
 }
 
 fn lines(s: String, mut p: Reader) -> Result[(), Error] {
-    if p.at != p.line {
+    if p.at != p.line.start {
         return Ok(())
     }
     loop {
-        horizontal(s, mut p)
-        let b = byte(s, p.at)
+        p.at = p.line.head
+        let mut b = byte(s, p.at)
         if b == b'#' {
             line_content(s, mut p)?
-        } else if b != 0 && !line_break(b) {
-            return Ok(())
+            b = byte(s, p.at)
         }
-        if !line_break(byte(s, p.at)) {
+        if !line_break(b) {
             return Ok(())
         }
         break_line(s, mut p)
@@ -159,28 +226,32 @@ fn is_bom(s: String, at: u64) -> bool {
 
 fn read_stream(s: String, depth: u64) -> Result[List[Value], Error] {
     check_characters(s)?
+    let raw = string.as_bytes(s)
+    let end = list.len(raw)
+    let first_line = line_at(raw, end, 0)
     let mut p = Reader(
         at: 0,
-        line: 0,
+        line: first_line,
+        next: first_line,
         anchors: map.new(),
         handles: map.new(),
         version: false,
-        pair_at: string.byte_len(s),
-        pair: false,
+        ahead: Ahead(at: end, pair: false, stop: end, close: end, body: Unmeasured),
     )
     let mut documents: List[Value] = list.new()
     let mut first = true
     loop {
         lines(s, mut p)?
-        if p.at == p.line && is_bom(s, p.at) {
+        if p.at == p.line.start && is_bom(s, p.at) {
             p.at += 3
-            p.line = p.at
+            p.line = line_at(raw, end, p.at)
             lines(s, mut p)?
         }
-        if byte(s, p.at) == 0 {
+        let b = byte(s, p.at)
+        if b == 0 {
             break
         }
-        if marker(s, p, b'.') {
+        if b == b'.' && marker(s, p, b'.') {
             p.at += 3
             finish(s, mut p)?
             first = true
@@ -190,7 +261,7 @@ fn read_stream(s: String, depth: u64) -> Result[List[Value], Error] {
         p.handles = map.new()
         p.version = false
         let mut directed = false
-        while first && p.at == p.line && byte(s, p.at) == b'%' {
+        while first && p.at == p.line.start && byte(s, p.at) == b'%' {
             directive(s, mut p)?
             directed = true
             lines(s, mut p)?
@@ -217,10 +288,7 @@ fn read_stream(s: String, depth: u64) -> Result[List[Value], Error] {
             block_node(s, mut p, depth, 0, false)?
         }
         list.push(mut documents, take value)
-        if !line_head(s, p) && byte(s, p.at) != 0 && !boundary(s, p) {
-            finish(s, mut p)?
-        }
-        lines(s, mut p)?
+        after_node(s, mut p)?
         first = false
     }
     Ok(take documents)
@@ -234,28 +302,26 @@ fn block_node(
     indentless: bool,
 ) -> Result[Value, Error] {
     let start = p.at
-    let start_line = p.line
+    let start_line = p.line.start
+    if !has_properties(s, p) {
+        return block_body(s, mut p, depth, floor, start - start_line, NO_PROPERTIES, start)
+    }
     if pair_here(s, mut p) {
         collection_depth(depth)?
-        let indent = start - p.line
-        return block_mapping(s, mut p, depth - 1, indent)
-    }
-    if !has_properties(s, p) {
-        let indent = start - p.line
-        return block_body(s, mut p, depth, floor, indent, NO_PROPERTIES, start)
+        return block_mapping(s, mut p, depth - 1, start - start_line)
     }
     let props = properties(s, mut p, Block, floor)?
-    let mut indent = p.at - p.line
+    let mut indent = p.at - p.line.start
     if p.at != start && (byte(s, p.at) == b'#' || separated(byte(s, p.at))) {
         finish(s, mut p)?
         lines(s, mut p)?
-        indent = p.at - p.line
+        indent = p.at - p.line.start
         let zero_sequence = indentless && indent + 1 == floor && indicator(s, p.at, b'-')
         if byte(s, p.at) == 0 || boundary(s, p) || (indent < floor && !zero_sequence) {
             return apply_properties(mut p, props, resolve("", true, props.tag, start)?, start)
         }
     }
-    if props.marked && p.line == start_line && indicator(s, p.at, b'-') {
+    if props.marked && p.line.start == start_line && indicator(s, p.at, b'-') {
         return Error(Syntax(p.at))
     }
     let value = block_body(s, mut p, depth, floor, indent, props, start)?
@@ -272,7 +338,7 @@ fn block_body(
     start: u64,
 ) -> Result[Value, Error] {
     let b = byte(s, p.at)
-    if indicator(s, p.at, b'-') {
+    if b == b'-' && separated(byte(s, p.at + 1)) {
         collection_depth(depth)?
         block_sequence(s, mut p, depth - 1, indent)
     } else if pair_here(s, mut p) {
@@ -294,16 +360,8 @@ fn collection_depth(depth: u64) -> Result[(), Error] {
     }
 }
 
-fn line_head(s: String, p: Reader) -> bool {
-    let mut at = p.line
-    while at < p.at && white(byte(s, at)) {
-        at += 1
-    }
-    at == p.at
-}
-
 fn after_node(s: String, mut p: Reader) -> Result[(), Error] {
-    if !line_head(s, p) && !boundary(s, p) {
+    if p.at > p.line.head {
         finish(s, mut p)?
     }
     lines(s, mut p)
@@ -311,7 +369,7 @@ fn after_node(s: String, mut p: Reader) -> Result[(), Error] {
 
 fn block_sequence(s: String, mut p: Reader, depth: u64, indent: u64) -> Result[Value, Error] {
     let mut items: List[Value] = list.new()
-    while p.at - p.line == indent && indicator(s, p.at, b'-') && !boundary(s, p) {
+    while p.at - p.line.start == indent && indicator(s, p.at, b'-') {
         p.at += 1
         let value = block_child(s, mut p, depth, indent, false, true)?
         list.push(mut items, take value)
@@ -329,25 +387,27 @@ fn block_child(
     compact: bool,
 ) -> Result[Value, Error] {
     let sep = p.at
-    let start_line = p.line
+    let start_line = p.line.start
     horizontal(s, mut p)
-    if byte(s, p.at) == b'#' || separated(byte(s, p.at)) {
+    let mut b = byte(s, p.at)
+    if b == b'#' || separated(b) {
         finish(s, mut p)?
         lines(s, mut p)?
-        let column = space_indent(s, p.line)
-        if byte(s, p.at) == 0
+        b = byte(s, p.at)
+        let column = p.line.indent
+        if b == 0
             || boundary(s, p)
             || column <= indent && !(indentless && column == indent && indicator(s, p.at, b'-')) {
             return Ok(Null)
         }
     }
-    let is_collection = indicator(s, p.at, b'-') || pair_here(s, mut p)
+    let is_collection = b == b'-' && separated(byte(s, p.at + 1)) || pair_here(s, mut p)
     if is_collection {
-        if p.line == start_line {
+        if p.line.start == start_line {
             if !compact || has_tab(s, sep, p.at) {
                 return Error(Syntax(p.at))
             }
-        } else if p.at != p.line + space_indent(s, p.line) {
+        } else if p.at != p.line.start + p.line.indent {
             return Error(Syntax(p.at))
         }
     }
@@ -365,39 +425,33 @@ fn has_tab(s: String, start: u64, end: u64) -> bool {
     false
 }
 
-fn space_indent(s: String, line: u64) -> u64 {
-    let mut at = line
-    while byte(s, at) == b' ' {
-        at += 1
-    }
-    at - line
-}
-
 fn block_mapping(s: String, mut p: Reader, depth: u64, indent: u64) -> Result[Value, Error] {
     let mut entries: List[Entry] = list.new()
     let mut seen: Map[String, bool] = map.new()
-    while p.at - p.line == indent && !boundary(s, p) && pair_here(s, mut p) {
+    while p.at - p.line.start == indent && !boundary(s, p) && pair_here(s, mut p) {
         let at = p.at
-        let explicit = indicator(s, at, b'?')
+        let b = byte(s, at)
+        let marked = (b == b'?' || b == b':') && separated(byte(s, at + 1))
+        let explicit = marked && b == b'?'
         let key = if explicit {
             p.at += 1
             let key = block_child(s, mut p, depth, indent, true, true)?
             after_node(s, mut p)?
             take key
-        } else if indicator(s, at, b':') {
+        } else if marked {
             Null
         } else {
             let key = inline_node(s, mut p, depth, indent, Key)?
             horizontal(s, mut p)
             if !simple_key_width(s, at, p.at)
-                || p.line + indent != at
+                || p.line.start + indent != at
                 || !indicator(s, p.at, b':') {
                 return Error(Syntax(p.at))
             }
             take key
         }
         remember_key(mut seen, entries, key, depth, at)?
-        let value = if indicator(s, p.at, b':') && (!explicit || p.at - p.line == indent) {
+        let value = if indicator(s, p.at, b':') && (!explicit || p.at - p.line.start == indent) {
             p.at += 1
             block_child(s, mut p, depth, indent, true, explicit)?
         } else {
@@ -548,85 +602,148 @@ fn key_identity(mut output: String, value: Value, depth: u64) -> Result[(), Erro
     Ok(())
 }
 
-// block_pair at the reader's position, remembered because several callers ask in turn.
+// Whether a block mapping entry starts at the reader's position.
 fn pair_here(s: String, mut p: Reader) -> bool {
-    if p.pair_at != p.at {
-        p.pair = block_pair(s, p.at)
-        p.pair_at = p.at
+    if p.ahead.at != p.at {
+        p.ahead = look_ahead(s, p.at)
     }
-    p.pair
+    p.ahead.pair
 }
 
-fn block_pair(s: String, start: u64) -> bool {
-    if indicator(s, start, b'?') || indicator(s, start, b':') {
-        return true
-    }
-    if indicator(s, start, b'-') {
-        return false
-    }
+fn look_ahead(s: String, start: u64) -> Ahead {
+    let mut ahead = Ahead(at: start, pair: false, stop: start, close: start, body: Unmeasured)
     let raw = string.as_bytes(s)
     let n = list.len(raw)
+    if start == n {
+        return ahead
+    }
+    let first = raw[start]
+    if (first == b'?' || first == b':' || first == b'-')
+        && (start + 1 == n || separated(raw[start + 1])) {
+        ahead.pair = first != b'-'
+        return ahead
+    }
     let mut at = start
-    let mut quote = 0u8
+    while at < n {
+        let b = raw[at]
+        if b == b'"' || b == b'\'' {
+            let Some((close, body)) = quote_end(raw, n, at) else {
+                return ahead
+            }
+            if at == start {
+                ahead.close = close
+                ahead.body = body
+            }
+            at = close
+            break
+        } else if b == b'[' || b == b'{' {
+            let Some(end) = flow_end(s, start, at) else {
+                return ahead
+            }
+            at = end
+            break
+        } else if b == b' ' || b == b'\t' {
+            at += 1
+        } else if b == b'&' || b == b'!' || b == b'*' {
+            at = skip_property(raw, at)
+        } else {
+            break
+        }
+    }
+    let stop = scalar_end(raw, at, BLOCK_STOP)
+    if at == start {
+        ahead.stop = stop
+    }
+    ahead.pair = pair_after(raw, start, stop)
+    ahead
+}
+
+// Whether the rest of the line from stop, where scalar_end left off, has a colon that ends
+// a key and is outside a comment.
+fn pair_after(raw: Bytes, start: u64, stop: u64) -> bool {
+    let n = list.len(raw)
+    let mut at = stop
+    while at < n {
+        let b = raw[at]
+        if b == b'\n' || b == b'\r' {
+            return false
+        }
+        if b == b':' && (at + 1 == n || separated(raw[at + 1])) {
+            return true
+        }
+        if b == b'#' && (at == start || white(raw[at - 1])) {
+            return false
+        }
+        at = scalar_end(raw, at + 1, BLOCK_STOP)
+    }
+    false
+}
+
+// Steps over the anchor, alias or tag at start and one space after it.
+fn skip_property(raw: Bytes, start: u64) -> u64 {
+    let n = list.len(raw)
+    let mut at = start + 1
+    if raw[start] == b'!' && at < n && raw[at] == b'<' {
+        at += 1
+        while at < n && !separated(raw[at]) && raw[at] != b'>' {
+            at += 1
+        }
+        if at < n && raw[at] == b'>' {
+            at += 1
+        }
+    } else {
+        while at < n && !property_end(raw[at]) {
+            at += 1
+        }
+    }
+    if at < n && white(raw[at]) {
+        at += 1
+    }
+    at
+}
+
+// The end of the flow collection at open, or None when it leaves its line. start is
+// where the look ahead began.
+fn flow_end(s: String, start: u64, open: u64) -> Option[u64] {
+    let raw = string.as_bytes(s)
+    let n = list.len(raw)
+    let mut at = open
     let mut nesting = 0u64
     let mut token_start = true
     while at < n {
-        if quote == 0 && nesting == 0 && !token_start {
-            at = scalar_end(raw, at, BLOCK_STOP)
-            if at == n {
-                return false
-            }
-        }
         let b = raw[at]
-        if line_break(b) {
-            return false
+        if b == b'\n' || b == b'\r' {
+            return None
         }
-        if quote != 0 {
-            if b == quote {
-                if quote == b'\'' && byte(s, at + 1) == quote {
-                    at += 1
-                } else {
-                    quote = 0
-                }
-            } else if b == b'\\' && quote == b'"' {
-                at += 1
+        if token_start && (b == b'\'' || b == b'"') {
+            let Some((close, _)) = quote_end(raw, n, at) else {
+                return None
             }
-        } else if token_start && (b == b'\'' || b == b'"') {
-            quote = b
+            at = close
             token_start = false
-        } else if token_start && (b == b'&' || b == b'!' || b == b'*') {
-            at += 1
-            if b == b'!' && byte(s, at) == b'<' {
-                at += 1
-                while !separated(byte(s, at)) && byte(s, at) != b'>' {
-                    at += 1
-                }
-                if byte(s, at) == b'>' {
-                    at += 1
-                }
-            } else {
-                while !property_end(byte(s, at)) {
-                    at += 1
-                }
-            }
             continue
-        } else if (token_start || nesting > 0) && (b == b'[' || b == b'{') {
+        }
+        if token_start && (b == b'&' || b == b'!' || b == b'*') {
+            at = skip_property(raw, at)
+            continue
+        }
+        if b == b'[' || b == b'{' {
             nesting += 1
             token_start = true
-        } else if nesting > 0 && (b == b']' || b == b'}') {
+        } else if b == b']' || b == b'}' {
             nesting -= 1
             token_start = false
-        } else if nesting == 0 && b == b':' && separated(byte(s, at + 1)) {
-            return true
-        } else if b == b'#' && (at == start || white(byte(s, at - 1))) {
-            return false
-        } else if !white(b) {
-            token_start = nesting > 0
-                && (b == b',' || b == b':' || (b == b'?' && separated(byte(s, at + 1))))
+            if nesting == 0 {
+                return Some(at + 1)
+            }
+        } else if b == b'#' && (at == start || white(raw[at - 1])) {
+            return None
+        } else if b != b' ' && b != b'\t' {
+            token_start = b == b',' || b == b':' || (b == b'?' && separated(byte(s, at + 1)))
         }
         at += 1
     }
-    false
+    None
 }
 
 fn inline_node(
@@ -655,55 +772,53 @@ fn inline_body(
 ) -> Result[Value, Error] {
     let start = p.at
     let b = byte(s, start)
-    let empty_flow = mode == Flow && (b == b',' || b == b']' || b == b'}' || flow_colon(s, start))
-    let empty_key = mode == Key && indicator(s, start, b':')
-    if props.marked && (b == 0 || empty_flow || empty_key) {
-        return resolve("", true, props.tag, start)
+    if props.marked {
+        let empty_flow = mode == Flow
+            && (b == b',' || b == b']' || b == b'}' || flow_colon(s, start))
+        if b == 0 || empty_flow || (mode == Key && indicator(s, start, b':')) {
+            return resolve("", true, props.tag, start)
+        }
     }
     match b {
         b'*' => {
             if props.tag != Default || props.anchor != "" {
                 return Error(Syntax(start))
             }
-            return alias(s, mut p, depth)
+            alias(s, mut p, depth)
         },
         b'[' | b'{' => {
             collection_depth(depth)?
-            return flow_collection(s, mut p, depth - 1, floor, b == b'{')
+            flow_collection(s, mut p, depth - 1, floor, b == b'{')
         },
         b'\'' | b'"' => {
             let text = quoted(s, mut p, floor, mode == Key)?
-            return resolve(take text, false, props.tag, start)
+            resolve(take text, false, props.tag, start)
         },
-        _ => {},
-    }
-    match plain(s, mut p, floor, mode)? {
-        Some(take text) => resolve(take text, true, props.tag, start),
-        None => resolve_span(string.slice(s, start, p.at), props.tag, start),
+        _ => plain(s, mut p, floor, mode, props.tag),
     }
 }
 
 fn flow_space(s: String, mut p: Reader, floor: u64) -> Result[(), Error] {
-    let mut crossed = false
     let start = p.at
+    let start_line = p.line.start
+    horizontal(s, mut p)
     loop {
-        horizontal(s, mut p)
-        if byte(s, p.at) == b'#' && (p.at > start || crossed) {
+        let mut b = byte(s, p.at)
+        if b == b'#' && (p.at > start || p.line.start != start_line) {
             line_content(s, mut p)?
+            b = byte(s, p.at)
         }
-        if !line_break(byte(s, p.at)) {
+        if !line_break(b) {
             break
         }
         break_line(s, mut p)
-        crossed = true
+        p.at = p.line.head
     }
-    if boundary(s, p)
-        || (
-            crossed
-                && space_indent(s, p.line) < floor
-                && byte(s, p.at) != b']'
-                && byte(s, p.at) != b'}'
-        ) {
+    if p.line.start == start_line {
+        return Ok(())
+    }
+    let b = byte(s, p.at)
+    if boundary(s, p) || (p.line.indent < floor && b != b']' && b != b'}') {
         return Error(Syntax(p.at))
     }
     Ok(())
@@ -728,15 +843,16 @@ fn flow_collection(
     let mut seen: Map[String, bool] = map.new()
     while byte(s, p.at) != close {
         let start = p.at
-        let explicit = indicator(s, p.at, b'?')
+        let mut b = byte(s, start)
+        let explicit = b == b'?' && separated(byte(s, start + 1))
         if explicit {
             p.at += 1
             flow_space(s, mut p, floor)?
+            b = byte(s, p.at)
         }
         let key_start = p.at
-        let first_line = p.line
-        let b = byte(s, p.at)
-        let empty_key = flow_colon(s, p.at)
+        let first_line = p.line.start
+        let empty_key = b == b':' && flow_colon(s, p.at)
         let first = if empty_key || explicit && (b == close || b == b',') {
             Null
         } else {
@@ -751,7 +867,7 @@ fn flow_collection(
         if colon
             && !mapping
             && !explicit
-            && (p.line != first_line || !simple_key_width(s, key_start, p.at)) {
+            && (p.line.start != first_line || !simple_key_width(s, key_start, p.at)) {
             return Error(Syntax(p.at))
         }
         if mapping || explicit || colon {

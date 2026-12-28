@@ -167,7 +167,7 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/yaml@1", LockRow(
             kind: Member(
-                version: "1.0.3",
+                version: "1.0.4",
                 dir: "packages/yaml",
             ),
             edges: ["std@1"],

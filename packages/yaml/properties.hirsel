@@ -19,7 +19,8 @@ type Properties {
 const NO_PROPERTIES: Properties = Properties(tag: Default, anchor: "", serial: 0, marked: false)
 
 fn has_properties(s: String, p: Reader) -> bool {
-    byte(s, p.at) == b'&' || byte(s, p.at) == b'!'
+    let b = byte(s, p.at)
+    b == b'&' || b == b'!'
 }
 
 fn property_end(b: u8) -> bool {
@@ -72,7 +73,9 @@ fn properties(s: String, mut p: Reader, mode: Mode, floor: u64) -> Result[Proper
                 finish(s, mut p)?
                 lines(s, mut p)?
                 let next = byte(s, p.at)
-                if (next != b'&' && next != b'!') || p.at - p.line < floor || pair_here(s, mut p) {
+                if (next != b'&' && next != b'!')
+                    || p.at - p.line.start < floor
+                    || pair_here(s, mut p) {
                     p.at = saved_at
                     p.line = saved_line
                 }
@@ -149,7 +152,7 @@ fn copy_value(value: Value, depth: u64) -> Result[Value, Error] {
         Text(v) => Ok(Text(string.from(v))),
         Sequence(items) => {
             collection_depth(depth)?
-            let mut result: List[Value] = list.new()
+            let mut result: List[Value] = list.with_capacity(list.len(items))
             for item in items {
                 list.push(mut result, copy_value(item, depth - 1)?)
             }
@@ -157,7 +160,7 @@ fn copy_value(value: Value, depth: u64) -> Result[Value, Error] {
         },
         Mapping(entries) => {
             collection_depth(depth)?
-            let mut result: List[Entry] = list.new()
+            let mut result: List[Entry] = list.with_capacity(list.len(entries))
             for entry in entries {
                 let key = copy_value(entry.key, depth - 1)?
                 let child = copy_value(entry.value, depth - 1)?

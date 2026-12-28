@@ -92,21 +92,27 @@ fn digits_end(s: String, start: u64) -> u64 {
 
 fn yaml_float(s: String) -> Option[u64] {
     let width = sign_width(s)
+    float_after(s, width, digits_end(s, width))
+}
+
+// yaml_float for text whose digits before a point or an exponent are width..whole_end.
+fn float_after(s: String, width: u64, whole_end: u64) -> Option[u64] {
     let sign = if byte(s, 0) == b'-' {
         0x8000000000000000u64
     } else {
         0u64
     }
     let end = string.byte_len(s)
-    let unsigned = string.slice(s, width, end)
-    if unsigned == ".inf" || unsigned == ".Inf" || unsigned == ".INF" {
-        return Some(sign | 0x7ff0000000000000)
-    }
-    if width == 0 && (s == ".nan" || s == ".NaN" || s == ".NAN") {
-        return Some(0x7ff8000000000000)
-    }
-    let whole_end = digits_end(s, width)
     let point = byte(s, whole_end) == b'.'
+    if point && whole_end == width {
+        let unsigned = string.slice(s, width, end)
+        if unsigned == ".inf" || unsigned == ".Inf" || unsigned == ".INF" {
+            return Some(sign | 0x7ff0000000000000)
+        }
+        if width == 0 && (s == ".nan" || s == ".NaN" || s == ".NAN") {
+            return Some(0x7ff8000000000000)
+        }
+    }
     let fraction_start = if point {
         whole_end + 1
     } else {
@@ -179,19 +185,13 @@ fn false_word(s: String) -> bool {
     s == "false" || s == "False" || s == "FALSE"
 }
 
-// Whether a plain scalar starting with b can be anything but text.
-fn may_be_typed(b: u8) -> bool {
-    match b {
-        b'~' | b'n' | b'N' | b't' | b'T' | b'f' | b'F' | b'+' | b'-' | b'.' => true,
-        _ => int.is_ascii_digit(b),
-    }
-}
-
 // Whether the tag and style leave a scalar as text, whatever it spells.
 fn stays_text(s: String, plain_style: bool, tag: Tag) -> bool {
-    tag == StrTag
-        || tag == NonSpecific
-        || (tag == Default && (!plain_style || (s != "" && !may_be_typed(byte(s, 0)))))
+    match tag {
+        Default => !plain_style || BYTES[int.widen(byte(s, 0))] & MAY_BE_TYPED == 0,
+        StrTag | NonSpecific => true,
+        NullTag | BoolTag | IntTag | FloatTag | SeqTag | MapTag => false,
+    }
 }
 
 fn resolve(take s: String, plain_style: bool, tag: Tag, at: u64) -> Result[Value, Error] {
@@ -210,38 +210,72 @@ fn resolve_span(s: String, tag: Tag, at: u64) -> Result[Value, Error] {
 }
 
 fn typed(s: String, tag: Tag, at: u64) -> Result[Value, Error] {
-    if tag == Default || tag == NullTag {
-        if s == "" || null_word(s) {
-            return Ok(Null)
-        }
+    let value = match tag {
+        Default => match byte(s, 0) {
+            b't' | b'T' | b'f' | b'F' => boolean(s),
+            0 | b'~' | b'n' | b'N' => null(s),
+            _ => number(s),
+        },
+        NullTag => null(s),
+        BoolTag => boolean(s),
+        IntTag => integer(s, integer_base(s)),
+        FloatTag => floating(yaml_float(s)),
+        NonSpecific | StrTag | SeqTag | MapTag => None,
     }
-    if tag == Default || tag == BoolTag {
-        if true_word(s) {
-            return Ok(Boolean(true))
-        }
-        if false_word(s) {
-            return Ok(Boolean(false))
-        }
+    match take value {
+        Some(take v) => Ok(take v),
+        None => if tag == Default {
+            Ok(Text(string.from(s)))
+        } else {
+            Error(Syntax(at))
+        },
     }
-    if tag == Default || tag == IntTag {
-        let radix = integer_base(s)
-        if radix != 0 {
-            let first = byte(s, 0)
-            if radix == 10 && first != b'+' && byte(s, sign_width(s)) != b'0' {
-                return Ok(Integer(string.from(s)))
-            }
-            return Ok(Integer(canonical_integer(s, radix)))
-        }
-    }
-    if tag == Default || tag == FloatTag {
-        if let Some(bits) = yaml_float(s) {
-            return Ok(Float(bits))
-        }
-    }
-    if tag == Default {
-        Ok(Text(string.from(s)))
+}
+
+fn null(s: String) -> Option[Value] {
+    if s == "" || null_word(s) {
+        Some(Null)
     } else {
-        Error(Syntax(at))
+        None
+    }
+}
+
+fn boolean(s: String) -> Option[Value] {
+    if true_word(s) {
+        Some(Boolean(true))
+    } else if false_word(s) {
+        Some(Boolean(false))
+    } else {
+        None
+    }
+}
+
+fn number(s: String) -> Option[Value] {
+    let width = sign_width(s)
+    let whole_end = digits_end(s, width)
+    if whole_end > width && whole_end == string.byte_len(s) {
+        return integer(s, 10)
+    }
+    if byte(s, 0) == b'0' && (byte(s, 1) == b'x' || byte(s, 1) == b'o') {
+        return integer(s, integer_base(s))
+    }
+    floating(float_after(s, width, whole_end))
+}
+
+fn integer(s: String, radix: u32) -> Option[Value] {
+    if radix == 0 {
+        return None
+    }
+    if radix == 10 && byte(s, 0) != b'+' && byte(s, sign_width(s)) != b'0' {
+        return Some(Integer(string.from(s)))
+    }
+    Some(Integer(canonical_integer(s, radix)))
+}
+
+fn floating(bits: Option[u64]) -> Option[Value] {
+    match bits {
+        Some(v) => Some(Float(v)),
+        None => None,
     }
 }
 
@@ -265,14 +299,14 @@ fn quote_break(
     break_line(s, mut p)
     let mut empty = 0u64
     loop {
-        horizontal(s, mut p)
+        p.at = p.line.head
         if !line_break(byte(s, p.at)) {
             break
         }
         empty += 1
         break_line(s, mut p)
     }
-    if marker(s, p, b'-') || marker(s, p, b'.') || space_indent(s, p.line) < floor {
+    if marker(s, p, b'-') || marker(s, p, b'.') || p.line.indent < floor {
         return Error(Syntax(p.at))
     }
     if empty != 0 {
@@ -283,68 +317,176 @@ fn quote_break(
     Ok(())
 }
 
-fn escaped_char(s: String, mut p: Reader) -> Result[char, Error] {
-    let start = p.at
-    let b = byte(s, p.at)
-    p.at += 1
-    let width = match b {
-        b'x' => 2u64,
-        b'u' => 4u64,
-        b'U' => 8u64,
-        _ => 0u64,
+const NO_ESCAPE: u32 = 0xffffffff
+
+// The character each escape letter without digits stands for.
+const ESCAPES: Inline[u32, 256] = escapes()
+
+fn escapes() -> Inline[u32, 256] {
+    let mut table: Inline[u32, 256] = [NO_ESCAPE; 256]
+    for b in b" \"/\\" {
+        table[int.widen(b)] = int.widen(b)
     }
-    let cp = if width != 0 {
-        let mut cp = 0u32
-        let end = p.at + width
-        while p.at < end {
-            let Some(digit) = int.ascii_digit(byte(s, p.at), 16) else {
-                return Error(Syntax(p.at))
+    table[int.widen(b'0')] = 0
+    table[int.widen(b'a')] = 7
+    table[int.widen(b'b')] = 8
+    table[int.widen(b't')] = 9
+    table[int.widen(b'\t')] = 9
+    table[int.widen(b'n')] = 10
+    table[int.widen(b'v')] = 11
+    table[int.widen(b'f')] = 12
+    table[int.widen(b'r')] = 13
+    table[int.widen(b'e')] = 27
+    table[int.widen(b'N')] = 0x85
+    table[int.widen(b'_')] = 0xa0
+    table[int.widen(b'L')] = 0x2028
+    table[int.widen(b'P')] = 0x2029
+    table
+}
+
+// The character of the escape whose letter is at start, and where the escape ends.
+fn escape(raw: Bytes, start: u64) -> Result[(char, u64), Error] {
+    let n = list.len(raw)
+    if start == n {
+        return Error(Syntax(start))
+    }
+    let b = raw[start]
+    let mut at = start + 1
+    let mut cp = ESCAPES[int.widen(b)]
+    if cp == NO_ESCAPE {
+        let end = match b {
+            b'x' => at + 2,
+            b'u' => at + 4,
+            b'U' => at + 8,
+            _ => return Error(Syntax(start)),
+        }
+        cp = 0
+        while at < end {
+            if at == n {
+                return Error(Syntax(at))
+            }
+            let Some(digit) = int.ascii_digit(raw[at], 16) else {
+                return Error(Syntax(at))
             }
             cp = (cp << 4) | int.widen(digit)
-            p.at += 1
-        }
-        cp
-    } else {
-        match b {
-            b'0' => 0,
-            b'a' => 7,
-            b'b' => 8,
-            b't' => 9,
-            b'\t' => 9,
-            b'n' => 10,
-            b'v' => 11,
-            b'f' => 12,
-            b'r' => 13,
-            b'e' => 27,
-            _ if b == b' ' || b == b'"' || b == b'/' || b == b'\\' => int.widen(b),
-            b'N' => 0x85,
-            b'_' => 0xa0,
-            b'L' => 0x2028,
-            b'P' => 0x2029,
-            _ => return Error(Syntax(start)),
+            at += 1
         }
     }
     if let Some(c) = char.from_u32(cp) {
-        Ok(c)
+        Ok((c, at))
     } else {
         Error(Syntax(start))
     }
+}
+
+// Where the quoted scalar at start ends and how long its text is, or None when it does
+// not end on its line. An escaped line break is stepped over, and leaves the text unmeasured.
+fn quote_end(raw: Bytes, n: u64, start: u64) -> Option[(u64, Body)] {
+    let quote = raw[start]
+    let escape_mark = if quote == b'"' {
+        b'\\'
+    } else {
+        quote
+    }
+    let mut at = start + 1
+    // The source bytes of its escapes, and the text bytes they stand for.
+    let mut escaped = 0u64
+    let mut decoded = 0u64
+    let mut measured = true
+    while at < n {
+        let mut b = raw[at]
+        if b != quote && b != escape_mark && b != b'\n' && b != b'\r' {
+            at = list.find_byte4(raw, at, n, quote, escape_mark, 13, 10)?
+            b = raw[at]
+        }
+        if b == quote {
+            if quote == b'\'' && at + 1 < n && raw[at + 1] == quote {
+                escaped += 2
+                decoded += 1
+                at += 2
+                continue
+            }
+            let body = if !measured {
+                Unmeasured
+            } else if escaped == 0 {
+                Verbatim
+            } else {
+                Decoded(at - start - 1 - escaped + decoded)
+            }
+            return Some((at + 1, body))
+        }
+        if b == b'\n' || b == b'\r' {
+            return None
+        }
+        if !measured || at + 1 == n {
+            measured = false
+            at += 2
+            continue
+        }
+        let cp = ESCAPES[int.widen(raw[at + 1])]
+        if cp != NO_ESCAPE {
+            escaped += 2
+            decoded += if cp < 0x80 {
+                1
+            } else if cp < 0x800 {
+                2
+            } else {
+                3
+            }
+            at += 2
+        } else if let Ok((c, end)) = escape(raw, at + 1) {
+            escaped += end - at
+            decoded += char.utf8_len(c)
+            at = end
+        } else {
+            measured = false
+            at += 2
+        }
+    }
+    None
 }
 
 fn quoted(s: String, mut p: Reader, floor: u64, single_line: bool) -> Result[String, Error] {
     let raw = string.as_bytes(s)
     let n = list.len(raw)
     let quote = raw[p.at]
-    let escape = if quote == b'"' {
+    let escape_mark = if quote == b'"' {
         b'\\'
     } else {
         quote
     }
+    let (close, body) = if p.ahead.at == p.at {
+        (p.ahead.close, p.ahead.body)
+    } else {
+        (p.at, Unmeasured)
+    }
     p.at += 1
-    let mut out = string.new()
+    let mut out = match body {
+        Verbatim => {
+            let text = string.slice(s, p.at, close - 1)
+            p.at = close
+            return Ok(string.from(text))
+        },
+        Decoded(length) => string.with_capacity(length),
+        Unmeasured => string.new(),
+    }
     while p.at < n {
-        let start = p.at
-        let b = raw[start]
+        let mut b = raw[p.at]
+        if b != quote && b != escape_mark && b != b'\n' && b != b'\r' {
+            let start = p.at
+            p.at = option.unwrap_or(list.find_byte4(raw, start, n, quote, escape_mark, 13, 10), n)
+            let mut end = p.at
+            b = byte(s, end)
+            if b == b'\n' || b == b'\r' {
+                while end > start && white(raw[end - 1]) {
+                    end -= 1
+                }
+            }
+            string.push(mut out, string.slice(s, start, end))
+            if p.at == n {
+                break
+            }
+        }
         if b == quote {
             p.at += 1
             if quote != b'\'' || byte(s, p.at) != quote {
@@ -352,32 +494,21 @@ fn quoted(s: String, mut p: Reader, floor: u64, single_line: bool) -> Result[Str
             }
             p.at += 1
             string.push_char(mut out, '\'')
-        } else if quote == b'"' && b == b'\\' {
-            p.at += 1
-            if line_break(byte(s, p.at)) {
-                if single_line {
-                    return Error(Syntax(p.at))
-                }
-                quote_break(s, mut p, mut out, floor, true)?
-            } else {
-                let c = escaped_char(s, mut p)?
-                string.push_char(mut out, c)
-            }
-        } else if line_break(b) {
-            if single_line {
-                return Error(Syntax(p.at))
-            }
-            quote_break(s, mut p, mut out, floor, false)?
-        } else {
-            p.at = option.unwrap_or(list.find_byte4(raw, start, n, quote, escape, 13, 10), n)
-            let mut end = p.at
-            if end < n && line_break(raw[end]) {
-                while end > start && white(raw[end - 1]) {
-                    end -= 1
-                }
-            }
-            string.push(mut out, string.slice(s, start, end))
+            continue
         }
+        if b == b'\\' && !line_break(byte(s, p.at + 1)) {
+            let (c, end) = escape(raw, p.at + 1)?
+            p.at = end
+            string.push_char(mut out, c)
+            continue
+        }
+        if b == b'\\' {
+            p.at += 1
+        }
+        if single_line {
+            return Error(Syntax(p.at))
+        }
+        quote_break(s, mut p, mut out, floor, b == b'\\')?
     }
     Error(Syntax(p.at))
 }
@@ -386,21 +517,44 @@ const BLOCK_STOP: u8 = 1
 
 const FLOW_STOP: u8 = 2
 
-const SCALAR_STOPS: Inline[u8, 256] = scalar_stops()
+// A plain scalar never starts with this byte.
+const NOT_PLAIN: u8 = 4
+
+// A plain scalar that starts with this byte, or is empty, may be more than text.
+const MAY_BE_TYPED: u8 = 8
+
+const BYTES: Inline[u8, 256] = byte_classes()
 
 // The bytes a plain scalar has to look at: line breaks, `:`, `#`, the first byte of a byte
 // order mark and, in a flow collection, its punctuation.
-fn scalar_stops() -> Inline[u8, 256] {
-    let mut stops: Inline[u8, 256] = [0; 256]
+fn byte_classes() -> Inline[u8, 256] {
+    let mut classes: Inline[u8, 256] = [0; 256]
     for b in 0u8 ..= 255 {
-        let i: u64 = int.widen(b)
+        let mut class = 0u8
         if line_break(b) || b == b':' || b == b'#' || b == 0xef {
-            stops[i] = BLOCK_STOP | FLOW_STOP
+            class = BLOCK_STOP | FLOW_STOP
         } else if flow_punctuation(b) {
-            stops[i] = FLOW_STOP
+            class = FLOW_STOP
         }
+        match b {
+            b'#' | b'@' | b'`' | b'|' | b'>' | b'%' | b'!' | b'&' => {
+                class = class | NOT_PLAIN
+            },
+            b'~' | b'n' | b'N' | b't' | b'T' | b'f' | b'F' | b'+' | b'-' | b'.' => {
+                class = class | MAY_BE_TYPED
+            },
+            _ => {
+                if separated(b) || flow_punctuation(b) {
+                    class = class | NOT_PLAIN
+                } else if int.is_ascii_digit(b) {
+                    class = class | MAY_BE_TYPED
+                }
+            },
+        }
+        classes[int.widen(b)] = class
     }
-    stops
+    classes[0] = classes[0] | MAY_BE_TYPED
+    classes
 }
 
 // The next byte at or after start that may end a plain scalar.
@@ -428,125 +582,134 @@ fn scalar_end(raw: Bytes, start: u64, stop: u8) -> u64 {
         }
         at += 32
     }
-    while at < n && SCALAR_STOPS[int.widen(raw[at])] & stop == 0 {
+    while at < n && BYTES[int.widen(raw[at])] & stop == 0 {
         at += 1
     }
     at
 }
 
-// Reads a plain scalar and gives its folded text, or None when it is the source up to p.at.
-fn plain(s: String, mut p: Reader, floor: u64, mode: Mode) -> Result[Option[String], Error] {
+// Reads a plain scalar.
+fn plain(s: String, mut p: Reader, floor: u64, mode: Mode, tag: Tag) -> Result[Value, Error] {
     let start = p.at
     let first = byte(s, start)
     let flow = mode == Flow
-    if first == b'#'
-        || separated(first)
-        || flow_punctuation(first)
-        || first == b'@'
-        || first == 96
-        || first == b'|'
-        || first == b'>'
-        || first == b'%'
-        || first == b'!'
-        || first == b'&'
+    if BYTES[int.widen(first)] & NOT_PLAIN != 0
         || (
             (first == b'-' || first == b'?' || first == b':')
                 && (separated(byte(s, start + 1)) || (flow && flow_punctuation(byte(s, start + 1))))
         ) {
         return Error(Syntax(start))
     }
+    let end = plain_line(s, mut p, mode)?
+    if mode == Key || !line_break(byte(s, p.at)) {
+        p.at = end
+        return resolve_span(string.slice(s, start, end), tag, start)
+    }
+    let Some(empty) = continuation(s, mut p, floor, flow) else {
+        p.at = end
+        return resolve_span(string.slice(s, start, end), tag, start)
+    }
+    let mut out = string.new()
+    string.push(mut out, string.slice(s, start, end))
+    fold(mut out, empty)
+    loop {
+        let segment = p.at
+        let end = plain_line(s, mut p, mode)?
+        string.push(mut out, string.slice(s, segment, end))
+        if !line_break(byte(s, p.at)) {
+            p.at = end
+            break
+        }
+        let Some(empty) = continuation(s, mut p, floor, flow) else {
+            p.at = end
+            break
+        }
+        fold(mut out, empty)
+    }
+    resolve(take out, true, tag, start)
+}
+
+fn fold(mut out: String, empty: u64) {
+    if empty == 0 {
+        string.push_char(mut out, ' ')
+    } else {
+        append_breaks(mut out, empty)
+    }
+}
+
+// Moves to what ends a plain scalar on this line and gives the end of its text.
+fn plain_line(s: String, mut p: Reader, mode: Mode) -> Result[u64, Error] {
     let raw = string.as_bytes(s)
     let n = list.len(raw)
+    let segment = p.at
+    let flow = mode == Flow
     let stop = if flow {
         FLOW_STOP
     } else {
         BLOCK_STOP
     }
-    let mut out = string.new()
-    loop {
-        let segment = p.at
-        loop {
-            let at = scalar_end(raw, p.at, stop)
-            p.at = at
-            if at == n || line_break(raw[at]) {
-                break
-            }
-            let b = raw[at]
-            if is_bom(s, p.at) {
-                return Error(InvalidCharacter(p.at))
-            }
-            if (
-                b == b':'
-                    && (mode == Key && indicator(s, p.at, b':') || flow && flow_colon(s, p.at))
-            )
-                || (flow && flow_punctuation(b)) {
-                break
-            }
-            if b == b'#' && p.at > segment && white(byte(s, p.at - 1)) {
-                break
-            }
-            if b == b':' && mode == Block && indicator(s, p.at, b':') {
-                return Error(Syntax(p.at))
-            }
-            p.at += 1
-        }
-        let mut end = p.at
-        while end > segment && white(raw[end - 1]) {
-            end -= 1
-        }
-        if mode == Key || !line_break(byte(s, p.at)) {
-            p.at = end
-            if segment == start {
-                return Ok(None)
-            }
-            string.push(mut out, string.slice(s, segment, end))
-            break
-        }
-        let previous = p.at
-        let previous_line = p.line
-        let mut empty = 0u64
-        break_line(s, mut p)
-        loop {
-            let mut indent = 0u64
-            while byte(s, p.at) == b' ' {
-                p.at += 1
-                indent += 1
-            }
-            horizontal(s, mut p)
-            if !line_break(byte(s, p.at)) {
-                let next = byte(s, p.at)
-                if next == 0
-                    || next == b'#'
-                    || indent < floor
-                    || boundary(s, p)
-                    || (flow && (flow_punctuation(next) || flow_colon(s, p.at)))
-                    || (
-                        !flow && (pair_here(s, mut p) || (indent == 0 && indicator(s, p.at, b'-')))
-                    ) {
-                    p.at = previous
-                    p.line = previous_line
-                }
-                break
-            }
-            empty += 1
-            break_line(s, mut p)
-        }
-        if p.at == previous {
-            p.at = end
-            if segment == start {
-                return Ok(None)
-            }
-            string.push(mut out, string.slice(s, segment, end))
-            break
-        }
-        string.push(mut out, string.slice(s, segment, end))
-        if empty == 0 {
-            string.push_char(mut out, ' ')
-        } else {
-            append_breaks(mut out, empty)
-        }
+    let mut at = if !flow && p.ahead.at == segment {
+        p.ahead.stop
+    } else {
+        scalar_end(raw, segment, stop)
     }
-    Ok(Some(take out))
+    while at < n {
+        let b = raw[at]
+        if b == b'\n' || b == b'\r' {
+            break
+        }
+        if b == 0xef && is_bom(s, at) {
+            return Error(InvalidCharacter(at))
+        }
+        if b == b':' {
+            if flow && flow_colon(s, at) {
+                break
+            }
+            if !flow && separated(byte(s, at + 1)) {
+                if mode == Key {
+                    break
+                }
+                return Error(Syntax(at))
+            }
+        } else if flow && flow_punctuation(b) {
+            break
+        } else if b == b'#' && at > segment && white(raw[at - 1]) {
+            break
+        }
+        at = scalar_end(raw, at + 1, stop)
+    }
+    p.at = at
+    while at > segment && white(raw[at - 1]) {
+        at -= 1
+    }
+    Ok(at)
+}
+
+// Moves from the line break after a plain scalar's line to where the scalar goes on and
+// gives the number of empty lines between, or stays when the scalar ends there.
+fn continuation(s: String, mut p: Reader, floor: u64, flow: bool) -> Option[u64] {
+    let previous = p.at
+    let previous_line = p.line
+    let mut empty = 0u64
+    break_line(s, mut p)
+    while line_break(byte(s, p.line.head)) {
+        empty += 1
+        p.at = p.line.head
+        break_line(s, mut p)
+    }
+    p.at = p.line.head
+    let next = byte(s, p.at)
+    if p.line.indent < floor
+        || next == 0
+        || next == b'#'
+        || boundary(s, p)
+        || (flow && (flow_punctuation(next) || flow_colon(s, p.at)))
+        || (!flow && (pair_here(s, mut p) || (p.line.indent == 0 && indicator(s, p.at, b'-')))) {
+        p.at = previous
+        p.line = previous_line
+        return None
+    }
+    Some(empty)
 }
 
 fn block_scalar(s: String, mut p: Reader, floor: u64) -> Result[String, Error] {
@@ -579,11 +742,8 @@ fn block_scalar(s: String, mut p: Reader, floor: u64) -> Result[String, Error] {
     let mut was_indented = false
     while p.at < string.byte_len(s) && !boundary(s, p) {
         let start = p.at
-        let mut end_indent = start
-        while byte(s, end_indent) == b' ' {
-            end_indent += 1
-        }
-        let indent = end_indent - start
+        let indent = p.line.indent
+        let end_indent = start + indent
         let first = byte(s, end_indent)
         let blank = line_break(first) || end_indent == string.byte_len(s)
         if first == b'\t' && (indent < floor || indent < width) {
