@@ -120,7 +120,7 @@ fn supply(mut s: Stream, chunk: Bytes) -> Result[List[Event], Error] {
         return Ok(take out)
     }
     let size = list.len(s.core.input)
-    while let Some(Whole(take event)) = available(mut s, false)? {
+    while let Some(take event) = available(mut s)? {
         // Large batches otherwise copy the event vector repeatedly. Use
         // the first 32 events as a density sample. The hint is bounded
         // independently of the input limit and never required to succeed.
@@ -140,20 +140,9 @@ fn supply(mut s: Stream, chunk: Bytes) -> Result[List[Event], Error] {
     Ok(take out)
 }
 
-fn whole(take event: Option[Event]) -> Option[Found] {
-    match event {
-        Some(take e) => Some(Whole(take e)),
-        None => None,
-    }
-}
-
-fn available(mut s: Stream, hold: bool) -> Result[Option[Found], Error] {
+fn available(mut s: Stream) -> Result[Option[Event], Error] {
     if s.core.empty_end {
-        if hold {
-            s.core.empty_end = false
-            return Ok(Some(Whole(end_tag(mut s.core, true)?)))
-        }
-        return Ok(whole(pull(mut s.core)?))
+        return pull(mut s.core)
     }
     let width = unit_width(s.core.enc)
     while list.len(s.core.input) - s.core.at >= width {
@@ -164,10 +153,7 @@ fn available(mut s: Stream, hold: bool) -> Result[Option[Found], Error] {
                 if end == s.core.at {
                     return Ok(None)
                 }
-                if hold && hold_characters(mut s.core, end) {
-                    return Ok(Some(Standing(Characters)))
-                }
-                return Ok(Some(Whole(Text(character_data(mut s.core, end)?))))
+                return Ok(Some(Text(character_data(mut s.core, end)?)))
             }
             if !white(mut s.core)? {
                 return Error(Syntax)
@@ -178,8 +164,9 @@ fn available(mut s: Stream, hold: bool) -> Result[Option[Found], Error] {
         // is not tried again and long tags in small chunks stay linear.
         if s.cursor == 0 {
             if let InRoot = s.core.phase {
-                if let Some(take found) = quick(mut s.core, hold) {
-                    return Ok(Some(take found))
+                let mut event: Option[Event] = None
+                if let Some(_) = quick(mut s.core, false, mut event) {
+                    return Ok(take event)
                 }
             }
         }
@@ -203,13 +190,13 @@ fn available(mut s: Stream, hold: bool) -> Result[Option[Found], Error] {
         if kind == 47 {
             if let InRoot = s.core.phase {
                 advance(mut s.core, 2 * width)?
-                return Ok(Some(Whole(end_tag(mut s.core, false)?)))
+                return Ok(Some(end_tag(mut s.core, false)?))
             }
         } else if kind != 33 && kind != 63 {
             advance(mut s.core, width)?
-            return Ok(Some(Whole(start_tag(mut s.core)?)))
+            return Ok(Some(start_tag(mut s.core)?))
         }
-        return Ok(whole(pull(mut s.core)?))
+        return pull(mut s.core)
     }
     Ok(None)
 }

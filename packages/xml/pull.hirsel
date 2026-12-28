@@ -130,7 +130,7 @@ fn new_parser(take input: Bytes, limits: Limits) -> Parser {
         names_bytes: 0,
         serials: 0,
         stamp: 0,
-        held: Held(name: None, id: 0, cells: list.new(), text: "", room: 0),
+        held: Held(name: None, id: 0, open: false, cells: list.new(), text: "", room: 0),
     )
 }
 
@@ -889,8 +889,9 @@ fn pull(mut p: Parser) -> Result[Option[Event], Error] {
         return Ok(Some(end_tag(mut p, true)?))
     }
     if let InRoot = p.phase {
-        if let Some(Whole(take event)) = quick(mut p, false) {
-            return Ok(Some(take event))
+        let mut event: Option[Event] = None
+        if let Some(_) = quick(mut p, false, mut event) {
+            return Ok(take event)
         }
     } else {
         let _ = white(mut p)?

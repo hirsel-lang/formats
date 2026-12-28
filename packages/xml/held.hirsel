@@ -9,17 +9,16 @@ type Cell {
 }
 
 /// The current token. Its text is reused, so a step that needs no more room
-/// than an earlier one allocates nothing.
+/// than an earlier one allocates nothing. An Opened token's name is the top of
+/// the stack of open elements.
 type Held {
     name: Option[Rc[Name]],
     id: u64,
+    open: bool,
     cells: List[Cell],
     text: String,
     room: u64
 }
-
-/// A token in place, or an event the general path read.
-type Found = Standing(Token) | Whole(Event)
 
 /// Give a stream another part of the document, to be read with `step`.
 pub fn give(mut parser: Stream, chunk: Bytes) -> Result[(), Error] {
@@ -51,7 +50,10 @@ pub fn step(mut parser: Stream) -> Result[Option[Token], Error] {
     if let Failed = parser.core.phase {
         return Error(ParserFailed)
     }
-    let token = held_step(mut parser)
+    if let Some(token) = common_step(mut parser) {
+        return Ok(Some(token))
+    }
+    let token = general_step(mut parser)
     match token {
         Error(_) => {
             parser.core.phase = Failed
@@ -66,6 +68,9 @@ pub fn step(mut parser: Stream) -> Result[Option[Token], Error] {
 
 /// The element name of an Opened or Closed token.
 pub fn token_name(parser: Stream) -> View[Name] in parser {
+    if parser.core.held.open {
+        return view parser.core.stack[list.len(parser.core.stack) - 1].name
+    }
     match parser.core.held.name {
         Some(name) => view name,
         None => fail("the token has no name"),
@@ -103,24 +108,59 @@ pub fn attribute_value(parser: Stream, at: u64) -> View[String] in parser {
     string.slice(parser.core.held.text, cell.from, cell.to)
 }
 
-fn held_step(mut s: Stream) -> Result[Option[Token], Error] {
+fn general_step(mut s: Stream) -> Result[Option[Token], Error] {
     let found = if s.ended {
-        whole(pull(mut s.core)?)
+        pull(mut s.core)?
     } else if s.detected {
-        available(mut s, true)?
+        available(mut s)?
     } else {
         None
     }
-    match found {
-        Some(Standing(token)) => Ok(Some(token)),
-        Some(Whole(take event)) => Ok(Some(hold(mut s.core, take event)?)),
-        None => {
-            if s.detected && !s.ended {
-                settle(mut s)?
-            }
-            Ok(None)
-        },
+    if let Some(take event) = found {
+        return Ok(Some(hold(mut s.core, take event)?))
     }
+    if s.detected && !s.ended {
+        settle(mut s)?
+    }
+    Ok(None)
+}
+
+/// The next token when it is a common one inside the root and all there. None
+/// leaves the stream as it was, for the general step to read.
+fn common_step(mut s: Stream) -> Option[Token] {
+    // A resumed search belongs to a token that was incomplete before.
+    if s.cursor != 0 {
+        return None
+    }
+    let InRoot = s.core.phase else {
+        return None
+    }
+    if s.core.empty_end {
+        s.core.empty_end = false
+        let Frame(name: take name, scope: scope) = option.unwrap(list.pop(mut s.core.stack))
+        leave(mut s.core, scope)
+        if list.len(s.core.stack) == 0 {
+            s.core.phase = AfterRoot
+        }
+        s.core.held.name = Some(take name)
+        s.core.held.open = false
+        return Some(Closed)
+    }
+    let at = s.core.at
+    let size = list.len(s.core.input)
+    if at == size {
+        return None
+    }
+    if s.core.input[at] == b'<' {
+        let mut unused: Option[Event] = None
+        return quick(mut s.core, true, mut unused)
+    }
+    // Text up to a tag is complete. What the input ends in is not known yet.
+    let end = list.find_byte(s.core.input, at, size, 60)?
+    if hold_characters(mut s.core, end) {
+        return Some(Characters)
+    }
+    None
 }
 
 /// Empty the text and give it room, returning a refusal as an error.
@@ -150,7 +190,7 @@ fn hold_text(mut held: Held, value: String) -> Result[(), Error] {
 fn hold(mut p: Parser, take event: Event) -> Result[Token, Error] {
     match event {
         Start(take node) => {
-            let Element(name: take name, attributes: take attributes) = take node
+            let Element(name: _, attributes: take attributes) = take node
             let mut size = 0u64
             for a in attributes {
                 size += string.byte_len(a.value)
@@ -174,11 +214,12 @@ fn hold(mut p: Parser, take event: Event) -> Result[Token, Error] {
             }
             p.held.id = p.serials
             p.serials += 1
-            p.held.name = Some(take name)
+            p.held.open = true
             Ok(Opened)
         },
         End(take name) => {
             p.held.name = Some(take name)
+            p.held.open = false
             Ok(Closed)
         },
         Text(value) => {
@@ -202,6 +243,7 @@ fn hold(mut p: Parser, take event: Event) -> Result[Token, Error] {
                 ))
                     ?=> Resources,
             )
+            p.held.open = false
             Ok(Instructed)
         },
     }

@@ -44,7 +44,9 @@ const NAME_LOW: Inline[u8, 16] = [10, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 4,
 
 const NAME_HIGH: Inline[u8, 16] = [0, 0, 1, 2, 4, 8, 4, 2, 0, 0, 0, 0, 0, 0, 0, 0]
 
-fn quick(mut p: Parser, hold: bool) -> Option[Found] {
+/// Read a common tag, or leave the parser as it was. The token is held in
+/// place, or else its event is put in `out`.
+fn quick(mut p: Parser, hold: bool, mut out: Option[Event]) -> Option[Token] {
     match p.enc {
         Utf8 => {},
         Utf8Bom => {},
@@ -59,14 +61,14 @@ fn quick(mut p: Parser, hold: bool) -> Option[Found] {
         return None
     }
     match p.input[p.at + 1] {
-        b'/' => quick_end(mut p, hold),
+        b'/' => quick_end(mut p, hold, mut out),
         b'!' => None,
         b'?' => None,
-        _ => quick_start(mut p, hold),
+        _ => quick_start(mut p, hold, mut out),
     }
 }
 
-fn quick_end(mut p: Parser, hold: bool) -> Option[Found] {
+fn quick_end(mut p: Parser, hold: bool, mut out: Option[Event]) -> Option[Token] {
     let depth = list.len(p.stack)
     if depth == 0 {
         return None
@@ -93,9 +95,11 @@ fn quick_end(mut p: Parser, hold: bool) -> Option[Found] {
     }
     if hold {
         p.held.name = Some(take name)
-        return Some(Standing(Closed))
+        p.held.open = false
+    } else {
+        out = Some(End(take name))
     }
-    Some(Whole(End(take name)))
+    Some(Closed)
 }
 
 fn quick_name_start(byte: u8) -> bool {
@@ -175,7 +179,7 @@ fn quick_value(input: Bytes, from: u64, quote_byte: u8) -> Option[(u64, bool, bo
     None
 }
 
-fn quick_start(mut p: Parser, hold: bool) -> Option[Found] {
+fn quick_start(mut p: Parser, hold: bool, mut out: Option[Event]) -> Option[Token] {
     let depth = list.len(p.stack)
     let limit = p.limits.max_name_bytes
     let from = p.at + 1
@@ -317,16 +321,18 @@ fn quick_start(mut p: Parser, hold: bool) -> Option[Found] {
             return None
         }
     }
-    list.push(mut p.stack, Frame(name: rc.share(name), scope: list.len(p.bindings)))
+    let scope = list.len(p.bindings)
+    if hold {
+        p.held.id = id
+        p.held.open = true
+    } else {
+        out = Some(Start(Element(name: rc.share(name), attributes: take attributes)))
+    }
+    list.push(mut p.stack, Frame(name: take name, scope: scope))
     p.steps -= cost
     p.at = at
     p.empty_end = empty
-    if hold {
-        p.held.name = Some(take name)
-        p.held.id = id
-        return Some(Standing(Opened))
-    }
-    Some(Whole(Start(Element(name: take name, attributes: take attributes))))
+    Some(Opened)
 }
 
 /// The names and values of the scanned attributes, held in place.
