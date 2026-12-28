@@ -64,7 +64,12 @@ fn unpack_index(archive: Bytes) -> Result[Bytes, Error] {
     }
     let decoded: Result[Result[Bytes, std.flate.Error], Capacity] = bound bytes (5 * MAX_DATABASE) {
         let mut raw: Bytes = list.new()
-        match std.flate.decode(mut raw, std.flate.Zlib, list.slice(archive, 4, 4 + size), MAX_DATABASE) {
+        match std.flate.decode(
+            mut raw,
+            std.flate.Zlib,
+            list.slice(archive, 4, 4 + size),
+            MAX_DATABASE,
+        ) {
             Ok(()) => Ok(take raw),
             Error(e) => Error(e),
         }
@@ -82,7 +87,12 @@ fn unpack_block(archive: Bytes, at: u64, size: u64) -> Result[Bytes, Error] {
     }
     let decoded: Result[Result[Bytes, std.flate.Error], Capacity] = bound bytes (5 * MAX_RECORD) {
         let mut raw: Bytes = list.new()
-        match std.flate.decode(mut raw, std.flate.Zlib, list.slice(archive, at, at + size), MAX_DATABASE) {
+        match std.flate.decode(
+            mut raw,
+            std.flate.Zlib,
+            list.slice(archive, at, at + size),
+            MAX_DATABASE,
+        ) {
             Ok(()) => Ok(take raw),
             Error(e) => Error(e),
         }

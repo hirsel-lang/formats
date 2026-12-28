@@ -141,7 +141,10 @@ fn repack(data: Bytes) -> Result[Bytes, String] {
     let mut names_end = old_base
     for i in 0 .. count {
         let row = 4 + i * 16
-        names_end = order.max(names_end, old_base + int.widen(word32(data, row)) + int.widen(word32(data, row + 4)))
+        names_end = order.max(
+            names_end,
+            old_base + int.widen(word32(data, row)) + int.widen(word32(data, row + 4)),
+        )
     }
     let names = list.slice(data, old_base, names_end)
     let mut records: List[Bytes] = []
@@ -168,7 +171,10 @@ fn repack(data: Bytes) -> Result[Bytes, String] {
                 j
             },
         }
-        list.push(mut rows, (int.widen(word32(data, row)), int.widen(word32(data, row + 4)), record))
+        list.push(
+            mut rows,
+            (int.widen(word32(data, row)), int.widen(word32(data, row + 4)), record),
+        )
     }
     let mut blocks: List[(Bytes, Bytes)] = []
     let mut locations: List[(u64, u64, u64)] = []
@@ -214,7 +220,12 @@ fn repack(data: Bytes) -> Result[Bytes, String] {
         }
         list.extend(mut index, names)
         compressed_index = list.new()
-        std.flate.encode(mut compressed_index, std.flate.Zlib, index, option.unwrap(std.flate.checked_level(9)))
+        std.flate.encode(
+            mut compressed_index,
+            std.flate.Zlib,
+            index,
+            option.unwrap(std.flate.checked_level(9)),
+        )
         index_size = list.len(compressed_index)
     }
     let mut archive: Bytes = list.new()
