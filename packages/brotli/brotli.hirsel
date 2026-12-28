@@ -100,3 +100,59 @@ pub fn decode(mut out: Bytes, data: Bytes, max_output: u64) -> Result[(), Error]
     }
     Ok(())
 }
+
+/// Checked compression quality in `0..=9` (RFC 7932 generic mode, `lgwin = 22`).
+///
+/// Qualities 10 and 11 (Zopfli optimal parsing) are not supported and
+/// `checked_quality` returns `None()` for values above 9.
+pub opaque type Quality: key {
+    value: u8
+}
+
+/// Validates a Brotli compression quality in `0..=9`.
+pub fn checked_quality(value: u8) -> Option[Quality] noalloc {
+    if value <= 9 {
+        Some(Quality(value: value))
+    } else {
+        None()
+    }
+}
+
+/// Returns the numeric quality level (`0..=9`).
+pub fn quality_value(q: Quality) -> u8 noalloc {
+    q.value
+}
+
+/// Resumable RFC 7932 Brotli encoder (`lgwin = 22`, generic mode).
+pub opaque type Encoder: send {
+    state: EncState
+}
+
+/// Creates a new resumable Brotli encoder at the given quality (`0..=9`).
+pub fn encoder(quality: Quality) -> Encoder {
+    Encoder(state: enc_state_new(quality.value))
+}
+
+/// Feeds `input[lo..hi]` into the encoder and writes compressed bytes into
+/// `out`'s spare capacity without reallocating `out`.
+pub fn encode_step(mut e: Encoder, mut out: Bytes, input: Bytes, lo: u64, hi: u64) -> Step {
+    enc_step(mut e.state, mut out, input, lo, hi)
+}
+
+/// Flushes all previously submitted input to a byte-aligned metablock boundary
+/// without ending the stream. Call until `step.stop == Done()`.
+pub fn flush_step(mut e: Encoder, mut out: Bytes) -> Step {
+    enc_flush_step(mut e.state, mut out)
+}
+
+/// Flushes all remaining input and writes the final empty/last metablock.
+/// Call until `step.stop == Done()`.
+pub fn finish_step(mut e: Encoder, mut out: Bytes) -> Step {
+    enc_finish_step(mut e.state, mut out)
+}
+
+/// Encodes one complete RFC 7932 Brotli stream (`lgwin = 22`, generic mode)
+/// from `data` and appends it to `out`.
+pub fn encode(mut out: Bytes, data: Bytes, quality: Quality) {
+    enc_oneshot(mut out, data, quality.value)
+}

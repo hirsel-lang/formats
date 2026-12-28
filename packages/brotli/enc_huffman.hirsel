@@ -1,0 +1,963 @@
+// Bit writer, canonical Huffman encoder, RLE tree encoder, and context map encoder.
+
+type BitWriter: send {
+    pos: u64,
+    acc: u64,
+    bits: u64
+}
+
+fn bw_new(start_pos: u64) -> BitWriter noalloc {
+    BitWriter(pos: start_pos, acc: 0, bits: 0)
+}
+
+fn bw_ensure(mut out: Bytes, pos: u64, need: u64) {
+    let want = pos + need + 16
+    let cur_len = list.len(out)
+    if want > cur_len {
+        let cur_cap = list.capacity(out)
+        if want > cur_cap {
+            let mut next = order.max(cur_cap, 64u64)
+            while next < want {
+                next = order.max(next * 2, want)
+            }
+            list.reserve(mut out, next - cur_len)
+        }
+        let target = order.min(list.capacity(out), order.max(want, cur_len + 65536))
+        let _ = list.fill_within(mut out, target - cur_len, 0u8)
+    }
+}
+
+fn bw_write(mut out: Bytes, mut bw: BitWriter, nbits: u64, val: u64) {
+    if nbits == 0 {
+        return
+    }
+    let total = bw.bits + nbits
+    if total >= 64 {
+        let word = bw.acc | (val << bw.bits)
+        if bw.pos + 16 > list.len(out) {
+            bw_ensure(mut out, bw.pos, 16)
+        }
+        list.set_word_le(mut out, bw.pos, word)
+        bw.pos += 8
+        bw.acc = if bw.bits == 0 {
+            0u64
+        } else {
+            val >> (64 - bw.bits)
+        }
+        bw.bits = total - 64
+    } else {
+        bw.acc = bw.acc | (val << bw.bits)
+        bw.bits = total
+    }
+}
+
+fn bw_bit_pos(bw: BitWriter) -> u64 noalloc {
+    (bw.pos << 3) + bw.bits
+}
+
+fn bw_align(mut out: Bytes, mut bw: BitWriter) {
+    if bw.pos + 16 > list.len(out) {
+        bw_ensure(mut out, bw.pos, 16)
+    }
+    while bw.bits >= 8 {
+        out[bw.pos] = int.truncate(bw.acc & 0xff)
+        bw.pos += 1
+        bw.acc = bw.acc >> 8
+        bw.bits -= 8
+    }
+    if bw.bits > 0 {
+        out[bw.pos] = int.truncate(bw.acc & ((1u64 << bw.bits) - 1))
+        bw.pos += 1
+        bw.acc = 0
+        bw.bits = 0
+    }
+}
+
+fn bw_write_bytes(mut out: Bytes, mut bw: BitWriter, src: Bytes, lo: u64, hi: u64) {
+    bw_align(mut out, mut bw)
+    let len = hi - lo
+    if len == 0 {
+        return
+    }
+    bw_ensure(mut out, bw.pos, len)
+    list.copy_from_slice(mut out, bw.pos, list.slice(src, lo, hi))
+    bw.pos += len
+}
+
+fn bw_finish(mut out: Bytes, mut bw: BitWriter) {
+    bw_align(mut out, mut bw)
+    list.truncate(mut out, bw.pos)
+}
+
+fn enc_log2_floor(n: u64) -> u64 noalloc {
+    if n <= 1 {
+        0u64
+    } else {
+        63 - int.widen(int.leading_zeros(n))
+    }
+}
+
+fn fast_log2(v: u64) -> f64 noalloc {
+    if v < 256 {
+        return FAST_LOG2_256[v]
+    }
+    let shift = enc_log2_floor(v) - 7
+    let m = v >> shift
+    let base: f64 = float.from_int(shift)
+    let frac: f64 = float.from_int(v & ((1u64 << shift) - 1)) / float.from_int(1u64 << shift)
+    let lo = FAST_LOG2_256[m]
+    let hi = if m + 1 < 256 {
+        FAST_LOG2_256[m + 1]
+    } else {
+        8.0
+    }
+    base + lo + frac * (hi - lo)
+}
+
+fn shannon_entropy(counts: List[u32], off: u64, len: u64) -> f64 noalloc {
+    let mut total: u64 = 0
+    let mut sum: f64 = 0.0
+    for i in 0u64 .. len {
+        let c: u64 = int.widen(counts[off + i])
+        if c > 0 {
+            total += c
+            sum += float.from_int(c) * fast_log2(c)
+        }
+    }
+    if total == 0 {
+        0.0
+    } else {
+        float.from_int(total) * fast_log2(total) - sum
+    }
+}
+
+fn bits_entropy(counts: List[u32], off: u64, len: u64) -> f64 noalloc {
+    let mut total: u64 = 0
+    let mut sum: f64 = 0.0
+    let mut nonzeros: u64 = 0
+    for i in 0u64 .. len {
+        let c: u64 = int.widen(counts[off + i])
+        if c > 0 {
+            total += c
+            nonzeros += 1
+            sum += float.from_int(c) * fast_log2(c)
+        }
+    }
+    if nonzeros <= 1 {
+        return 0.0
+    }
+    let mut bits = float.from_int(total) * fast_log2(total) - sum
+    // Small-count correction matching BrotliBitsEntropy.
+    let mut mix: f64 = 0.0
+    for i in 0u64 .. len {
+        let c: u64 = int.widen(counts[off + i])
+        if c > 0 {
+            if c == 1 {
+                mix += 2.0
+            } else if c < 4 {
+                mix += 1.0
+            }
+        }
+    }
+    let min_bits: f64 = float.from_int(total)
+    bits += mix * 0.5
+    if bits < min_bits {
+        min_bits
+    } else {
+        bits
+    }
+}
+
+fn reverse_bits_u16(nbits: u64, code: u64) -> u16 noalloc {
+    let rev8 = bytebuf.as_bytes(REV8)
+    let lo: u64 = int.widen(rev8[code & 0xff])
+    let hi: u64 = int.widen(rev8[(code >> 8) & 0xff])
+    let rev16 = (lo << 8) | hi
+    int.truncate(rev16 >> (16 - nbits))
+}
+
+const SHELL_GAPS: Inline[u64, 6] = [132, 57, 23, 10, 4, 1]
+
+fn set_huff_depth(
+    root: u64,
+    left: List[u32],
+    right: List[u32],
+    max_depth: u64,
+    mut depths: Bytes,
+    depth_off: u64,
+) -> bool noalloc {
+    let mut stack: Inline[u64, 17] = [0xffffffff; 17]
+    let mut level: u64 = 0
+    let mut p = root
+    while true {
+        let l: u64 = int.widen(left[p])
+        let r: u64 = int.widen(right[p])
+        if l != 0xffffffff {
+            level += 1
+            if level > max_depth {
+                return false
+            }
+            stack[level] = r
+            p = l
+            continue
+        } else {
+            depths[depth_off + r] = int.truncate(level)
+        }
+        while level > 0 && stack[level] == 0xffffffff {
+            level -= 1
+        }
+        if stack[level] == 0xffffffff {
+            return true
+        }
+        p = stack[level]
+        stack[level] = 0xffffffff
+    }
+    true
+}
+
+fn create_huffman_tree(
+    counts: List[u32],
+    count_off: u64,
+    length: u64,
+    max_depth: u64,
+    mut depths: Bytes,
+    depth_off: u64,
+) {
+    for i in 0u64 .. length {
+        depths[depth_off + i] = 0u8
+    }
+    let cap = 2 * length + 4
+    let mut t_cnt: List[u32] = list.with_capacity(cap)
+    let mut t_left: List[u32] = list.with_capacity(cap)
+    let mut t_right: List[u32] = list.with_capacity(cap)
+    list.fill(mut t_cnt, cap, 0u32)
+    list.fill(mut t_left, cap, 0xffffffffu32)
+    list.fill(mut t_right, cap, 0xffffffffu32)
+
+    let mut count_limit: u32 = 1
+    while true {
+        let mut n: u64 = 0
+        let mut i = length
+        while i > 0 {
+            i -= 1
+            let c = counts[count_off + i]
+            if c > 0 {
+                t_cnt[n] = if c >= count_limit {
+                    c
+                } else {
+                    count_limit
+                }
+                t_left[n] = 0xffffffffu32
+                t_right[n] = int.truncate(i)
+                n += 1
+            }
+        }
+        if n == 0 {
+            return
+        }
+        if n == 1 {
+            let sym: u64 = int.widen(t_right[0])
+            depths[depth_off + sym] = 1u8
+            return
+        }
+        // Shell sort by (total_count ASC, symbol DESC) matching google/brotli.
+        for g in 0u64 .. 6 {
+            let gap = SHELL_GAPS[g]
+            if gap >= n {
+                continue
+            }
+            let mut k = gap
+            while k < n {
+                let vc = t_cnt[k]
+                let vr = t_right[k]
+                let mut j = k
+                while j >= gap {
+                    let pc = t_cnt[j - gap]
+                    let pr = t_right[j - gap]
+                    let less = vc < pc || (vc == pc && vr > pr)
+                    if !less {
+                        break
+                    }
+                    t_cnt[j] = pc
+                    t_right[j] = pr
+                    j -= gap
+                }
+                t_cnt[j] = vc
+                t_right[j] = vr
+                k += 1
+            }
+        }
+        t_cnt[n] = 0xffffffffu32
+        t_left[n] = 0xffffffffu32
+        t_right[n] = 0xffffffffu32
+        t_cnt[n + 1] = 0xffffffffu32
+        t_left[n + 1] = 0xffffffffu32
+        t_right[n + 1] = 0xffffffffu32
+
+        let mut li: u64 = 0
+        let mut ji: u64 = n + 1
+        let mut rem = n - 1
+        while rem > 0 {
+            let left_idx = if t_cnt[li] <= t_cnt[ji] {
+                let r = li
+                li += 1
+                r
+            } else {
+                let r = ji
+                ji += 1
+                r
+            }
+            let right_idx = if t_cnt[li] <= t_cnt[ji] {
+                let r = li
+                li += 1
+                r
+            } else {
+                let r = ji
+                ji += 1
+                r
+            }
+            let j_end = 2 * n - rem
+            let sum = int.wrapping_add(t_cnt[left_idx], t_cnt[right_idx])
+            t_cnt[j_end] = if sum < t_cnt[left_idx] {
+                0xfffffffeu32
+            } else {
+                sum
+            }
+            t_left[j_end] = int.truncate(left_idx)
+            t_right[j_end] = int.truncate(right_idx)
+            t_cnt[j_end + 1] = 0xffffffffu32
+            t_left[j_end + 1] = 0xffffffffu32
+            t_right[j_end + 1] = 0xffffffffu32
+            rem -= 1
+        }
+        if set_huff_depth(2 * n - 1, t_left, t_right, max_depth, mut depths, depth_off) {
+            return
+        }
+        count_limit = count_limit << 1
+    }
+}
+
+fn convert_bit_depths_to_symbols(
+    depths: Bytes,
+    depth_off: u64,
+    length: u64,
+    mut bits: List[u16],
+    bits_off: u64,
+) noalloc {
+    let mut bl_count: Inline[u64, 16] = [0; 16]
+    let mut next_code: Inline[u64, 16] = [0; 16]
+    for i in 0u64 .. length {
+        let d: u64 = int.widen(depths[depth_off + i])
+        bl_count[d] += 1
+    }
+    bl_count[0] = 0
+    let mut code: u64 = 0
+    for i in 1u64 .. 16 {
+        code = (code + bl_count[i - 1]) << 1
+        next_code[i] = code
+    }
+    for i in 0u64 .. length {
+        let d: u64 = int.widen(depths[depth_off + i])
+        if d > 0 {
+            let c = next_code[d]
+            next_code[d] = c + 1
+            bits[bits_off + i] = reverse_bits_u16(d, c)
+        } else {
+            bits[bits_off + i] = 0u16
+        }
+    }
+}
+
+fn optimize_huffman_counts_for_rle(mut counts: List[u32], off: u64, length_in: u64) {
+    let mut length = length_in
+    let mut nonzero_count: u64 = 0
+    for i in 0u64 .. length {
+        if counts[off + i] != 0 {
+            nonzero_count += 1
+        }
+    }
+    if nonzero_count < 16 {
+        return
+    }
+    while length > 0 && counts[off + length - 1] == 0 {
+        length -= 1
+    }
+    if length == 0 {
+        return
+    }
+    let mut nonzeros: u64 = 0
+    let mut smallest_nonzero: u32 = 1u32 << 30
+    for i in 0u64 .. length {
+        let c = counts[off + i]
+        if c != 0 {
+            nonzeros += 1
+            if c < smallest_nonzero {
+                smallest_nonzero = c
+            }
+        }
+    }
+    if nonzeros < 5 {
+        return
+    }
+    if smallest_nonzero < 4 {
+        let zeros = length - nonzeros
+        if zeros < 6 {
+            for i in 1u64 .. (length - 1) {
+                if counts[off + i - 1] != 0 && counts[off + i] == 0 && counts[off + i + 1] != 0 {
+                    counts[off + i] = 1u32
+                }
+            }
+        }
+    }
+    if nonzeros < 28 {
+        return
+    }
+    let mut good: Bytes = list.with_capacity(length)
+    list.fill(mut good, length, 0u8)
+    let mut symbol = counts[off]
+    let mut step: u64 = 0
+    for i in 0u64 .. (length + 1) {
+        if i == length || counts[off + i] != symbol {
+            if (symbol == 0 && step >= 5) || (symbol != 0 && step >= 7) {
+                for k in 0u64 .. step {
+                    good[i - k - 1] = 1u8
+                }
+            }
+            step = 1
+            if i < length {
+                symbol = counts[off + i]
+            }
+        } else {
+            step += 1
+        }
+    }
+    let streak_limit: u64 = 1240
+    let mut stride: u64 = 0
+    let c0: u64 = int.widen(counts[off])
+    let c1: u64 = int.widen(counts[off + 1])
+    let c2: u64 = int.widen(counts[off + 2])
+    let mut limit: u64 = 256 * (c0 + c1 + c2) / 3 + 420
+    let mut sum: u64 = 0
+    for i in 0u64 .. (length + 1) {
+        let cur_v: u64 = if i < length {
+            int.widen(counts[off + i]) * 256
+        } else {
+            0
+        }
+        let diff_ok = if cur_v >= limit {
+            cur_v - limit < streak_limit
+        } else {
+            limit - cur_v <= streak_limit
+        }
+        let end_streak = i == length || good[i] != 0 || (i > 0 && good[i - 1] != 0) || !diff_ok
+        if end_streak {
+            if stride >= 4 || (stride >= 3 && sum == 0) {
+                let mut avg = (sum + stride / 2) / stride
+                if avg == 0 && sum != 0 {
+                    avg = 1
+                }
+                if sum == 0 {
+                    avg = 0
+                }
+                let avg32: u32 = int.truncate(avg)
+                for k in 0u64 .. stride {
+                    counts[off + i - k - 1] = avg32
+                }
+            }
+            stride = 0
+            sum = 0
+            if i + 2 < length {
+                let a: u64 = int.widen(counts[off + i])
+                let b: u64 = int.widen(counts[off + i + 1])
+                let d: u64 = int.widen(counts[off + i + 2])
+                limit = 256 * (a + b + d) / 3 + 420
+            } else if i < length {
+                limit = 256 * int.widen(counts[off + i])
+            } else {
+                limit = 0
+            }
+        }
+        stride += 1
+        if i < length {
+            sum += int.widen(counts[off + i])
+            if stride >= 4 {
+                limit = (256 * sum + stride / 2) / stride
+            }
+            if stride == 4 {
+                limit += 120
+            }
+        }
+    }
+}
+
+fn reverse_u8_slice(mut v: Bytes, lo_in: u64, hi_in: u64) noalloc {
+    if hi_in <= lo_in + 1 {
+        return
+    }
+    let mut lo = lo_in
+    let mut hi = hi_in - 1
+    while lo < hi {
+        let t = v[lo]
+        v[lo] = v[hi]
+        v[hi] = t
+        lo += 1
+        hi -= 1
+    }
+}
+
+fn write_huff_reps_nonzero(
+    prev_val: u8,
+    value: u8,
+    reps_in: u64,
+    mut tree: Bytes,
+    mut extra: Bytes,
+) {
+    let mut reps = reps_in
+    if prev_val != value {
+        list.push(mut tree, value)
+        list.push(mut extra, 0u8)
+        reps -= 1
+    }
+    if reps == 7 {
+        list.push(mut tree, value)
+        list.push(mut extra, 0u8)
+        reps -= 1
+    }
+    if reps < 3 {
+        for _ in 0u64 .. reps {
+            list.push(mut tree, value)
+            list.push(mut extra, 0u8)
+        }
+    } else {
+        let start = list.len(tree)
+        reps -= 3
+        while true {
+            list.push(mut tree, 16u8)
+            list.push(mut extra, int.truncate(reps & 3))
+            reps = reps >> 2
+            if reps == 0 {
+                break
+            }
+            reps -= 1
+        }
+        let end = list.len(tree)
+        reverse_u8_slice(mut tree, start, end)
+        reverse_u8_slice(mut extra, start, end)
+    }
+}
+
+fn write_huff_reps_zeros(reps_in: u64, mut tree: Bytes, mut extra: Bytes) {
+    let mut reps = reps_in
+    if reps == 11 {
+        list.push(mut tree, 0u8)
+        list.push(mut extra, 0u8)
+        reps -= 1
+    }
+    if reps < 3 {
+        for _ in 0u64 .. reps {
+            list.push(mut tree, 0u8)
+            list.push(mut extra, 0u8)
+        }
+    } else {
+        let start = list.len(tree)
+        reps -= 3
+        while true {
+            list.push(mut tree, 17u8)
+            list.push(mut extra, int.truncate(reps & 7))
+            reps = reps >> 3
+            if reps == 0 {
+                break
+            }
+            reps -= 1
+        }
+        let end = list.len(tree)
+        reverse_u8_slice(mut tree, start, end)
+        reverse_u8_slice(mut extra, start, end)
+    }
+}
+
+fn store_huffman_tree_complex(
+    depths: Bytes,
+    depth_off: u64,
+    length: u64,
+    mut out: Bytes,
+    mut bw: BitWriter,
+) {
+    let mut new_len = length
+    while new_len > 0 && depths[depth_off + new_len - 1] == 0 {
+        new_len -= 1
+    }
+    let mut use_rle_nz = false
+    let mut use_rle_z = false
+    if length > 50 {
+        let mut tot_z: u64 = 0
+        let mut tot_nz: u64 = 0
+        let mut cnt_z: u64 = 1
+        let mut cnt_nz: u64 = 1
+        let mut i: u64 = 0
+        while i < new_len {
+            let v = depths[depth_off + i]
+            let mut reps: u64 = 1
+            while i + reps < new_len && depths[depth_off + i + reps] == v {
+                reps += 1
+            }
+            if reps >= 3 && v == 0 {
+                tot_z += reps
+                cnt_z += 1
+            }
+            if reps >= 4 && v != 0 {
+                tot_nz += reps
+                cnt_nz += 1
+            }
+            i += reps
+        }
+        use_rle_nz = tot_nz > cnt_nz * 2
+        use_rle_z = tot_z > cnt_z * 2
+    }
+    let mut tree: Bytes = list.with_capacity(new_len + 16)
+    let mut extra: Bytes = list.with_capacity(new_len + 16)
+    let mut prev_val: u8 = 8
+    let mut i: u64 = 0
+    while i < new_len {
+        let v = depths[depth_off + i]
+        let mut reps: u64 = 1
+        if (v != 0 && use_rle_nz) || (v == 0 && use_rle_z) {
+            while i + reps < new_len && depths[depth_off + i + reps] == v {
+                reps += 1
+            }
+        }
+        if v == 0 {
+            write_huff_reps_zeros(reps, mut tree, mut extra)
+        } else {
+            write_huff_reps_nonzero(prev_val, v, reps, mut tree, mut extra)
+            prev_val = v
+        }
+        i += reps
+    }
+
+    let mut cl_histo: List[u32] = list.with_capacity(18)
+    list.fill(mut cl_histo, 18, 0u32)
+    let tree_len = list.len(tree)
+    for k in 0u64 .. tree_len {
+        let sym: u64 = int.widen(tree[k])
+        cl_histo[sym] += 1u32
+    }
+    let mut num_codes: u64 = 0
+    let mut only_code: u64 = 0
+    for k in 0u64 .. 18 {
+        if cl_histo[k] != 0 {
+            if num_codes == 0 {
+                only_code = k
+                num_codes = 1
+            } else {
+                num_codes = 2
+                break
+            }
+        }
+    }
+    let mut cl_depth: Bytes = list.with_capacity(18)
+    list.fill(mut cl_depth, 18, 0u8)
+    let mut cl_bits: List[u16] = list.with_capacity(18)
+    list.fill(mut cl_bits, 18, 0u16)
+    create_huffman_tree(cl_histo, 0, 18, 5, mut cl_depth, 0)
+    convert_bit_depths_to_symbols(cl_depth, 0, 18, mut cl_bits, 0)
+
+    // Store Huffman tree of code lengths.
+    let cl_order = bytebuf.as_bytes(CODE_LEN_ORDER)
+    let mut codes_to_store: u64 = 18
+    if num_codes > 1 {
+        while codes_to_store > 0 && cl_depth[int.widen(cl_order[codes_to_store - 1])] == 0 {
+            codes_to_store -= 1
+        }
+    }
+    let mut skip_some: u64 = 0
+    if cl_depth[int.widen(cl_order[0])] == 0 && cl_depth[int.widen(cl_order[1])] == 0 {
+        skip_some = 2
+        if cl_depth[int.widen(cl_order[2])] == 0 {
+            skip_some = 3
+        }
+    }
+    bw_write(mut out, mut bw, 2, skip_some)
+    for k in skip_some .. codes_to_store {
+        let l: u64 = int.widen(cl_depth[int.widen(cl_order[k])])
+        bw_write(mut out, mut bw, CL_SYM_DEPTH[l], CL_SYM_BITS[l])
+    }
+
+    if num_codes == 1 {
+        cl_depth[only_code] = 0u8
+    }
+    for k in 0u64 .. tree_len {
+        let ix: u64 = int.widen(tree[k])
+        let d: u64 = int.widen(cl_depth[ix])
+        let b: u64 = int.widen(cl_bits[ix])
+        bw_write(mut out, mut bw, d, b)
+        if ix == 16 {
+            bw_write(mut out, mut bw, 2, int.widen(extra[k]))
+        } else if ix == 17 {
+            bw_write(mut out, mut bw, 3, int.widen(extra[k]))
+        }
+    }
+}
+
+fn alphabet_max_bits(alphabet_size: u64) -> u64 noalloc {
+    if alphabet_size <= 1 {
+        0u64
+    } else {
+        enc_log2_floor(alphabet_size - 1) + 1
+    }
+}
+
+fn build_and_store_huffman_tree(
+    counts: List[u32],
+    count_off: u64,
+    histo_len: u64,
+    alphabet_size: u64,
+    max_depth: u64,
+    mut depths: Bytes,
+    depth_off: u64,
+    mut bits: List[u16],
+    bits_off: u64,
+    mut out: Bytes,
+    mut bw: BitWriter,
+) {
+    let mut count: u64 = 0
+    let mut s4: Inline[u64, 4] = [0; 4]
+    for i in 0u64 .. histo_len {
+        if counts[count_off + i] != 0 {
+            if count < 4 {
+                s4[count] = i
+            }
+            count += 1
+        }
+    }
+    let max_bits = alphabet_max_bits(alphabet_size)
+    if count <= 1 {
+        bw_write(mut out, mut bw, 4, 1)
+        bw_write(mut out, mut bw, max_bits, s4[0])
+        depths[depth_off + s4[0]] = 0u8
+        bits[bits_off + s4[0]] = 0u16
+        return
+    }
+    create_huffman_tree(counts, count_off, histo_len, max_depth, mut depths, depth_off)
+    convert_bit_depths_to_symbols(depths, depth_off, histo_len, mut bits, bits_off)
+    if count <= 4 {
+        bw_write(mut out, mut bw, 2, 1)
+        bw_write(mut out, mut bw, 2, count - 1)
+        // Sort by (depth ASC, symbol ASC) so written simple tree matches canonical codes.
+        for i in 0u64 .. count {
+            for j in (i + 1) .. count {
+                let di = depths[depth_off + s4[i]]
+                let dj = depths[depth_off + s4[j]]
+                if dj < di || (dj == di && s4[j] < s4[i]) {
+                    let t = s4[i]
+                    s4[i] = s4[j]
+                    s4[j] = t
+                }
+            }
+        }
+        for i in 0u64 .. count {
+            bw_write(mut out, mut bw, max_bits, s4[i])
+        }
+        if count == 4 {
+            let sel = if depths[depth_off + s4[0]] == 1 {
+                1u64
+            } else {
+                0u64
+            }
+            bw_write(mut out, mut bw, 1, sel)
+        }
+    } else {
+        store_huffman_tree_complex(depths, depth_off, histo_len, mut out, mut bw)
+    }
+}
+
+fn store_var_len_uint8(n: u64, mut out: Bytes, mut bw: BitWriter) {
+    if n == 0 {
+        bw_write(mut out, mut bw, 1, 0)
+    } else {
+        let nbits = enc_log2_floor(n)
+        bw_write(mut out, mut bw, 1, 1)
+        bw_write(mut out, mut bw, 3, nbits)
+        bw_write(mut out, mut bw, nbits, n - (1u64 << nbits))
+    }
+}
+
+fn encode_context_map(
+    ctx_map: Bytes,
+    map_size: u64,
+    num_clusters: u64,
+    mut out: Bytes,
+    mut bw: BitWriter,
+) {
+    store_var_len_uint8(num_clusters - 1, mut out, mut bw)
+    if num_clusters <= 1 {
+        return
+    }
+    // Move-to-front transform.
+    let mut mtf: Inline[u8, 256] = [0; 256]
+    for i in 0u64 .. num_clusters {
+        mtf[i] = int.truncate(i)
+    }
+    let mut mtf_out: List[u32] = list.with_capacity(map_size)
+    list.fill(mut mtf_out, map_size, 0u32)
+    for i in 0u64 .. map_size {
+        let val = ctx_map[i]
+        let mut idx: u64 = 0
+        while idx < num_clusters && mtf[idx] != val {
+            idx += 1
+        }
+        mtf_out[i] = int.truncate(idx)
+        let mut j = idx
+        while j > 0 {
+            mtf[j] = mtf[j - 1]
+            j -= 1
+        }
+        mtf[0] = val
+    }
+    // Find max zero run for RLEMAX (capped at 6).
+    let mut max_reps: u64 = 0
+    let mut i: u64 = 0
+    while i < map_size {
+        if mtf_out[i] != 0 {
+            i += 1
+        } else {
+            let mut reps: u64 = 0
+            while i < map_size && mtf_out[i] == 0 {
+                reps += 1
+                i += 1
+            }
+            if reps > max_reps {
+                max_reps = reps
+            }
+        }
+    }
+    let max_prefix = if max_reps > 0 {
+        order.min(enc_log2_floor(max_reps), 6u64)
+    } else {
+        0u64
+    }
+    let mut rle_syms: List[u32] = list.with_capacity(map_size)
+    let mut rle_extra: List[u32] = list.with_capacity(map_size)
+    i = 0
+    while i < map_size {
+        if mtf_out[i] != 0 {
+            list.push(mut rle_syms, mtf_out[i] + int.truncate(max_prefix))
+            list.push(mut rle_extra, 0u32)
+            i += 1
+        } else {
+            let mut reps: u64 = 0
+            while i < map_size && mtf_out[i] == 0 {
+                reps += 1
+                i += 1
+            }
+            if max_prefix == 0 {
+                for _ in 0u64 .. reps {
+                    list.push(mut rle_syms, 0u32)
+                    list.push(mut rle_extra, 0u32)
+                }
+            } else {
+                while reps > 0 {
+                    if reps < (2u64 << max_prefix) {
+                        let rl = enc_log2_floor(reps)
+                        let ex = reps - (1u64 << rl)
+                        list.push(mut rle_syms, int.truncate(rl))
+                        list.push(mut rle_extra, int.truncate(ex))
+                        reps = 0
+                    } else {
+                        let ex = (1u64 << max_prefix) - 1
+                        list.push(mut rle_syms, int.truncate(max_prefix))
+                        list.push(mut rle_extra, int.truncate(ex))
+                        reps -= (2u64 << max_prefix) - 1
+                    }
+                }
+            }
+        }
+    }
+    let alpha = num_clusters + max_prefix
+    let mut histo: List[u32] = list.with_capacity(alpha)
+    list.fill(mut histo, alpha, 0u32)
+    let n_rle = list.len(rle_syms)
+    for k in 0u64 .. n_rle {
+        let s: u64 = int.widen(rle_syms[k])
+        histo[s] += 1u32
+    }
+    if max_prefix > 0 {
+        bw_write(mut out, mut bw, 1, 1)
+        bw_write(mut out, mut bw, 4, max_prefix - 1)
+    } else {
+        bw_write(mut out, mut bw, 1, 0)
+    }
+    let mut depths: Bytes = list.with_capacity(alpha)
+    list.fill(mut depths, alpha, 0u8)
+    let mut bits: List[u16] = list.with_capacity(alpha)
+    list.fill(mut bits, alpha, 0u16)
+    build_and_store_huffman_tree(
+        histo,
+        0,
+        alpha,
+        alpha,
+        15,
+        mut depths,
+        0,
+        mut bits,
+        0,
+        mut out,
+        mut bw,
+    )
+    for k in 0u64 .. n_rle {
+        let s: u64 = int.widen(rle_syms[k])
+        bw_write(mut out, mut bw, int.widen(depths[s]), int.widen(bits[s]))
+        if s > 0 && s <= max_prefix {
+            bw_write(mut out, mut bw, s, int.widen(rle_extra[k]))
+        }
+    }
+    // Use inverse move-to-front.
+    bw_write(mut out, mut bw, 1, 1)
+}
+
+fn store_trivial_context_map(num_types: u64, ctx_bits: u64, mut out: Bytes, mut bw: BitWriter) {
+    store_var_len_uint8(num_types - 1, mut out, mut bw)
+    if num_types <= 1 {
+        return
+    }
+    let repeat_code = ctx_bits - 1
+    let repeat_bits = (1u64 << repeat_code) - 1
+    let alpha = num_types + repeat_code
+    let mut histo: List[u32] = list.with_capacity(alpha)
+    list.fill(mut histo, alpha, 0u32)
+    bw_write(mut out, mut bw, 1, 1)
+    bw_write(mut out, mut bw, 4, repeat_code - 1)
+    histo[repeat_code] = int.truncate(num_types)
+    histo[0] = 1u32
+    for i in ctx_bits .. alpha {
+        histo[i] = 1u32
+    }
+    let mut depths: Bytes = list.with_capacity(alpha)
+    list.fill(mut depths, alpha, 0u8)
+    let mut bits: List[u16] = list.with_capacity(alpha)
+    list.fill(mut bits, alpha, 0u16)
+    build_and_store_huffman_tree(
+        histo,
+        0,
+        alpha,
+        alpha,
+        15,
+        mut depths,
+        0,
+        mut bits,
+        0,
+        mut out,
+        mut bw,
+    )
+    for i in 0u64 .. num_types {
+        let code = if i == 0 {
+            0u64
+        } else {
+            i + ctx_bits - 1
+        }
+        bw_write(mut out, mut bw, int.widen(depths[code]), int.widen(bits[code]))
+        bw_write(mut out, mut bw, int.widen(depths[repeat_code]), int.widen(bits[repeat_code]))
+        bw_write(mut out, mut bw, repeat_code, repeat_bits)
+    }
+    bw_write(mut out, mut bw, 1, 1)
+}

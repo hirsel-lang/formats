@@ -1,0 +1,414 @@
+fn next_rng(s: u64) -> u64 noalloc {
+    let z = int.wrapping_add(s, 0x9e3779b97f4a7c15)
+    let x = int.wrapping_mul(z ^ (z >> 30), 0xbf58476d1ce4e5b9)
+    let y = int.wrapping_mul(x ^ (x >> 27), 0x94d049bb133111eb)
+    y ^ (y >> 31)
+}
+
+fn make_prng_bytes(seed: u64, n: u64) -> Bytes {
+    let mut out: Bytes = list.with_capacity(n)
+    let mut s = seed
+    for _ in 0u64 .. n {
+        s = next_rng(s)
+        list.push(mut out, int.truncate(s & 0xff))
+    }
+    out
+}
+
+fn make_text_sample(repeats: u64) -> Bytes {
+    let chunk: Bytes =
+        b"The quick brown fox jumps over the lazy dog. {\"status\":\"ok\",\"count\":42,\"items\":[\"alpha\",\"beta\",\"gamma\"]}\n"
+    let mut out: Bytes = list.with_capacity((list.len(chunk) + 2) * repeats)
+    for i in 0u64 .. repeats {
+        list.append(mut out, chunk)
+        list.push(mut out, int.truncate(48 + (i % 10)))
+        list.push(mut out, 10u8)
+    }
+    out
+}
+
+fn stream_decode_exact(
+    data: Bytes,
+    in_chunk: u64,
+    out_chunk: u64,
+    max_out: u64,
+) -> Result[Bytes, brotli.BrotliError] {
+    let mut d = brotli.decoder()
+    let mut total: Bytes = list.new()
+    let mut out_buf: Bytes = list.with_capacity(out_chunk)
+    let mut pos = 0u64
+    let end = list.len(data)
+    while true {
+        list.clear(mut out_buf)
+        let hi = order.min(pos + in_chunk, end)
+        let step = brotli.decode_step(mut d, mut out_buf, data, pos, hi)?
+        pos += step.consumed
+        if step.produced > 0 {
+            if list.len(total) + step.produced > max_out {
+                return Error(TooLarge())
+            }
+            list.append(mut total, out_buf)
+        }
+        match step.stop {
+            Done() => {
+                if pos != end {
+                    return Error(TrailingData(pos))
+                }
+                return Ok(take total)
+            },
+            NeedInput() => {
+                if pos == end {
+                    return Error(Truncated())
+                }
+            },
+            NeedOutput() => {},
+        }
+    }
+    Ok(take total)
+}
+
+fn run_stream_encode_with_flush(
+    data: Bytes,
+    q: brotli.Quality,
+    in_chunk: u64,
+    out_chunk: u64,
+    flush_every: u64,
+) -> Result[Bytes, String] {
+    let mut enc = brotli.encoder(q)
+    let mut dec = brotli.decoder()
+    let mut comp: Bytes = list.new()
+    let mut chunk_out: Bytes = list.with_capacity(out_chunk)
+    let mut dec_total: Bytes = list.new()
+    let mut dec_out: Bytes = list.with_capacity(order.max(out_chunk, 64u64))
+    let mut dec_pos = 0u64
+
+    let mut pos = 0u64
+    let end = list.len(data)
+    let mut since_flush = 0u64
+    while pos < end {
+        let hi = order.min(pos + in_chunk, end)
+        let mut cur = pos
+        while cur < hi {
+            list.clear(mut chunk_out)
+            let st = brotli.encode_step(mut enc, mut chunk_out, data, cur, hi)
+            cur += st.consumed
+            if st.produced > 0 {
+                list.append(mut comp, chunk_out)
+            }
+            match st.stop {
+                NeedOutput() => {},
+                NeedInput() => {
+                    if cur != hi {
+                        return Error("encode_step stopped early")
+                    }
+                },
+                Done() => return Error("unexpected Done during encode_step"),
+            }
+        }
+        pos = hi
+        since_flush += 1
+        if flush_every > 0 && since_flush >= flush_every && pos < end {
+            since_flush = 0
+            loop {
+                list.clear(mut chunk_out)
+                let st = brotli.flush_step(mut enc, mut chunk_out)
+                if st.produced > 0 {
+                    list.append(mut comp, chunk_out)
+                }
+                match st.stop {
+                    NeedOutput() => {},
+                    Done() => break,
+                    NeedInput() => return Error("unexpected NeedInput during flush_step"),
+                }
+            }
+            loop {
+                list.clear(mut dec_out)
+                let dst = match brotli.decode_step(
+                    mut dec,
+                    mut dec_out,
+                    comp,
+                    dec_pos,
+                    list.len(comp),
+                ) {
+                    Ok(s) => s,
+                    Error(_) => return Error("live decoder failed after flush"),
+                }
+                dec_pos += dst.consumed
+                if dst.produced > 0 {
+                    list.append(mut dec_total, dec_out)
+                }
+                match dst.stop {
+                    NeedOutput() => {},
+                    NeedInput() => break,
+                    Done() => return Error("live decoder ended early after flush"),
+                }
+            }
+            if list.len(dec_total) != pos || dec_total != list.slice(data, 0, pos) {
+                return Error("flush_step did not expose all submitted bytes to decoder")
+            }
+        }
+    }
+    loop {
+        list.clear(mut chunk_out)
+        let st = brotli.finish_step(mut enc, mut chunk_out)
+        if st.produced > 0 {
+            list.append(mut comp, chunk_out)
+        }
+        match st.stop {
+            NeedOutput() => {},
+            Done() => break,
+            NeedInput() => return Error("unexpected NeedInput during finish_step"),
+        }
+    }
+    loop {
+        list.clear(mut dec_out)
+        let dst = match brotli.decode_step(mut dec, mut dec_out, comp, dec_pos, list.len(comp)) {
+            Ok(s) => s,
+            Error(_) => return Error("live decoder failed at finish"),
+        }
+        dec_pos += dst.consumed
+        if dst.produced > 0 {
+            list.append(mut dec_total, dec_out)
+        }
+        match dst.stop {
+            NeedOutput() => {},
+            Done() => break,
+            NeedInput() => return Error("live decoder needed more input after finish"),
+        }
+    }
+    if dec_pos != list.len(comp) || dec_total != data {
+        return Error("live decoder mismatch at stream end")
+    }
+    Ok(take comp)
+}
+
+@test
+pub fn checked_quality_accepts_0_to_9_and_refuses_higher() -> Result[(), String] {
+    for q in 0u64 .. 10 {
+        let q8: u8 = int.truncate(q)
+        match brotli.checked_quality(q8) {
+            Some(v) => {
+                if brotli.quality_value(v) != q8 {
+                    return Error("quality_value mismatch")
+                }
+            },
+            None() => return Error("expected valid quality"),
+        }
+    }
+    for q in 10u64 .. 256 {
+        let q8: u8 = int.truncate(q)
+        if let Some(_) = brotli.checked_quality(q8) {
+            return Error("expected quality > 9 to be refused")
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn roundtrip_all_qualities_and_append_semantics() -> Result[(), String] {
+    let mut rle: Bytes = list.with_capacity(4096)
+    list.fill(mut rle, 4096, 65u8)
+    let text = make_text_sample(60)
+    let rnd = make_prng_bytes(0x12345678, 2048)
+
+    let empty_b: Bytes = list.new()
+    let mut one_b: Bytes = list.new()
+    list.push(mut one_b, 120u8)
+    let seven_b: Bytes = b"abcdefg"
+
+    let mut comp: Bytes = list.with_capacity(16384)
+    let mut plain: Bytes = list.with_capacity(16384)
+
+    for qv in 0u64 .. 10 {
+        let q = match brotli.checked_quality(int.truncate(qv)) {
+            Some(v) => v,
+            None() => return Error("bad quality"),
+        }
+        for s_idx in 0u64 .. 6 {
+            let sample = if s_idx == 0 {
+                list.slice(empty_b, 0, list.len(empty_b))
+            } else if s_idx == 1 {
+                list.slice(one_b, 0, list.len(one_b))
+            } else if s_idx == 2 {
+                list.slice(seven_b, 0, list.len(seven_b))
+            } else if s_idx == 3 {
+                list.slice(rle, 0, list.len(rle))
+            } else if s_idx == 4 {
+                list.slice(text, 0, list.len(text))
+            } else {
+                list.slice(rnd, 0, list.len(rnd))
+            }
+            list.clear(mut comp)
+            list.push(mut comp, 0xaa)
+            list.push(mut comp, 0x55)
+            brotli.encode(mut comp, sample, q)
+            if comp[0] != 0xaa || comp[1] != 0x55 {
+                return Error("encode clobbered existing output prefix")
+            }
+            let stream = list.slice(comp, 2, list.len(comp))
+            list.clear(mut plain)
+            match brotli.decode(mut plain, stream, 65536) {
+                Ok(()) => {
+                    if plain != sample {
+                        return Error("roundtrip byte mismatch")
+                    }
+                },
+                Error(_) => return Error("roundtrip decode failed"),
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn compression_ratio_on_repetitive_and_text_inputs() -> Result[(), String] {
+    let mut rle: Bytes = list.with_capacity(32768)
+    list.fill(mut rle, 32768, 90u8)
+    let text = make_text_sample(200)
+    let rnd = make_prng_bytes(0x42524f54, 8192)
+    let mut comp: Bytes = list.with_capacity(32768)
+
+    let quals: Inline[u8, 3] = [1, 4, 6]
+    for i in 0u64 .. 3 {
+        let q = match brotli.checked_quality(quals[i]) {
+            Some(v) => v,
+            None() => return Error("bad quality"),
+        }
+        list.clear(mut comp)
+        brotli.encode(mut comp, rle, q)
+        if list.len(comp) >= 64 {
+            return Error("rle did not compress")
+        }
+
+        list.clear(mut comp)
+        brotli.encode(mut comp, text, q)
+        if list.len(comp) * 10 >= list.len(text) {
+            return Error("text did not compress past 10:1")
+        }
+
+        list.clear(mut comp)
+        brotli.encode(mut comp, rnd, q)
+        if list.len(comp) > list.len(rnd) + 16 {
+            return Error("random data expanded past uncompressed framing")
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn streaming_encode_chunk_invariance_and_live_flush() -> Result[(), String] {
+    let text = make_text_sample(40)
+    let rnd = make_prng_bytes(0x99887766, 1024)
+    let quals: Inline[u8, 5] = [0, 1, 4, 6, 9]
+    let mut plain: Bytes = list.with_capacity(16384)
+    for qi in 0u64 .. 5 {
+        let q = match brotli.checked_quality(quals[qi]) {
+            Some(v) => v,
+            None() => return Error("bad quality"),
+        }
+        let c1 = run_stream_encode_with_flush(text, q, 7, 7, 40)?
+        list.clear(mut plain)
+        match brotli.decode(mut plain, c1, 65536) {
+            Ok(()) => {
+                if plain != text {
+                    return Error("c1 decode mismatch")
+                }
+            },
+            Error(_) => return Error("c1 decode failed"),
+        }
+
+        let c2 = run_stream_encode_with_flush(text, q, 4096, 4096, 1)?
+        list.clear(mut plain)
+        match brotli.decode(mut plain, c2, 65536) {
+            Ok(()) => {
+                if plain != text {
+                    return Error("c2 decode mismatch")
+                }
+            },
+            Error(_) => return Error("c2 decode failed"),
+        }
+
+        let c3 = run_stream_encode_with_flush(rnd, q, 1, 1, 0)?
+        list.clear(mut plain)
+        match brotli.decode(mut plain, c3, 65536) {
+            Ok(()) => {
+                if plain != rnd {
+                    return Error("c3 decode mismatch")
+                }
+            },
+            Error(_) => return Error("c3 decode failed"),
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn mutated_encoded_streams_never_trap_and_match_streaming() -> Result[(), String] {
+    let text = make_text_sample(20)
+    let mut comp: Bytes = list.with_capacity(8192)
+    let mut one: Bytes = list.with_capacity(8192)
+    let mut mut_buf: Bytes = list.with_capacity(8192)
+    let mut rng = 0xfeedfacecafebeefu64
+    let quals: Inline[u8, 3] = [1, 4, 6]
+    for qi in 0u64 .. 3 {
+        let q = match brotli.checked_quality(quals[qi]) {
+            Some(v) => v,
+            None() => return Error("bad quality"),
+        }
+        list.clear(mut comp)
+        brotli.encode(mut comp, text, q)
+        let clen = list.len(comp)
+        for cut in 0u64 .. clen {
+            if cut > 64 && cut + 32 < clen {
+                continue
+            }
+            let prefix = list.slice(comp, 0, cut)
+            list.clear(mut one)
+            let r1 = brotli.decode(mut one, prefix, 65536)
+            let r2 = stream_decode_exact(prefix, 7, 7, 65536)
+            match r1 {
+                Ok(()) => match r2 {
+                    Ok(s2) => {
+                        if one != s2 {
+                            return Error("truncation streaming mismatch")
+                        }
+                    },
+                    Error(_) => return Error("truncation streaming rejected accepted stream"),
+                },
+                Error(_) => {
+                    if let Ok(_) = r2 {
+                        return Error("truncation streaming accepted rejected stream")
+                    }
+                },
+            }
+        }
+        list.clear(mut mut_buf)
+        list.append(mut mut_buf, comp)
+        for _ in 0u64 .. 64 {
+            rng = next_rng(rng)
+            let idx = rng % clen
+            let bit: u8 = int.truncate(1u64 << ((rng >> 16) & 7))
+            mut_buf[idx] = mut_buf[idx] ^ bit
+            list.clear(mut one)
+            let r1 = brotli.decode(mut one, mut_buf, 65536)
+            let r2 = stream_decode_exact(mut_buf, 7, 7, 65536)
+            match r1 {
+                Ok(()) => match r2 {
+                    Ok(s2) => {
+                        if one != s2 {
+                            return Error("bitflip streaming mismatch")
+                        }
+                    },
+                    Error(_) => return Error("bitflip streaming rejected accepted stream"),
+                },
+                Error(_) => {
+                    if let Ok(_) = r2 {
+                        return Error("bitflip streaming accepted rejected stream")
+                    }
+                },
+            }
+            mut_buf[idx] = mut_buf[idx] ^ bit
+        }
+    }
+    Ok(())
+}

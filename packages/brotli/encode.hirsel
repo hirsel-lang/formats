@@ -1,0 +1,1259 @@
+// RFC 7932 Brotli encoder: match finders (two-pass q0-1, quickly q2-4, chain q5-9),
+// static dictionary lookup, whole-buffer zero-copy encode, and streaming Encoder.
+
+fn find_match_len(data: Bytes, p1: u64, p2: u64, limit: u64) -> u64 noalloc {
+    let mut matched: u64 = 0
+    if limit >= 8 {
+        let end8 = limit - 8
+        while matched <= end8 {
+            let w1: u64 = list.word_le(data, int.wrapping_add(p1, matched))
+            let w2: u64 = list.word_le(data, int.wrapping_add(p2, matched))
+            let diff = w1 ^ w2
+            if diff != 0 {
+                return int.wrapping_add(matched, int.widen(int.trailing_zeros(diff)) >> 3)
+            }
+            matched = int.wrapping_add(matched, 8)
+        }
+    }
+    while matched < limit {
+        if data[int.wrapping_add(p1, matched)] != data[int.wrapping_add(p2, matched)] {
+            return matched
+        }
+        matched = int.wrapping_add(matched, 1)
+    }
+    matched
+}
+
+fn find_dict_match_len(dict: Bytes, d_off: u64, data: Bytes, p: u64, limit: u64) -> u64 noalloc {
+    let mut matched: u64 = 0
+    if limit >= 8 {
+        let end8 = limit - 8
+        while matched <= end8 {
+            let w1: u64 = list.word_le(dict, int.wrapping_add(d_off, matched))
+            let w2: u64 = list.word_le(data, int.wrapping_add(p, matched))
+            let diff = w1 ^ w2
+            if diff != 0 {
+                return int.wrapping_add(matched, int.widen(int.trailing_zeros(diff)) >> 3)
+            }
+            matched = int.wrapping_add(matched, 8)
+        }
+    }
+    while matched < limit {
+        if dict[int.wrapping_add(d_off, matched)] != data[int.wrapping_add(p, matched)] {
+            return matched
+        }
+        matched = int.wrapping_add(matched, 1)
+    }
+    matched
+}
+
+fn backward_ref_score(copy_len: u64, dist: u64) -> u64 noalloc {
+    SCORE_BASE + LITERAL_BYTE_SCORE * copy_len - DISTANCE_BIT_PENALTY * enc_log2_floor(dist)
+}
+
+fn backward_ref_score_last(copy_len: u64) -> u64 noalloc {
+    LITERAL_BYTE_SCORE * copy_len + SCORE_BASE + 15
+}
+
+fn backward_ref_penalty_last(short_code: u64) -> u64 noalloc {
+    39 + ((0x1ca10u64 >> (short_code & 0xe)) & 0xe)
+}
+
+fn compute_distance_code(dist: u64, max_dist: u64, dc: Inline[u64, 16]) -> u64 noalloc {
+    if dist <= max_dist {
+        if dist == dc[0] {
+            return 0
+        }
+        if dist == dc[1] {
+            return 1
+        }
+        let d3 = dist + 3
+        if d3 >= dc[0] {
+            let off0 = d3 - dc[0]
+            if off0 < 7 {
+                return (0x9750468u64 >> (4 * off0)) & 0xf
+            }
+        }
+        if d3 >= dc[1] {
+            let off1 = d3 - dc[1]
+            if off1 < 7 {
+                return (0xfdb1aceu64 >> (4 * off1)) & 0xf
+            }
+        }
+        if dist == dc[2] {
+            return 2
+        }
+        if dist == dc[3] {
+            return 3
+        }
+    }
+    dist + 15
+}
+
+fn prepare_dist_cache(mut dc: Inline[u64, 16], num_check: u64) noalloc {
+    if num_check > 4 {
+        let d0 = dc[0]
+        dc[4] = if d0 > 1 {
+            d0 - 1
+        } else {
+            0
+        }
+        dc[5] = d0 + 1
+        dc[6] = if d0 > 2 {
+            d0 - 2
+        } else {
+            0
+        }
+        dc[7] = d0 + 2
+        dc[8] = if d0 > 3 {
+            d0 - 3
+        } else {
+            0
+        }
+        dc[9] = d0 + 3
+        if num_check > 10 {
+            let d1 = dc[1]
+            dc[10] = if d1 > 1 {
+                d1 - 1
+            } else {
+                0
+            }
+            dc[11] = d1 + 1
+            dc[12] = if d1 > 2 {
+                d1 - 2
+            } else {
+                0
+            }
+            dc[13] = d1 + 2
+            dc[14] = if d1 > 3 {
+                d1 - 3
+            } else {
+                0
+            }
+            dc[15] = d1 + 3
+        }
+    }
+}
+
+type MatchRes {
+    len: u64,
+    dist: u64,
+    score: u64,
+    delta: u64
+}
+
+fn search_static_dict(
+    data: Bytes,
+    pos: u64,
+    max_len: u64,
+    dict_dist: u64,
+    shallow: bool,
+    mut dict_lookups: u64,
+    mut dict_matches: u64,
+    mut out: MatchRes,
+) noalloc {
+    if dict_matches < (dict_lookups >> 7) || max_len < 4 {
+        return
+    }
+    let w32: u32 = list.word_le(data, pos)
+    let h = int.wrapping_mul(int.widen(w32), HASH_MUL32) & 0xffffffff
+    let key0 = (h >> 18) << 1
+    let slots = if shallow {
+        1u64
+    } else {
+        2u64
+    }
+    let dict_bytes = bytebuf.as_bytes(DICT_DATA)
+    let hash_lens = bytebuf.as_bytes(ENC_DICT_HASH_LENS)
+    let hash_words = bytebuf.as_bytes(ENC_DICT_HASH_WORDS_LE)
+    let dict_offs = bytebuf.as_bytes(DICT_OFFSETS_LE)
+    let dict_sbits = bytebuf.as_bytes(DICT_SIZE_BITS)
+    for i in 0u64 .. slots {
+        let key = key0 + i
+        dict_lookups += 1
+        let wlen: u64 = int.widen(hash_lens[key])
+        if wlen != 0 && wlen <= max_len {
+            let widx_u16: u16 = list.word_le(hash_words, key << 1)
+            let widx: u64 = int.widen(widx_u16)
+            let base_off_u32: u32 = list.word_le(dict_offs, wlen << 2)
+            let d_off = int.widen(base_off_u32) + wlen * widx
+            let mlen = find_dict_match_len(dict_bytes, d_off, data, pos, wlen)
+            if mlen > 0 && mlen + CUTOFF_TRANSFORMS_COUNT > wlen {
+                let cut = wlen - mlen
+                let tr = (cut << 2) + ((CUTOFF_TRANSFORMS >> (cut * 6)) & 0x3f)
+                let sbits: u64 = int.widen(dict_sbits[wlen])
+                let backward = dict_dist + 1 + widx + (tr << sbits)
+                let score = backward_ref_score(mlen, backward)
+                if score >= out.score {
+                    out.len = mlen
+                    out.delta = int.wrapping_sub(wlen, mlen)
+                    out.dist = backward
+                    out.score = score
+                    dict_matches += 1
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// Unified hasher state (Quickly for q2..q4, Chain for q5..q9, TwoPass for q0..q1)
+// =========================================================================
+
+type EncHasher: send {
+    // mode: 0 = two-pass (q0/q1), 1 = quickly (q2..q4), 2 = chain (q5..q9)
+    mode: u64,
+    bucket_bits: u64,
+    sweep_bits: u64,
+    block_bits: u64,
+    hash_len: u64,
+    use_dict: bool,
+    num_last_check: u64,
+    dict_lookups: u64,
+    dict_matches: u64,
+    buckets: Bytes,
+    counts: Bytes
+}
+
+fn enc_hasher_new(quality: u8, size_hint: u64) -> EncHasher {
+    if quality <= 1 {
+        let max_bits = if quality == 0 {
+            15u64
+        } else {
+            17u64
+        }
+        let mut tbits = max_bits
+        if size_hint > 0 && size_hint < (1u64 << max_bits) {
+            let mut b: u64 = 8
+            while b < max_bits && (1u64 << b) < size_hint {
+                b += 1
+            }
+            tbits = b
+        }
+        let nbytes = (1u64 << tbits) << 2
+        let mut buckets: Bytes = list.with_capacity(nbytes)
+        list.fill(mut buckets, nbytes, 0u8)
+        return EncHasher(
+            mode: 0,
+            bucket_bits: tbits,
+            sweep_bits: 0,
+            block_bits: 0,
+            hash_len: if tbits <= 15 {
+                4
+            } else {
+                6
+            },
+            use_dict: false,
+            num_last_check: 1,
+            dict_lookups: 0,
+            dict_matches: 0,
+            buckets: take buckets,
+            counts: list.new(),
+        )
+    }
+    if quality <= 4 {
+        let (bb, sb, hl, ud) = if quality == 2 {
+            (16u64, 0u64, 5u64, true)
+        } else if quality == 3 {
+            (16u64, 1u64, 5u64, false)
+        } else if size_hint >= (1u64 << 20) {
+            // H54 for large inputs at q4.
+            (20u64, 2u64, 7u64, false)
+        } else {
+            // H4 for smaller inputs at q4.
+            (17u64, 2u64, 5u64, true)
+        }
+        let nbytes = (1u64 << bb) << 2
+        let mut buckets: Bytes = list.with_capacity(nbytes)
+        list.fill(mut buckets, nbytes, 0u8)
+        return EncHasher(
+            mode: 1,
+            bucket_bits: bb,
+            sweep_bits: sb,
+            block_bits: 0,
+            hash_len: hl,
+            use_dict: ud,
+            num_last_check: 1,
+            dict_lookups: 0,
+            dict_matches: 0,
+            buckets: take buckets,
+            counts: list.new(),
+        )
+    }
+    // Chain hasher (H6) for q5..q9.
+    let bb: u64 = 15
+    let blb: u64 = int.widen(quality) - 1
+    let nlc: u64 = if quality < 7 {
+        4
+    } else if quality < 9 {
+        10
+    } else {
+        16
+    }
+    let b_bytes = (1u64 << (bb + blb)) << 2
+    let c_bytes = (1u64 << bb) << 1
+    let mut buckets: Bytes = list.with_capacity(b_bytes)
+    list.fill(mut buckets, b_bytes, 0u8)
+    let mut counts: Bytes = list.with_capacity(c_bytes)
+    list.fill(mut counts, c_bytes, 0u8)
+    EncHasher(
+        mode: 2,
+        bucket_bits: bb,
+        sweep_bits: 0,
+        block_bits: blb,
+        hash_len: 5,
+        use_dict: true,
+        num_last_check: nlc,
+        dict_lookups: 0,
+        dict_matches: 0,
+        buckets: take buckets,
+        counts: take counts,
+    )
+}
+
+fn enc_hasher_reset(mut h: EncHasher) noalloc {
+    let bl = list.len(h.buckets)
+    for i in 0u64 .. bl {
+        h.buckets[i] = 0u8
+    }
+    let cl = list.len(h.counts)
+    for i in 0u64 .. cl {
+        h.counts[i] = 0u8
+    }
+}
+
+fn quickly_hash(data: Bytes, pos: u64, shift_up: u64, shift_dn: u64) -> u64 noalloc {
+    let w: u64 = list.word_le(data, pos)
+    let h = int.wrapping_mul(w << shift_up, HASH_MUL64)
+    h >> shift_dn
+}
+
+fn quickly_store(mut h: EncHasher, data: Bytes, local_pos: u64, global_pos: u64) noalloc {
+    let shift_up = 64 - 8 * h.hash_len
+    let shift_dn = 64 - h.bucket_bits
+    let bmask = (1u64 << h.bucket_bits) - 1
+    let key = quickly_hash(data, local_pos, shift_up, shift_dn)
+    let slot = if h.sweep_bits == 0 {
+        key
+    } else {
+        let smask = ((1u64 << h.sweep_bits) - 1) << 3
+        (key + (global_pos & smask)) & bmask
+    }
+    let stored: u32 = int.truncate(global_pos + 1)
+    list.set_word_le(mut h.buckets, slot << 2, stored)
+}
+
+fn quickly_find_match(
+    mut h: EncHasher,
+    data: Bytes,
+    local_pos: u64,
+    base_global: u64,
+    max_len: u64,
+    max_backward: u64,
+    dict_dist: u64,
+    dc0: u64,
+    mut out: MatchRes,
+) noalloc {
+    let cur_global = base_global + local_pos
+    let shift_up = 64 - 8 * h.hash_len
+    let shift_dn = 64 - h.bucket_bits
+    let bmask = (1u64 << h.bucket_bits) - 1
+    let key = quickly_hash(data, local_pos, shift_up, shift_dn)
+    let min_score = out.score
+    let mut best_score = out.score
+    let mut best_len = out.len
+    let mut cmp_char = if best_len < max_len {
+        data[local_pos + best_len]
+    } else {
+        0u8
+    }
+    out.delta = 0
+
+    // Check last distance first.
+    if dc0 > 0 && dc0 <= max_backward && dc0 <= local_pos {
+        let prev_l = local_pos - dc0
+        if best_len >= max_len || cmp_char == data[prev_l + best_len] {
+            let mlen = find_match_len(data, prev_l, local_pos, max_len)
+            if mlen >= 4 {
+                let sc = backward_ref_score_last(mlen)
+                if sc > best_score {
+                    out.len = mlen
+                    out.dist = dc0
+                    out.score = sc
+                    if h.sweep_bits == 0 {
+                        let st0: u32 = int.truncate(cur_global + 1)
+                        list.set_word_le(mut h.buckets, key << 2, st0)
+                        return
+                    }
+                    best_len = mlen
+                    best_score = sc
+                    if local_pos + best_len < list.len(data) {
+                        cmp_char = data[local_pos + best_len]
+                    }
+                }
+            }
+        }
+    }
+
+    let stored: u32 = int.truncate(cur_global + 1)
+    if h.sweep_bits == 0 {
+        let raw: u32 = list.word_le(h.buckets, key << 2)
+        list.set_word_le(mut h.buckets, key << 2, stored)
+        let prev1: u64 = int.widen(raw)
+        if prev1 > 0 {
+            let prev_g = prev1 - 1
+            if prev_g < cur_global && prev_g >= base_global {
+                let backward = cur_global - prev_g
+                if backward <= max_backward {
+                    let prev_l = prev_g - base_global
+                    if best_len >= max_len || cmp_char == data[prev_l + best_len] {
+                        let mlen = find_match_len(data, prev_l, local_pos, max_len)
+                        if mlen >= 4 {
+                            let sc = backward_ref_score(mlen, backward)
+                            if sc > best_score {
+                                out.len = mlen
+                                out.dist = backward
+                                out.score = sc
+                                return
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        let sweep = 1u64 << h.sweep_bits
+        let smask = (sweep - 1) << 3
+        let key_out = (key + (cur_global & smask)) & bmask
+        for i in 0u64 .. sweep {
+            let k = (key + (i << 3)) & bmask
+            let raw: u32 = list.word_le(h.buckets, k << 2)
+            let prev1: u64 = int.widen(raw)
+            if prev1 == 0 {
+                continue
+            }
+            let prev_g = prev1 - 1
+            if prev_g >= cur_global || prev_g < base_global {
+                continue
+            }
+            let backward = cur_global - prev_g
+            if backward > max_backward {
+                continue
+            }
+            let prev_l = prev_g - base_global
+            if best_len < max_len && cmp_char != data[prev_l + best_len] {
+                continue
+            }
+            let mlen = find_match_len(data, prev_l, local_pos, max_len)
+            if mlen >= 4 {
+                let sc = backward_ref_score(mlen, backward)
+                if sc > best_score {
+                    best_len = mlen
+                    best_score = sc
+                    out.len = mlen
+                    out.dist = backward
+                    out.score = sc
+                    if best_len < max_len {
+                        cmp_char = data[local_pos + best_len]
+                    }
+                }
+            }
+        }
+        list.set_word_le(mut h.buckets, key_out << 2, stored)
+    }
+
+    if h.use_dict && min_score == out.score {
+        search_static_dict(
+            data,
+            local_pos,
+            max_len,
+            dict_dist,
+            true,
+            mut h.dict_lookups,
+            mut h.dict_matches,
+            mut out,
+        )
+    }
+}
+
+fn chain_hash(data: Bytes, pos: u64) -> u64 noalloc {
+    let w: u64 = list.word_le(data, pos)
+    let mul = HASH_MUL64 << 24
+    int.wrapping_mul(w, mul) >> 49
+}
+
+fn chain_store(mut h: EncHasher, data: Bytes, local_pos: u64, global_pos: u64) noalloc {
+    let key = chain_hash(data, local_pos)
+    let cnt_u16: u16 = list.word_le(h.counts, key << 1)
+    let cnt: u64 = int.widen(cnt_u16)
+    let bl_mask = (1u64 << h.block_bits) - 1
+    let slot = (key << h.block_bits) | (cnt & bl_mask)
+    let next_c: u16 = int.truncate(int.wrapping_add(cnt, 1))
+    let st_g: u32 = int.truncate(global_pos + 1)
+    list.set_word_le(mut h.counts, key << 1, next_c)
+    list.set_word_le(mut h.buckets, slot << 2, st_g)
+}
+
+fn chain_find_match(
+    mut h: EncHasher,
+    data: Bytes,
+    local_pos: u64,
+    base_global: u64,
+    max_len: u64,
+    max_backward: u64,
+    dict_dist: u64,
+    dc: Inline[u64, 16],
+    mut out: MatchRes,
+) noalloc {
+    let cur_global = base_global + local_pos
+    let key = chain_hash(data, local_pos)
+    let min_score = out.score
+    let mut best_score = out.score
+    let mut best_len = out.len
+    out.len = 0
+    out.delta = 0
+
+    // 1. Check cached last distances.
+    for i in 0u64 .. h.num_last_check {
+        let backward = dc[i]
+        if backward == 0 || backward > max_backward || backward > local_pos {
+            continue
+        }
+        let prev_l = local_pos - backward
+        if best_len < max_len && data[local_pos + best_len] != data[prev_l + best_len] {
+            continue
+        }
+        let mlen = find_match_len(data, prev_l, local_pos, max_len)
+        if mlen >= 3 || (mlen == 2 && i < 2) {
+            let mut sc = backward_ref_score_last(mlen)
+            if i != 0 {
+                let pen = backward_ref_penalty_last(i)
+                if sc > pen {
+                    sc -= pen
+                } else {
+                    sc = 0
+                }
+            }
+            if sc > best_score {
+                best_score = sc
+                best_len = mlen
+                out.len = mlen
+                out.dist = backward
+                out.score = sc
+            }
+        }
+    }
+
+    if best_len < 3 {
+        best_len = 3
+    }
+
+    // 2. Search bucket chain (newest to oldest).
+    let bl_size = 1u64 << h.block_bits
+    let bl_mask = bl_size - 1
+    let bucket_base = key << h.block_bits
+    let cnt_u16: u16 = list.word_le(h.counts, key << 1)
+    let cnt: u64 = int.widen(cnt_u16)
+    let down = if cnt > bl_size {
+        cnt - bl_size
+    } else {
+        0u64
+    }
+    let first4: u32 = list.word_le(data, local_pos)
+    let max_len_m4 = max_len - 4
+    let mut i = cnt
+    while i > down {
+        i -= 1
+        let slot = bucket_base | (i & bl_mask)
+        let raw: u32 = list.word_le(h.buckets, slot << 2)
+        let prev1: u64 = int.widen(raw)
+        if prev1 == 0 {
+            break
+        }
+        let prev_g = prev1 - 1
+        if prev_g >= cur_global || prev_g < base_global {
+            break
+        }
+        let backward = cur_global - prev_g
+        if backward > max_backward {
+            break
+        }
+        let prev_l = prev_g - base_global
+        if best_len < max_len {
+            let t_cur: u32 = list.word_le(data, local_pos + best_len - 3)
+            let t_prv: u32 = list.word_le(data, prev_l + best_len - 3)
+            if t_cur != t_prv {
+                continue
+            }
+        }
+        let cur4: u32 = list.word_le(data, prev_l)
+        if cur4 != first4 {
+            continue
+        }
+        let mlen = 4 + find_match_len(data, prev_l + 4, local_pos + 4, max_len_m4)
+        let sc = backward_ref_score(mlen, backward)
+        if sc > best_score {
+            best_score = sc
+            best_len = mlen
+            out.len = mlen
+            out.dist = backward
+            out.score = sc
+        }
+    }
+
+    // Insert current position into bucket.
+    let ins_slot = bucket_base | (cnt & bl_mask)
+    let st_g: u32 = int.truncate(cur_global + 1)
+    let next_c: u16 = int.truncate(int.wrapping_add(cnt, 1))
+    list.set_word_le(mut h.buckets, ins_slot << 2, st_g)
+    list.set_word_le(mut h.counts, key << 1, next_c)
+
+    // 3. Static dictionary lookup if no backward match beat min_score.
+    if min_score == out.score {
+        search_static_dict(
+            data,
+            local_pos,
+            max_len,
+            dict_dist,
+            false,
+            mut h.dict_lookups,
+            mut h.dict_matches,
+            mut out,
+        )
+    }
+}
+
+fn hasher_find_match(
+    mut h: EncHasher,
+    data: Bytes,
+    local_pos: u64,
+    base_global: u64,
+    max_len: u64,
+    max_backward: u64,
+    dict_dist: u64,
+    dc: Inline[u64, 16],
+    mut out: MatchRes,
+) noalloc {
+    if h.mode == 1 {
+        quickly_find_match(
+            mut h,
+            data,
+            local_pos,
+            base_global,
+            max_len,
+            max_backward,
+            dict_dist,
+            dc[0],
+            mut out,
+        )
+    } else {
+        chain_find_match(
+            mut h,
+            data,
+            local_pos,
+            base_global,
+            max_len,
+            max_backward,
+            dict_dist,
+            dc,
+            mut out,
+        )
+    }
+}
+
+fn hasher_store(mut h: EncHasher, data: Bytes, local_pos: u64, global_pos: u64) noalloc {
+    if h.mode == 1 {
+        quickly_store(mut h, data, local_pos, global_pos)
+    } else {
+        chain_store(mut h, data, local_pos, global_pos)
+    }
+}
+
+fn create_backward_references(
+    data: Bytes,
+    start_local: u64,
+    num_bytes: u64,
+    base_global: u64,
+    quality: u8,
+    mut h: EncHasher,
+    mut dc: Inline[u64, 16],
+    mut last_insert_len: u64,
+    mut cmds: List[u64],
+    mut num_literals: u64,
+) {
+    let pos_end = start_local + num_bytes
+    let store_end = if num_bytes >= 8 {
+        pos_end - 7
+    } else {
+        start_local
+    }
+    let sparse_win: u64 = if quality < 9 {
+        64
+    } else {
+        512
+    }
+    let min_score = SCORE_BASE + 100
+    let mut pos = start_local
+    let mut ins_len = last_insert_len
+    let mut apply_sparse = pos + sparse_win
+
+    prepare_dist_cache(mut dc, h.num_last_check)
+
+    while pos + 8 < pos_end {
+        let mut max_len = pos_end - pos
+        let cur_g = base_global + pos
+        let max_bw = order.min(cur_g, MAX_BACKWARD_LIMIT_22)
+        let mut sr = MatchRes(len: 0, dist: 0, score: min_score, delta: 0)
+        hasher_find_match(mut h, data, pos, base_global, max_len, max_bw, max_bw, dc, mut sr)
+
+        if sr.score > min_score {
+            // Lazy lookahead (up to 4 delayed steps).
+            let mut delayed: u64 = 0
+            max_len -= 1
+            while true {
+                let init_len = if quality < 5 {
+                    order.min(sr.len - 1, max_len)
+                } else {
+                    0u64
+                }
+                let mut sr2 = MatchRes(len: init_len, dist: 0, score: min_score, delta: 0)
+                let next_g = base_global + pos + 1
+                let max_bw2 = order.min(next_g, MAX_BACKWARD_LIMIT_22)
+                hasher_find_match(
+                    mut h,
+                    data,
+                    pos + 1,
+                    base_global,
+                    max_len,
+                    max_bw2,
+                    max_bw2,
+                    dc,
+                    mut sr2,
+                )
+                if sr2.score >= sr.score + 175 {
+                    pos += 1
+                    ins_len += 1
+                    sr = sr2
+                    delayed += 1
+                    if delayed < 4 && pos + 8 < pos_end {
+                        max_len -= 1
+                        continue
+                    }
+                }
+                break
+            }
+            apply_sparse = pos + 2 * sr.len + sparse_win
+            let emit_g = base_global + pos
+            let dict_start = order.min(emit_g, MAX_BACKWARD_LIMIT_22)
+            let dcode = compute_distance_code(sr.dist, dict_start, dc)
+            if sr.dist <= dict_start && dcode > 0 {
+                dc[3] = dc[2]
+                dc[2] = dc[1]
+                dc[1] = dc[0]
+                dc[0] = sr.dist
+                prepare_dist_cache(mut dc, h.num_last_check)
+            }
+            push_cmd(mut cmds, ins_len, sr.len, sr.delta, dcode)
+            num_literals += ins_len
+            ins_len = 0
+
+            // Store hashes for skipped match interior (avoiding RLE hash poisoning).
+            let mut r_start = pos + 2
+            let r_end = order.min(pos + sr.len, store_end)
+            if sr.dist < (sr.len >> 2) {
+                let skip_to = pos + sr.len - (sr.dist << 2)
+                if skip_to > r_start {
+                    r_start = order.min(r_end, skip_to)
+                }
+            }
+            let mut rp = r_start
+            while rp < r_end {
+                hasher_store(mut h, data, rp, base_global + rp)
+                rp += 1
+            }
+            pos += sr.len
+        } else {
+            ins_len += 1
+            pos += 1
+            if pos > apply_sparse {
+                if pos > apply_sparse + 4 * sparse_win {
+                    let jump_end = if pos_end > 7 {
+                        order.min(pos + 16, pos_end - 7)
+                    } else {
+                        pos
+                    }
+                    while pos < jump_end {
+                        hasher_store(mut h, data, pos, base_global + pos)
+                        pos += 4
+                        ins_len += 4
+                    }
+                } else {
+                    let jump_end = if pos_end > 7 {
+                        order.min(pos + 8, pos_end - 7)
+                    } else {
+                        pos
+                    }
+                    while pos < jump_end {
+                        hasher_store(mut h, data, pos, base_global + pos)
+                        pos += 2
+                        ins_len += 2
+                    }
+                }
+            }
+        }
+    }
+    ins_len += pos_end - pos
+    last_insert_len = ins_len
+}
+
+// =========================================================================
+// Whole-buffer one-shot encoder (zero input copy, writes into caller's out)
+// =========================================================================
+
+fn enc_oneshot(mut out: Bytes, data: Bytes, quality: u8) {
+    let n = list.len(data)
+    let mut bw = bw_new(list.len(out))
+    // Stream header: WBITS = 22 (4 bits: 0b1011 = 11).
+    bw_write(mut out, mut bw, 4, 11)
+    if n == 0 {
+        // Empty final metablock: ISLAST=1, ISEMPTY=1.
+        bw_write(mut out, mut bw, 2, 3)
+        bw_finish(mut out, mut bw)
+        return
+    }
+
+    let mut h = enc_hasher_new(quality, n)
+    if quality <= 1 {
+        encode_two_pass_fragment(data, 0, n, true, h.bucket_bits, mut h.buckets, mut out, mut bw)
+        bw_finish(mut out, mut bw)
+        return
+    }
+
+    let mut dc: Inline[u64, 16] = [4, 11, 15, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut cmds: List[u64] = list.with_capacity(65536)
+    let block_step: u64 = if quality < 4 {
+        1u64 << 14
+    } else if quality >= 9 {
+        1u64 << 18
+    } else {
+        1u64 << 16
+    }
+    let max_meta: u64 = 1u64 << 23
+    let max_syms: u64 = max_meta >> 3
+
+    let mut flush_pos: u64 = 0
+    let mut proc_pos: u64 = 0
+    let mut last_ins: u64 = 0
+    let mut num_lits: u64 = 0
+    let mut saved_dc = dc
+
+    while proc_pos < n {
+        let chunk = order.min(n - proc_pos, block_step)
+        // Stitch last 3 bytes from previous block into hasher.
+        if proc_pos >= 3 && chunk >= 7 {
+            hasher_store(mut h, data, proc_pos - 3, proc_pos - 3)
+            hasher_store(mut h, data, proc_pos - 2, proc_pos - 2)
+            hasher_store(mut h, data, proc_pos - 1, proc_pos - 1)
+        }
+        create_backward_references(
+            data,
+            proc_pos,
+            chunk,
+            0,
+            quality,
+            mut h,
+            mut dc,
+            mut last_ins,
+            mut cmds,
+            mut num_lits,
+        )
+        proc_pos += chunk
+        let is_last = proc_pos == n
+        let meta_len = proc_pos - flush_pos
+        let n_cmds = list.len(cmds) >> 1
+        let need_flush = is_last
+            || meta_len + block_step > max_meta
+            || num_lits >= max_syms
+            || n_cmds >= max_syms
+            || (quality < 4 && num_lits + n_cmds >= 0x2fff)
+        if need_flush {
+            if last_ins > 0 {
+                push_insert_cmd(mut cmds, last_ins)
+                num_lits += last_ins
+                last_ins = 0
+            }
+            let p1 = if flush_pos >= 1 {
+                data[flush_pos - 1]
+            } else {
+                0u8
+            }
+            let p2 = if flush_pos >= 2 {
+                data[flush_pos - 2]
+            } else {
+                0u8
+            }
+            let kept = if quality < 4 {
+                store_metablock_trivial(data, flush_pos, meta_len, is_last, cmds, mut out, mut bw)
+            } else {
+                store_metablock_greedy(
+                    data,
+                    flush_pos,
+                    meta_len,
+                    p1,
+                    p2,
+                    is_last,
+                    quality,
+                    n,
+                    cmds,
+                    num_lits,
+                    mut out,
+                    mut bw,
+                )
+            }
+            if !kept {
+                dc = saved_dc
+            } else {
+                saved_dc = dc
+            }
+            list.clear(mut cmds)
+            num_lits = 0
+            flush_pos = proc_pos
+        }
+    }
+
+    bw_finish(mut out, mut bw)
+}
+
+// =========================================================================
+// Resumable streaming encoder (Encoder: send)
+// =========================================================================
+
+const STREAM_BUF_MAX: u64 = MAX_BACKWARD_LIMIT_22 + (1u64 << 18)
+
+type EncState: send {
+    quality: u8,
+    header_written: bool,
+    finished: bool,
+    base_global: u64,
+    flush_local: u64,
+    proc_local: u64,
+    last_ins: u64,
+    num_lits: u64,
+    dc: Inline[u64, 16],
+    saved_dc: Inline[u64, 16],
+    hasher: EncHasher,
+    ring: Bytes,
+    cmds: List[u64],
+    out_buf: Bytes,
+    bw: BitWriter,
+    out_drained: u64
+}
+
+fn enc_state_new(quality: u8) -> EncState {
+    let dc: Inline[u64, 16] = [4, 11, 15, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let size_hint: u64 = if quality <= 1 {
+        1u64 << 17
+    } else {
+        1u64 << 20
+    }
+    EncState(
+        quality: quality,
+        header_written: false,
+        finished: false,
+        base_global: 0,
+        flush_local: 0,
+        proc_local: 0,
+        last_ins: 0,
+        num_lits: 0,
+        dc: dc,
+        saved_dc: dc,
+        hasher: enc_hasher_new(quality, size_hint),
+        ring: list.with_capacity(65536),
+        cmds: list.with_capacity(16384),
+        out_buf: list.with_capacity(65536),
+        bw: bw_new(0),
+        out_drained: 0,
+    )
+}
+
+fn enc_drain(mut st: EncState, mut out: Bytes) -> (u64, bool) {
+    let avail_bytes = st.bw.pos - st.out_drained
+    if avail_bytes == 0 {
+        return (0u64, true)
+    }
+    let spare = list.capacity(out) - list.len(out)
+    let take_n = order.min(avail_bytes, spare)
+    if take_n > 0 {
+        let dst = list.len(out)
+        list.fill_within(mut out, take_n, 0u8)
+        list.copy_from_slice(
+            mut out,
+            dst,
+            list.slice(st.out_buf, st.out_drained, st.out_drained + take_n),
+        )
+        st.out_drained += take_n
+    }
+    if st.out_drained == st.bw.pos {
+        st.bw.pos = 0
+        st.out_drained = 0
+        (take_n, true)
+    } else {
+        (take_n, false)
+    }
+}
+
+fn enc_slide_ring(mut st: EncState) {
+    let len = list.len(st.ring)
+    if st.flush_local > MAX_BACKWARD_LIMIT_22 {
+        let shift = st.flush_local - MAX_BACKWARD_LIMIT_22
+        list.copy_within(mut st.ring, 0, shift, len)
+        list.truncate(mut st.ring, len - shift)
+        st.base_global += shift
+        st.flush_local -= shift
+        st.proc_local -= shift
+        // Guard u32 hash wraparound after 4 GiB of stream.
+        if st.base_global + list.len(st.ring) > 0xf0000000u64 {
+            enc_hasher_reset(mut st.hasher)
+            st.base_global = 0
+        }
+    }
+}
+
+fn enc_emit_pending(mut st: EncState, is_last: bool, sync_flush: bool) {
+    if !st.header_written {
+        bw_write(mut st.out_buf, mut st.bw, 4, 11)
+        st.header_written = true
+    }
+    let ring_len = list.len(st.ring)
+    let pending = ring_len - st.flush_local
+
+    if st.quality <= 1 {
+        if pending > 0 {
+            enc_hasher_reset(mut st.hasher)
+            encode_two_pass_fragment(
+                st.ring,
+                st.flush_local,
+                pending,
+                is_last,
+                st.hasher.bucket_bits,
+                mut st.hasher.buckets,
+                mut st.out_buf,
+                mut st.bw,
+            )
+            st.flush_local = ring_len
+            st.proc_local = ring_len
+        } else if is_last {
+            bw_write(mut st.out_buf, mut st.bw, 2, 3)
+            bw_align(mut st.out_buf, mut st.bw)
+        }
+        if sync_flush && !is_last {
+            // Empty metadata block (ISLAST=0, MNIBBLES=3, RESERVED=0, MSKIPBYTES=0) byte-aligns stream.
+            bw_write(mut st.out_buf, mut st.bw, 6, 0x06)
+            bw_align(mut st.out_buf, mut st.bw)
+        }
+        enc_slide_ring(mut st)
+        return
+    }
+
+    // Process any unprocessed bytes in st.ring into commands.
+    if st.proc_local < ring_len {
+        let chunk = ring_len - st.proc_local
+        if st.proc_local >= 3 && chunk >= 7 {
+            hasher_store(
+                mut st.hasher,
+                st.ring,
+                st.proc_local - 3,
+                st.base_global + st.proc_local - 3,
+            )
+            hasher_store(
+                mut st.hasher,
+                st.ring,
+                st.proc_local - 2,
+                st.base_global + st.proc_local - 2,
+            )
+            hasher_store(
+                mut st.hasher,
+                st.ring,
+                st.proc_local - 1,
+                st.base_global + st.proc_local - 1,
+            )
+        }
+        create_backward_references(
+            st.ring,
+            st.proc_local,
+            chunk,
+            st.base_global,
+            st.quality,
+            mut st.hasher,
+            mut st.dc,
+            mut st.last_ins,
+            mut st.cmds,
+            mut st.num_lits,
+        )
+        st.proc_local = ring_len
+    }
+
+    let meta_len = st.proc_local - st.flush_local
+    if meta_len == 0 {
+        if is_last {
+            bw_write(mut st.out_buf, mut st.bw, 2, 3)
+            bw_align(mut st.out_buf, mut st.bw)
+        } else if sync_flush && st.bw.bits != 0 {
+            bw_write(mut st.out_buf, mut st.bw, 6, 0x06)
+            bw_align(mut st.out_buf, mut st.bw)
+        }
+        return
+    }
+
+    if st.last_ins > 0 {
+        push_insert_cmd(mut st.cmds, st.last_ins)
+        st.num_lits += st.last_ins
+        st.last_ins = 0
+    }
+    let p1 = if st.flush_local >= 1 {
+        st.ring[st.flush_local - 1]
+    } else {
+        0u8
+    }
+    let p2 = if st.flush_local >= 2 {
+        st.ring[st.flush_local - 2]
+    } else {
+        0u8
+    }
+    let kept = if st.quality < 4 {
+        store_metablock_trivial(
+            st.ring,
+            st.flush_local,
+            meta_len,
+            is_last,
+            st.cmds,
+            mut st.out_buf,
+            mut st.bw,
+        )
+    } else {
+        store_metablock_greedy(
+            st.ring,
+            st.flush_local,
+            meta_len,
+            p1,
+            p2,
+            is_last,
+            st.quality,
+            1u64 << 20,
+            st.cmds,
+            st.num_lits,
+            mut st.out_buf,
+            mut st.bw,
+        )
+    }
+    if !kept {
+        st.dc = st.saved_dc
+    } else {
+        st.saved_dc = st.dc
+    }
+    list.clear(mut st.cmds)
+    st.num_lits = 0
+    st.flush_local = st.proc_local
+    if sync_flush && !is_last {
+        bw_write(mut st.out_buf, mut st.bw, 6, 0x06)
+        bw_align(mut st.out_buf, mut st.bw)
+    }
+    enc_slide_ring(mut st)
+}
+
+fn enc_step(mut st: EncState, mut out: Bytes, input: Bytes, lo: u64, hi: u64) -> Step {
+    let mut produced: u64 = 0
+    let mut at = lo
+    if st.finished {
+        let (p, drained) = enc_drain(mut st, mut out)
+        return Step(
+            consumed: 0,
+            produced: p,
+            stop: if drained {
+                Done()
+            } else {
+                NeedOutput()
+            },
+        )
+    }
+    let flush_thresh: u64 = if st.quality <= 1 {
+        TWO_PASS_BLOCK_SIZE
+    } else if st.quality < 4 {
+        1u64 << 15
+    } else {
+        1u64 << 17
+    }
+    while true {
+        let (p, drained) = enc_drain(mut st, mut out)
+        produced += p
+        if !drained {
+            return Step(consumed: at - lo, produced: produced, stop: NeedOutput())
+        }
+        if at >= hi {
+            return Step(consumed: at - lo, produced: produced, stop: NeedInput())
+        }
+        let pending = list.len(st.ring) - st.flush_local
+        if pending >= flush_thresh || list.len(st.ring) >= STREAM_BUF_MAX {
+            enc_emit_pending(mut st, false, false)
+            continue
+        }
+        let room = order.min(flush_thresh - pending, STREAM_BUF_MAX - list.len(st.ring))
+        let take_n = order.min(room, hi - at)
+        let dst = list.len(st.ring)
+        list.reserve(mut st.ring, take_n)
+        list.fill_within(mut st.ring, take_n, 0u8)
+        list.copy_from_slice(mut st.ring, dst, list.slice(input, at, at + take_n))
+        at += take_n
+    }
+    Step(consumed: at - lo, produced: produced, stop: NeedInput())
+}
+
+fn enc_flush_step(mut st: EncState, mut out: Bytes) -> Step {
+    if st.finished {
+        return enc_finish_step(mut st, mut out)
+    }
+    let mut produced: u64 = 0
+    let (p1, d1) = enc_drain(mut st, mut out)
+    produced += p1
+    if !d1 {
+        return Step(consumed: 0, produced: produced, stop: NeedOutput())
+    }
+    if list.len(st.ring) > st.flush_local || st.bw.bits != 0 {
+        enc_emit_pending(mut st, false, true)
+    }
+    let (p2, d2) = enc_drain(mut st, mut out)
+    produced += p2
+    Step(
+        consumed: 0,
+        produced: produced,
+        stop: if d2 {
+            Done()
+        } else {
+            NeedOutput()
+        },
+    )
+}
+
+fn enc_finish_step(mut st: EncState, mut out: Bytes) -> Step {
+    let mut produced: u64 = 0
+    let (p1, d1) = enc_drain(mut st, mut out)
+    produced += p1
+    if !d1 {
+        return Step(consumed: 0, produced: produced, stop: NeedOutput())
+    }
+    if !st.finished {
+        enc_emit_pending(mut st, true, false)
+        st.finished = true
+    }
+    let (p2, d2) = enc_drain(mut st, mut out)
+    produced += p2
+    Step(
+        consumed: 0,
+        produced: produced,
+        stop: if d2 {
+            Done()
+        } else {
+            NeedOutput()
+        },
+    )
+}

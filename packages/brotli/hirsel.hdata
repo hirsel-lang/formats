@@ -11,10 +11,17 @@ pkg_v1.Package(
         ("tables.hirsel", "brotli"),
         ("huffman.hirsel", "brotli"),
         ("decode.hirsel", "brotli"),
+        ("enc_tables.hirsel", "brotli"),
+        ("enc_huffman.hirsel", "brotli"),
+        ("enc_metablock.hirsel", "brotli"),
+        ("encode.hirsel", "brotli"),
     ],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
     tests: Some(Tests(
-        sources: [("laws/decode_laws.hirsel", "decode_laws")],
+        sources: [
+            ("laws/decode_laws.hirsel", "decode_laws"),
+            ("laws/encode_laws.hirsel", "encode_laws"),
+        ],
         root_limit: Some(134217728),
         grants: [],
         runs: [],

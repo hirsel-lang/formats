@@ -1,0 +1,1679 @@
+// Command representation, two-pass q0/q1 encoder, greedy block splitter,
+// and RFC 7932 metablock bitstream writer.
+
+const MAX_BACKWARD_LIMIT_22: u64 = (1u64 << 22) - 16
+
+const TWO_PASS_BLOCK_SIZE: u64 = 1u64 << 17
+
+const TWO_PASS_MAX_DIST: u64 = (1u64 << 18) - 16
+
+const HASH_MUL32: u64 = 0x1e35a7bd
+
+const HASH_MUL64: u64 = 0x1fe35a7bd3579bd3
+
+const SCORE_BASE: u64 = 30 * 64
+
+const LITERAL_BYTE_SCORE: u64 = 135
+
+const DISTANCE_BIT_PENALTY: u64 = 30
+
+// Commands are packed in two u64 words in a flat List[u64]:
+//   word0 = insert_len (low 32) | (copy_len << 32) (high 32)
+//   word1 = dist_extra (low 32) | (cmd_prefix << 32) [10 bits]
+//         | ((delta & 0x3f) << 42) [6 bits, signed two's complement]
+//         | (dist_prefix << 48) [16 bits: low 10 = dcode, high 6 = nbits]
+
+fn get_insert_len_code(insert_len: u64) -> u64 noalloc {
+    if insert_len < 6 {
+        insert_len
+    } else if insert_len < 130 {
+        let nbits = enc_log2_floor(insert_len - 2) - 1
+        (nbits << 1) + ((insert_len - 2) >> nbits) + 2
+    } else if insert_len < 2114 {
+        enc_log2_floor(insert_len - 66) + 10
+    } else if insert_len < 6210 {
+        21
+    } else if insert_len < 22594 {
+        22
+    } else {
+        23
+    }
+}
+
+fn get_copy_len_code(copy_len: u64) -> u64 noalloc {
+    if copy_len < 10 {
+        copy_len - 2
+    } else if copy_len < 134 {
+        let nbits = enc_log2_floor(copy_len - 6) - 1
+        (nbits << 1) + ((copy_len - 6) >> nbits) + 4
+    } else if copy_len < 2118 {
+        enc_log2_floor(copy_len - 70) + 12
+    } else {
+        23
+    }
+}
+
+fn combine_length_codes(inscode: u64, copycode: u64, use_last_dist: bool) -> u64 noalloc {
+    let bits64 = (copycode & 7) | ((inscode & 7) << 3)
+    if use_last_dist && inscode < 8 && copycode < 16 {
+        if copycode < 8 {
+            bits64
+        } else {
+            bits64 | 64
+        }
+    } else {
+        let off0 = 2 * ((copycode >> 3) + 3 * (inscode >> 3))
+        let off = (off0 << 5) + 0x40 + ((0x520d40u64 >> off0) & 0xc0)
+        off | bits64
+    }
+}
+
+fn prefix_encode_copy_distance_0(dist_code: u64) -> (u64, u64) noalloc {
+    if dist_code < 16 {
+        return (dist_code, 0u64)
+    }
+    let dist = 4 + (dist_code - 16)
+    let nbits = enc_log2_floor(dist) - 1
+    let prefix = (dist >> nbits) & 1
+    let offset = (2 + prefix) << nbits
+    let dcode = (nbits << 10) | (16 + 2 * (nbits - 1) + prefix)
+    (dcode, dist - offset)
+}
+
+fn push_cmd(
+    mut cmds: List[u64],
+    insert_len: u64,
+    copy_len: u64,
+    len_code_delta: u64,
+    dist_code: u64,
+) {
+    let (dist_prefix, dist_extra) = prefix_encode_copy_distance_0(dist_code)
+    let copy_len_for_code = int.wrapping_add(copy_len, len_code_delta)
+    let inscode = get_insert_len_code(insert_len)
+    let copycode = get_copy_len_code(copy_len_for_code)
+    let cmd_prefix = combine_length_codes(inscode, copycode, (dist_prefix & 0x3ff) == 0)
+    let w0 = (insert_len & 0xffffffff) | ((copy_len & 0xffffffff) << 32)
+    let w1 = (dist_extra & 0xffffffff)
+        | ((cmd_prefix & 0x3ff) << 32)
+        | ((len_code_delta & 0x3f) << 42)
+        | ((dist_prefix & 0xffff) << 48)
+    list.push(mut cmds, w0)
+    list.push(mut cmds, w1)
+}
+
+fn push_insert_cmd(mut cmds: List[u64], insert_len: u64) {
+    let inscode = get_insert_len_code(insert_len)
+    let copycode = get_copy_len_code(4)
+    let cmd_prefix = combine_length_codes(inscode, copycode, false)
+    let w0 = insert_len & 0xffffffff
+    // copy_len = 0, delta = 4 -> copy_len_code = 4, dist_prefix = 16
+    let w1 = ((cmd_prefix & 0x3ff) << 32) | (4u64 << 42) | (16u64 << 48)
+    list.push(mut cmds, w0)
+    list.push(mut cmds, w1)
+}
+
+fn cmd_copy_len_code_of(w0: u64, w1: u64) -> u64 noalloc {
+    let copy_len = w0 >> 32
+    let raw_delta = (w1 >> 42) & 0x3f
+    if raw_delta >= 32 {
+        copy_len - (64 - raw_delta)
+    } else {
+        copy_len + raw_delta
+    }
+}
+
+fn encode_mlen(length: u64) -> (u64, u64, u64) noalloc {
+    let lg = if length == 1 {
+        1u64
+    } else {
+        enc_log2_floor(length - 1) + 1
+    }
+    let mnibbles = if lg < 16 {
+        4u64
+    } else {
+        (lg + 3) / 4
+    }
+    (mnibbles - 4, mnibbles * 4, length - 1)
+}
+
+fn store_compressed_metablock_header(
+    is_last: bool,
+    length: u64,
+    mut out: Bytes,
+    mut bw: BitWriter,
+) {
+    if is_last {
+        bw_write(mut out, mut bw, 1, 1)
+        bw_write(mut out, mut bw, 1, 0)
+    } else {
+        bw_write(mut out, mut bw, 1, 0)
+    }
+    let (nib_bits, nlen_bits, len_bits) = encode_mlen(length)
+    bw_write(mut out, mut bw, 2, nib_bits)
+    bw_write(mut out, mut bw, nlen_bits, len_bits)
+    if !is_last {
+        bw_write(mut out, mut bw, 1, 0)
+    }
+}
+
+fn store_uncompressed_metablock(
+    is_last: bool,
+    data: Bytes,
+    start: u64,
+    length: u64,
+    mut out: Bytes,
+    mut bw: BitWriter,
+) {
+    let mut rem = length
+    let mut pos = start
+    while rem > 0 {
+        let chunk = order.min(rem, 1u64 << 24)
+        // Uncompressed metablock always has ISLAST = 0.
+        bw_write(mut out, mut bw, 1, 0)
+        let (nib_bits, nlen_bits, len_bits) = encode_mlen(chunk)
+        bw_write(mut out, mut bw, 2, nib_bits)
+        bw_write(mut out, mut bw, nlen_bits, len_bits)
+        bw_write(mut out, mut bw, 1, 1)
+        bw_write_bytes(mut out, mut bw, data, pos, pos + chunk)
+        pos += chunk
+        rem -= chunk
+    }
+    if is_last {
+        bw_write(mut out, mut bw, 2, 3)
+        bw_align(mut out, mut bw)
+    }
+}
+
+fn store_command_extra(insert_len: u64, copy_len_code: u64, mut out: Bytes, mut bw: BitWriter) {
+    let inscode = get_insert_len_code(insert_len)
+    let copycode = get_copy_len_code(copy_len_code)
+    let ins_nb = INS_EXTRA[inscode]
+    let copy_nb = COPY_EXTRA[copycode]
+    let ins_ex = insert_len - INS_BASE[inscode]
+    let copy_ex = copy_len_code - COPY_BASE[copycode]
+    bw_write(mut out, mut bw, ins_nb + copy_nb, (copy_ex << ins_nb) | ins_ex)
+}
+
+fn block_length_prefix_code(len: u64) -> u64 noalloc {
+    let mut code = if len >= 177 {
+        if len >= 753 {
+            20u64
+        } else {
+            14u64
+        }
+    } else if len >= 41 {
+        7u64
+    } else {
+        0u64
+    }
+    while code < 25 && len >= BLOCK_LEN_OFFSET[code + 1] {
+        code += 1
+    }
+    code
+}
+
+// =========================================================================
+// Fast two-pass encoder (qualities 0 and 1, port of BrotliCompressFragmentTwoPass)
+// =========================================================================
+
+fn two_pass_hash(data: Bytes, pos: u64, shift: u64, min_match: u64) -> u64 noalloc {
+    let w: u64 = list.word_le(data, pos)
+    let h = int.wrapping_mul(w << ((8 - min_match) * 8), HASH_MUL32)
+    h >> shift
+}
+
+fn two_pass_hash_at(word: u64, off: u64, shift: u64, min_match: u64) -> u64 noalloc {
+    let h = int.wrapping_mul((word >> (8 * off)) << ((8 - min_match) * 8), HASH_MUL32)
+    h >> shift
+}
+
+fn two_pass_is_match(data: Bytes, p1: u64, p2: u64, min_match: u64) -> bool noalloc {
+    let a: u32 = list.word_le(data, p1)
+    let b: u32 = list.word_le(data, p2)
+    if a != b {
+        return false
+    }
+    if min_match == 4 {
+        true
+    } else {
+        data[p1 + 4] == data[p2 + 4] && data[p1 + 5] == data[p2 + 5]
+    }
+}
+
+fn tp_emit_insert_len(insert_len: u64, mut cmds: List[u32]) {
+    if insert_len < 6 {
+        list.push(mut cmds, int.truncate(insert_len))
+    } else if insert_len < 130 {
+        let tail = insert_len - 2
+        let nbits = enc_log2_floor(tail) - 1
+        let prefix = tail >> nbits
+        let code = (nbits << 1) + prefix + 2
+        let extra = tail - (prefix << nbits)
+        list.push(mut cmds, int.truncate(code | (extra << 8)))
+    } else if insert_len < 2114 {
+        let tail = insert_len - 66
+        let nbits = enc_log2_floor(tail)
+        let code = nbits + 10
+        let extra = tail - (1u64 << nbits)
+        list.push(mut cmds, int.truncate(code | (extra << 8)))
+    } else if insert_len < 6210 {
+        list.push(mut cmds, int.truncate(21 | ((insert_len - 2114) << 8)))
+    } else if insert_len < 22594 {
+        list.push(mut cmds, int.truncate(22 | ((insert_len - 6210) << 8)))
+    } else {
+        list.push(mut cmds, int.truncate(23 | ((insert_len - 22594) << 8)))
+    }
+}
+
+fn tp_emit_copy_len(copy_len: u64, mut cmds: List[u32]) {
+    if copy_len < 10 {
+        list.push(mut cmds, int.truncate(copy_len + 38))
+    } else if copy_len < 134 {
+        let tail = copy_len - 6
+        let nbits = enc_log2_floor(tail) - 1
+        let prefix = tail >> nbits
+        let code = (nbits << 1) + prefix + 44
+        let extra = tail - (prefix << nbits)
+        list.push(mut cmds, int.truncate(code | (extra << 8)))
+    } else if copy_len < 2118 {
+        let tail = copy_len - 70
+        let nbits = enc_log2_floor(tail)
+        let code = nbits + 52
+        let extra = tail - (1u64 << nbits)
+        list.push(mut cmds, int.truncate(code | (extra << 8)))
+    } else {
+        list.push(mut cmds, int.truncate(63 | ((copy_len - 2118) << 8)))
+    }
+}
+
+fn tp_emit_copy_len_last_dist(copy_len: u64, mut cmds: List[u32]) {
+    if copy_len < 12 {
+        list.push(mut cmds, int.truncate(copy_len + 20))
+    } else if copy_len < 72 {
+        let tail = copy_len - 8
+        let nbits = enc_log2_floor(tail) - 1
+        let prefix = tail >> nbits
+        let code = (nbits << 1) + prefix + 28
+        let extra = tail - (prefix << nbits)
+        list.push(mut cmds, int.truncate(code | (extra << 8)))
+    } else if copy_len < 136 {
+        let tail = copy_len - 8
+        let code = (tail >> 5) + 54
+        let extra = tail & 31
+        list.push(mut cmds, int.truncate(code | (extra << 8)))
+        list.push(mut cmds, 64u32)
+    } else if copy_len < 2120 {
+        let tail = copy_len - 72
+        let nbits = enc_log2_floor(tail)
+        let code = nbits + 52
+        let extra = tail - (1u64 << nbits)
+        list.push(mut cmds, int.truncate(code | (extra << 8)))
+        list.push(mut cmds, 64u32)
+    } else {
+        list.push(mut cmds, int.truncate(63 | ((copy_len - 2120) << 8)))
+        list.push(mut cmds, 64u32)
+    }
+}
+
+fn tp_emit_distance(dist: u64, mut cmds: List[u32]) {
+    let d = dist + 3
+    let nbits = enc_log2_floor(d) - 1
+    let prefix = (d >> nbits) & 1
+    let offset = (2 + prefix) << nbits
+    let code = 2 * (nbits - 1) + prefix + 80
+    let extra = d - offset
+    list.push(mut cmds, int.truncate(code | (extra << 8)))
+}
+
+fn tp_store_commands(lits: Bytes, cmds: List[u32], mut out: Bytes, mut bw: BitWriter) {
+    let num_lits = list.len(lits)
+    let num_cmds = list.len(cmds)
+
+    let mut lit_histo: List[u32] = list.with_capacity(256)
+    list.fill(mut lit_histo, 256, 0u32)
+    for i in 0u64 .. num_lits {
+        let b: u64 = int.widen(lits[i])
+        lit_histo[b] += 1u32
+    }
+    let mut lit_depth: Bytes = list.with_capacity(256)
+    list.fill(mut lit_depth, 256, 0u8)
+    let mut lit_bits: List[u16] = list.with_capacity(256)
+    list.fill(mut lit_bits, 256, 0u16)
+    build_and_store_huffman_tree(
+        lit_histo,
+        0,
+        256,
+        256,
+        14,
+        mut lit_depth,
+        0,
+        mut lit_bits,
+        0,
+        mut out,
+        mut bw,
+    )
+
+    let mut cmd_histo: List[u32] = list.with_capacity(128)
+    list.fill(mut cmd_histo, 128, 0u32)
+    for i in 0u64 .. num_cmds {
+        let c: u64 = int.widen(cmds[i] & 0xff)
+        cmd_histo[c] += 1u32
+    }
+    cmd_histo[1] += 1u32
+    cmd_histo[2] += 1u32
+    cmd_histo[64] += 1u32
+    cmd_histo[84] += 1u32
+
+    let mut cmd_depth: Bytes = list.with_capacity(128)
+    list.fill(mut cmd_depth, 128, 0u8)
+    let mut cmd_bits: List[u16] = list.with_capacity(128)
+    list.fill(mut cmd_bits, 128, 0u16)
+    create_huffman_tree(cmd_histo, 0, 64, 15, mut cmd_depth, 0)
+    create_huffman_tree(cmd_histo, 64, 64, 14, mut cmd_depth, 64)
+
+    // Permute command depths into full alphabet order so canonical codes match.
+    let mut tmp_depth: Bytes = list.with_capacity(704)
+    list.fill(mut tmp_depth, 704, 0u8)
+    for i in 0u64 .. 24 {
+        tmp_depth[i] = cmd_depth[24 + i]
+    }
+    for i in 0u64 .. 8 {
+        tmp_depth[24 + i] = cmd_depth[i]
+        tmp_depth[32 + i] = cmd_depth[48 + i]
+        tmp_depth[40 + i] = cmd_depth[8 + i]
+        tmp_depth[48 + i] = cmd_depth[56 + i]
+        tmp_depth[56 + i] = cmd_depth[16 + i]
+    }
+    let mut tmp_bits: List[u16] = list.with_capacity(64)
+    list.fill(mut tmp_bits, 64, 0u16)
+    convert_bit_depths_to_symbols(tmp_depth, 0, 64, mut tmp_bits, 0)
+    for i in 0u64 .. 8 {
+        cmd_bits[i] = tmp_bits[24 + i]
+        cmd_bits[8 + i] = tmp_bits[40 + i]
+        cmd_bits[16 + i] = tmp_bits[56 + i]
+        cmd_bits[48 + i] = tmp_bits[32 + i]
+        cmd_bits[56 + i] = tmp_bits[48 + i]
+    }
+    for i in 0u64 .. 24 {
+        cmd_bits[24 + i] = tmp_bits[i]
+    }
+    convert_bit_depths_to_symbols(cmd_depth, 64, 64, mut cmd_bits, 64)
+
+    // Build full 704-symbol command depth table and store it.
+    for i in 0u64 .. 704 {
+        tmp_depth[i] = 0u8
+    }
+    for i in 0u64 .. 8 {
+        tmp_depth[i] = cmd_depth[24 + i]
+        tmp_depth[64 + i] = cmd_depth[32 + i]
+        tmp_depth[128 + i] = cmd_depth[40 + i]
+        tmp_depth[192 + i] = cmd_depth[48 + i]
+        tmp_depth[384 + i] = cmd_depth[56 + i]
+        tmp_depth[128 + 8 * i] = cmd_depth[i]
+        tmp_depth[256 + 8 * i] = cmd_depth[8 + i]
+        tmp_depth[448 + 8 * i] = cmd_depth[16 + i]
+    }
+    store_huffman_tree_complex(tmp_depth, 0, 704, mut out, mut bw)
+    store_huffman_tree_complex(cmd_depth, 64, 64, mut out, mut bw)
+
+    let mut lit_at: u64 = 0
+    for i in 0u64 .. num_cmds {
+        let cmd: u64 = int.widen(cmds[i])
+        let code = cmd & 0xff
+        let extra = cmd >> 8
+        bw_write(mut out, mut bw, int.widen(cmd_depth[code]), int.widen(cmd_bits[code]))
+        let neb: u64 = int.widen(TWO_PASS_EXTRA[code])
+        bw_write(mut out, mut bw, neb, extra)
+        if code < 24 {
+            let insert = INS_BASE[code] + extra
+            let lit_end = lit_at + insert
+            while lit_at < lit_end {
+                let b: u64 = int.widen(lits[lit_at])
+                bw_write(mut out, mut bw, int.widen(lit_depth[b]), int.widen(lit_bits[b]))
+                lit_at += 1
+            }
+        }
+    }
+}
+
+fn tp_should_compress(data: Bytes, start: u64, block_size: u64, num_lits: u64) -> bool {
+    let corpus_f: f64 = float.from_int(block_size)
+    if float.from_int(num_lits) < 0.98 * corpus_f {
+        return true
+    }
+    let max_cost = corpus_f * 8.0 * 0.98 / 43.0
+    let mut histo: List[u32] = list.with_capacity(256)
+    list.fill(mut histo, 256, 0u32)
+    let mut i: u64 = 0
+    while i < block_size {
+        let b: u64 = int.widen(data[start + i])
+        histo[b] += 1u32
+        i += 43
+    }
+    bits_entropy(histo, 0, 256) < max_cost
+}
+
+fn tp_set_u32(mut table: Bytes, off: u64, val: u64) noalloc {
+    let v: u32 = int.truncate(val)
+    list.set_word_le(mut table, off, v)
+}
+
+fn encode_two_pass_fragment(
+    data: Bytes,
+    base_pos: u64,
+    total_len: u64,
+    is_last: bool,
+    table_bits: u64,
+    mut table: Bytes,
+    mut out: Bytes,
+    mut bw: BitWriter,
+) {
+    let min_match = if table_bits <= 15 {
+        4u64
+    } else {
+        6u64
+    }
+    let shift = 64 - table_bits
+    let table_mask = ((1u64 << table_bits) - 1) << 2
+    assert(table_mask + 4 <= list.len(table))
+    let saved_pos = bw.pos
+    let saved_acc = bw.acc
+    let saved_bits = bw.bits
+    let start_bit_pos = bw_bit_pos(bw)
+
+    let mut cmds: List[u32] = list.with_capacity(32768)
+    let mut lits: Bytes = list.with_capacity(TWO_PASS_BLOCK_SIZE)
+
+    let mut cur_start = base_pos
+    let end_all = base_pos + total_len
+    while cur_start < end_all {
+        let rem_total = end_all - cur_start
+        let block_size = order.min(rem_total, TWO_PASS_BLOCK_SIZE)
+        let ip_end = cur_start + block_size
+        list.clear(mut cmds)
+        list.clear(mut lits)
+
+        let mut ip = cur_start
+        let mut next_emit = cur_start
+        let mut last_dist: u64 = 0
+        if block_size >= 16 {
+            let len_limit = order.min(block_size - min_match, rem_total - 16)
+            let ip_limit = cur_start + len_limit
+            ip += 1
+            let mut next_hash = two_pass_hash(data, ip, shift, min_match)
+            let mut done = false
+            while !done {
+                let mut skip: u64 = 32
+                let mut next_ip = ip
+                let mut cand: u64 = 0
+                let mut found = false
+                while !found {
+                    let hash = next_hash
+                    let step = skip >> 5
+                    skip += 1
+                    ip = next_ip
+                    next_ip = ip + step
+                    if next_ip > ip_limit {
+                        done = true
+                        break
+                    }
+                    next_hash = two_pass_hash(data, next_ip, shift, min_match)
+                    if last_dist > 0 && ip >= base_pos + last_dist {
+                        let lc = ip - last_dist
+                        if two_pass_is_match(data, ip, lc, min_match) {
+                            tp_set_u32(mut table, (hash << 2) & table_mask, ip - base_pos)
+                            cand = lc
+                            found = true
+                            break
+                        }
+                    }
+                    let prev_rel: u32 = list.word_le(table, (hash << 2) & table_mask)
+                    cand = base_pos + int.widen(prev_rel)
+                    tp_set_u32(mut table, (hash << 2) & table_mask, ip - base_pos)
+                    if cand < ip
+                        && ip - cand <= TWO_PASS_MAX_DIST
+                        && two_pass_is_match(data, ip, cand, min_match) {
+                        found = true
+                    }
+                }
+                if done {
+                    break
+                }
+                // Step 2: Emit found match + preceding literals.
+                let base = ip
+                let max_extra = ip_end - ip - min_match
+                let matched = min_match
+                    + find_match_len(data, cand + min_match, ip + min_match, max_extra)
+                let dist = base - cand
+                let insert = base - next_emit
+                ip += matched
+                tp_emit_insert_len(insert, mut cmds)
+                if insert > 0 {
+                    let lo = list.len(lits)
+                    list.fill_within(mut lits, insert, 0u8)
+                    list.copy_from_slice(mut lits, lo, list.slice(data, next_emit, base))
+                }
+                if dist == last_dist {
+                    list.push(mut cmds, 64u32)
+                } else {
+                    tp_emit_distance(dist, mut cmds)
+                    last_dist = dist
+                }
+                tp_emit_copy_len_last_dist(matched, mut cmds)
+                next_emit = ip
+                if ip >= ip_limit {
+                    break
+                }
+                // Update hashes inside end of match and check immediate follow-up matches.
+                let mut cur_hash: u64 = 0
+                if min_match == 4 {
+                    let w: u64 = list.word_le(data, ip - 3)
+                    cur_hash = two_pass_hash_at(w, 3, shift, 4)
+                    tp_set_u32(
+                        mut table,
+                        (two_pass_hash_at(w, 0, shift, 4) << 2) & table_mask,
+                        ip - base_pos - 3,
+                    )
+                    tp_set_u32(
+                        mut table,
+                        (two_pass_hash_at(w, 1, shift, 4) << 2) & table_mask,
+                        ip - base_pos - 2,
+                    )
+                    tp_set_u32(
+                        mut table,
+                        (two_pass_hash_at(w, 2, shift, 4) << 2) & table_mask,
+                        ip - base_pos - 1,
+                    )
+                } else {
+                    let w1: u64 = list.word_le(data, ip - 5)
+                    tp_set_u32(
+                        mut table,
+                        (two_pass_hash_at(w1, 0, shift, 6) << 2) & table_mask,
+                        ip - base_pos - 5,
+                    )
+                    tp_set_u32(
+                        mut table,
+                        (two_pass_hash_at(w1, 1, shift, 6) << 2) & table_mask,
+                        ip - base_pos - 4,
+                    )
+                    tp_set_u32(
+                        mut table,
+                        (two_pass_hash_at(w1, 2, shift, 6) << 2) & table_mask,
+                        ip - base_pos - 3,
+                    )
+                    let w2: u64 = list.word_le(data, ip - 2)
+                    cur_hash = two_pass_hash_at(w2, 2, shift, 6)
+                    tp_set_u32(
+                        mut table,
+                        (two_pass_hash_at(w2, 0, shift, 6) << 2) & table_mask,
+                        ip - base_pos - 2,
+                    )
+                    tp_set_u32(
+                        mut table,
+                        (two_pass_hash_at(w2, 1, shift, 6) << 2) & table_mask,
+                        ip - base_pos - 1,
+                    )
+                }
+                let prev2: u32 = list.word_le(table, (cur_hash << 2) & table_mask)
+                cand = base_pos + int.widen(prev2)
+                tp_set_u32(mut table, (cur_hash << 2) & table_mask, ip - base_pos)
+
+                while cand < ip
+                    && ip - cand <= TWO_PASS_MAX_DIST
+                    && two_pass_is_match(data, ip, cand, min_match) {
+                    let b2 = ip
+                    let m2 = min_match
+                        + find_match_len(
+                            data,
+                            cand + min_match,
+                            ip + min_match,
+                            ip_end - ip - min_match,
+                        )
+                    ip += m2
+                    last_dist = b2 - cand
+                    tp_emit_copy_len(m2, mut cmds)
+                    tp_emit_distance(last_dist, mut cmds)
+                    next_emit = ip
+                    if ip >= ip_limit {
+                        done = true
+                        break
+                    }
+                    if min_match == 4 {
+                        let w: u64 = list.word_le(data, ip - 3)
+                        cur_hash = two_pass_hash_at(w, 3, shift, 4)
+                        tp_set_u32(
+                            mut table,
+                            (two_pass_hash_at(w, 0, shift, 4) << 2) & table_mask,
+                            ip - base_pos - 3,
+                        )
+                        tp_set_u32(
+                            mut table,
+                            (two_pass_hash_at(w, 1, shift, 4) << 2) & table_mask,
+                            ip - base_pos - 2,
+                        )
+                        tp_set_u32(
+                            mut table,
+                            (two_pass_hash_at(w, 2, shift, 4) << 2) & table_mask,
+                            ip - base_pos - 1,
+                        )
+                    } else {
+                        let w1: u64 = list.word_le(data, ip - 5)
+                        tp_set_u32(
+                            mut table,
+                            (two_pass_hash_at(w1, 0, shift, 6) << 2) & table_mask,
+                            ip - base_pos - 5,
+                        )
+                        tp_set_u32(
+                            mut table,
+                            (two_pass_hash_at(w1, 1, shift, 6) << 2) & table_mask,
+                            ip - base_pos - 4,
+                        )
+                        tp_set_u32(
+                            mut table,
+                            (two_pass_hash_at(w1, 2, shift, 6) << 2) & table_mask,
+                            ip - base_pos - 3,
+                        )
+                        let w2: u64 = list.word_le(data, ip - 2)
+                        cur_hash = two_pass_hash_at(w2, 2, shift, 6)
+                        tp_set_u32(
+                            mut table,
+                            (two_pass_hash_at(w2, 0, shift, 6) << 2) & table_mask,
+                            ip - base_pos - 2,
+                        )
+                        tp_set_u32(
+                            mut table,
+                            (two_pass_hash_at(w2, 1, shift, 6) << 2) & table_mask,
+                            ip - base_pos - 1,
+                        )
+                    }
+                    let prev3: u32 = list.word_le(table, (cur_hash << 2) & table_mask)
+                    cand = base_pos + int.widen(prev3)
+                    tp_set_u32(mut table, (cur_hash << 2) & table_mask, ip - base_pos)
+                }
+                if done {
+                    break
+                }
+                ip += 1
+                next_hash = two_pass_hash(data, ip, shift, min_match)
+            }
+        }
+        if next_emit < ip_end {
+            let insert = ip_end - next_emit
+            tp_emit_insert_len(insert, mut cmds)
+            let lo = list.len(lits)
+            list.fill_within(mut lits, insert, 0u8)
+            list.copy_from_slice(mut lits, lo, list.slice(data, next_emit, ip_end))
+        }
+
+        if tp_should_compress(data, cur_start, block_size, list.len(lits)) {
+            store_compressed_metablock_header(false, block_size, mut out, mut bw)
+            // No block splits, no contexts (13 zero bits).
+            bw_write(mut out, mut bw, 13, 0)
+            tp_store_commands(lits, cmds, mut out, mut bw)
+        } else {
+            store_uncompressed_metablock(false, data, cur_start, block_size, mut out, mut bw)
+        }
+        cur_start += block_size
+    }
+
+    // Rewrite as uncompressed if compressed output expanded.
+    if bw_bit_pos(bw) - start_bit_pos > 31 + (total_len << 3) {
+        bw.pos = saved_pos
+        bw.acc = saved_acc
+        bw.bits = saved_bits
+        store_uncompressed_metablock(false, data, base_pos, total_len, mut out, mut bw)
+    }
+
+    if is_last {
+        bw_write(mut out, mut bw, 2, 3)
+        bw_align(mut out, mut bw)
+    }
+}
+
+// =========================================================================
+// General metablock writer (q2..q9): trivial & greedy block splitting
+// =========================================================================
+
+fn should_compress_general(
+    data: Bytes,
+    start: u64,
+    length: u64,
+    num_literals: u64,
+    num_commands: u64,
+) -> bool {
+    if length <= 2 {
+        return false
+    }
+    if num_commands < (length >> 8) + 2 {
+        let nl_f: f64 = float.from_int(num_literals)
+        let len_f: f64 = float.from_int(length)
+        if nl_f > 0.99 * len_f {
+            let mut histo: List[u32] = list.with_capacity(256)
+            list.fill(mut histo, 256, 0u32)
+            let mut pos = start
+            let end = start + length
+            while pos < end {
+                let b: u64 = int.widen(data[pos])
+                histo[b] += 1u32
+                pos += 13
+            }
+            let thresh: f64 = len_f * 7.92 / 13.0
+            if bits_entropy(histo, 0, 256) > thresh {
+                return false
+            }
+        }
+    }
+    true
+}
+
+fn decide_literal_context_map(
+    data: Bytes,
+    start: u64,
+    length: u64,
+    quality: u8,
+    size_hint: u64,
+) -> (u64, u64) {
+    // Returns (num_contexts, map_kind):
+    //   map_kind 0 = none (1 context)
+    //   map_kind 1 = STATIC_CTX_SIMPLE_UTF8 (2 contexts)
+    //   map_kind 2 = STATIC_CTX_CONT (3 contexts)
+    //   map_kind 3 = STATIC_CTX_COMPLEX_UTF8 (13 contexts)
+    if quality < 5 || length < 64 {
+        return (1u64, 0u64)
+    }
+    let end = start + length
+    if size_hint >= (1u64 << 20) {
+        let ctx_lut = bytebuf.as_bytes(CONTEXT_LUT)
+        let mut combined: List[u32] = list.with_capacity(32)
+        list.fill(mut combined, 32, 0u32)
+        let mut ctx_histo: List[u32] = list.with_capacity(13 * 32)
+        list.fill(mut ctx_histo, 13 * 32, 0u32)
+        let mut total: u64 = 0
+        let mut pos = start
+        while pos + 64 <= end {
+            let mut prev2: u64 = int.widen(data[pos])
+            let mut prev1: u64 = int.widen(data[pos + 1])
+            for p in (pos + 2) .. (pos + 64) {
+                let lit: u64 = int.widen(data[p])
+                let c1: u64 = int.widen(ctx_lut[1024 + prev1])
+                let c2: u64 = int.widen(ctx_lut[1280 + prev2])
+                let ctx_idx = (c1 | c2) & 63
+                let c: u64 = int.widen(STATIC_CTX_COMPLEX_UTF8[ctx_idx])
+                let bucket = lit >> 3
+                total += 1
+                combined[bucket] += 1u32
+                ctx_histo[(c << 5) + bucket] += 1u32
+                prev2 = prev1
+                prev1 = lit
+            }
+            pos += 4096
+        }
+        if total > 0 {
+            let tot_f: f64 = float.from_int(total)
+            let inv: f64 = 1.0 / tot_f
+            let e1 = shannon_entropy(combined, 0, 32) * inv
+            let mut e2: f64 = 0.0
+            for c in 0u64 .. 13 {
+                e2 += shannon_entropy(ctx_histo, c << 5, 32)
+            }
+            e2 *= inv
+            if e2 <= 3.0 && e1 - e2 >= 0.2 {
+                return (13u64, 3u64)
+            }
+        }
+    }
+    // Bigram UTF-8 prefix analysis.
+    let mut bigram: List[u32] = list.with_capacity(9)
+    list.fill(mut bigram, 9, 0u32)
+    let lut: Inline[u64, 4] = [0, 0, 1, 2]
+    let mut pos = start
+    while pos + 64 <= end {
+        let mut prev = lut[int.widen(data[pos]) >> 6] * 3
+        for p in (pos + 1) .. (pos + 64) {
+            let cur = lut[int.widen(data[p]) >> 6]
+            bigram[prev + cur] += 1u32
+            prev = cur * 3
+        }
+        pos += 4096
+    }
+    let mut mono: List[u32] = list.with_capacity(3)
+    list.fill(mut mono, 3, 0u32)
+    let mut two: List[u32] = list.with_capacity(6)
+    list.fill(mut two, 6, 0u32)
+    for i in 0u64 .. 9 {
+        mono[i % 3] += bigram[i]
+        two[i % 6] += bigram[i]
+    }
+    let total: u64 = int.widen(mono[0]) + int.widen(mono[1]) + int.widen(mono[2])
+    if total == 0 {
+        return (1u64, 0u64)
+    }
+    let tot_f: f64 = float.from_int(total)
+    let inv: f64 = 1.0 / tot_f
+    let e1 = shannon_entropy(mono, 0, 3) * inv
+    let e2 = (shannon_entropy(two, 0, 3) + shannon_entropy(two, 3, 3)) * inv
+    let e3 = if quality < 7 {
+        e1 * 10.0
+    } else {
+        (
+            shannon_entropy(bigram, 0, 3)
+                + shannon_entropy(bigram, 3, 3)
+                + shannon_entropy(bigram, 6, 3)
+        )
+            * inv
+    }
+    if e1 - e2 < 0.2 && e1 - e3 < 0.2 {
+        (1u64, 0u64)
+    } else if e2 - e3 < 0.02 {
+        (2u64, 1u64)
+    } else {
+        (3u64, 2u64)
+    }
+}
+
+fn static_ctx_lookup(map_kind: u64, ctx6: u64) -> u64 noalloc {
+    if map_kind == 1 {
+        int.widen(STATIC_CTX_SIMPLE_UTF8[ctx6])
+    } else if map_kind == 2 {
+        int.widen(STATIC_CTX_CONT[ctx6])
+    } else {
+        int.widen(STATIC_CTX_COMPLEX_UTF8[ctx6])
+    }
+}
+
+type GreedySplitter: send {
+    alpha: u64,
+    num_ctx: u64,
+    max_types: u64,
+    min_block: u64,
+    threshold: f64,
+    target_block: u64,
+    block_size: u64,
+    num_blocks: u64,
+    num_types: u64,
+    curr_ix: u64,
+    last_ix0: u64,
+    last_ix1: u64,
+    merge_last: u64,
+    types: Bytes,
+    lengths: List[u32],
+    histos: List[u32],
+    last_ent0: List[f64],
+    last_ent1: List[f64],
+    tmp0: List[u32],
+    tmp1: List[u32]
+}
+
+fn gs_new(
+    alpha: u64,
+    num_ctx: u64,
+    min_block: u64,
+    threshold: f64,
+    num_symbols: u64,
+) -> GreedySplitter {
+    let max_blocks = num_symbols / min_block + 2
+    let max_types = 256 / num_ctx
+    let max_alloc_types = order.min(max_blocks, max_types + 1)
+    let histo_slots = max_alloc_types * num_ctx * alpha
+    let mut histos: List[u32] = list.with_capacity(histo_slots)
+    list.fill(mut histos, histo_slots, 0u32)
+    let mut last_ent0: List[f64] = list.with_capacity(num_ctx)
+    list.fill(mut last_ent0, num_ctx, 0.0)
+    let mut last_ent1: List[f64] = list.with_capacity(num_ctx)
+    list.fill(mut last_ent1, num_ctx, 0.0)
+    let mut tmp0: List[u32] = list.with_capacity(num_ctx * alpha)
+    list.fill(mut tmp0, num_ctx * alpha, 0u32)
+    let mut tmp1: List[u32] = list.with_capacity(num_ctx * alpha)
+    list.fill(mut tmp1, num_ctx * alpha, 0u32)
+    GreedySplitter(
+        alpha: alpha,
+        num_ctx: num_ctx,
+        max_types: max_types,
+        min_block: min_block,
+        threshold: threshold,
+        target_block: min_block,
+        block_size: 0,
+        num_blocks: 0,
+        num_types: 0,
+        curr_ix: 0,
+        last_ix0: 0,
+        last_ix1: 0,
+        merge_last: 0,
+        types: list.with_capacity(max_blocks),
+        lengths: list.with_capacity(max_blocks),
+        histos: take histos,
+        last_ent0: take last_ent0,
+        last_ent1: take last_ent1,
+        tmp0: take tmp0,
+        tmp1: take tmp1,
+    )
+}
+
+fn gs_clear_slot(mut gs: GreedySplitter, slot: u64) noalloc {
+    let off = slot * gs.alpha
+    let n = gs.num_ctx * gs.alpha
+    if off + n <= list.len(gs.histos) {
+        for i in 0u64 .. n {
+            gs.histos[off + i] = 0u32
+        }
+    }
+}
+
+fn gs_finish_block(mut gs: GreedySplitter, is_final: bool) {
+    if gs.block_size < gs.min_block {
+        gs.block_size = gs.min_block
+    }
+    let a = gs.alpha
+    let nc = gs.num_ctx
+    if gs.num_blocks == 0 {
+        list.push(mut gs.types, 0u8)
+        list.push(mut gs.lengths, int.truncate(gs.block_size))
+        for c in 0u64 .. nc {
+            let e = bits_entropy(gs.histos, c * a, a)
+            gs.last_ent0[c] = e
+            gs.last_ent1[c] = e
+        }
+        gs.num_blocks = 1
+        gs.num_types = 1
+        gs.curr_ix = nc
+        gs_clear_slot(mut gs, gs.curr_ix)
+        gs.block_size = 0
+        return
+    }
+    if gs.block_size == 0 {
+        return
+    }
+    let mut diff0: f64 = 0.0
+    let mut diff1: f64 = 0.0
+    let mut cur_ents: Inline[f64, 16] = [0.0; 16]
+    let mut comb_ent0: Inline[f64, 16] = [0.0; 16]
+    let mut comb_ent1: Inline[f64, 16] = [0.0; 16]
+    for c in 0u64 .. nc {
+        let cur_off = (gs.curr_ix + c) * a
+        let l0_off = (gs.last_ix0 + c) * a
+        let l1_off = (gs.last_ix1 + c) * a
+        let t_off = c * a
+        let ce = bits_entropy(gs.histos, cur_off, a)
+        cur_ents[c] = ce
+        for k in 0u64 .. a {
+            let cv = gs.histos[cur_off + k]
+            gs.tmp0[t_off + k] = cv + gs.histos[l0_off + k]
+            gs.tmp1[t_off + k] = cv + gs.histos[l1_off + k]
+        }
+        let e0 = bits_entropy(gs.tmp0, t_off, a)
+        let e1 = bits_entropy(gs.tmp1, t_off, a)
+        comb_ent0[c] = e0
+        comb_ent1[c] = e1
+        diff0 += e0 - ce - gs.last_ent0[c]
+        diff1 += e1 - ce - gs.last_ent1[c]
+    }
+    if gs.num_types < gs.max_types && diff0 > gs.threshold && diff1 > gs.threshold {
+        // Emit new block type.
+        let new_type = gs.num_types
+        list.push(mut gs.types, int.truncate(new_type))
+        list.push(mut gs.lengths, int.truncate(gs.block_size))
+        gs.last_ix1 = gs.last_ix0
+        gs.last_ix0 = new_type * nc
+        for c in 0u64 .. nc {
+            gs.last_ent1[c] = gs.last_ent0[c]
+            gs.last_ent0[c] = cur_ents[c]
+        }
+        gs.num_blocks += 1
+        gs.num_types += 1
+        gs.curr_ix += nc
+        gs_clear_slot(mut gs, gs.curr_ix)
+        gs.block_size = 0
+        gs.merge_last = 0
+        gs.target_block = gs.min_block
+    } else if gs.num_blocks >= 2 && diff1 < diff0 - 20.0 {
+        // Merge with second-last block type.
+        let prev2_type = gs.types[gs.num_blocks - 2]
+        list.push(mut gs.types, prev2_type)
+        list.push(mut gs.lengths, int.truncate(gs.block_size))
+        let old0 = gs.last_ix0
+        gs.last_ix0 = gs.last_ix1
+        gs.last_ix1 = old0
+        for c in 0u64 .. nc {
+            let dst_off = (gs.last_ix0 + c) * a
+            let t_off = c * a
+            for k in 0u64 .. a {
+                gs.histos[dst_off + k] = gs.tmp1[t_off + k]
+            }
+            gs.last_ent1[c] = gs.last_ent0[c]
+            gs.last_ent0[c] = comb_ent1[c]
+        }
+        gs.num_blocks += 1
+        gs.block_size = 0
+        gs_clear_slot(mut gs, gs.curr_ix)
+        gs.merge_last = 0
+        gs.target_block = gs.min_block
+    } else {
+        // Merge with last block type.
+        gs.lengths[gs.num_blocks - 1] += int.truncate(gs.block_size)
+        for c in 0u64 .. nc {
+            let dst_off = (gs.last_ix0 + c) * a
+            let t_off = c * a
+            for k in 0u64 .. a {
+                gs.histos[dst_off + k] = gs.tmp0[t_off + k]
+            }
+            gs.last_ent0[c] = comb_ent0[c]
+            if gs.num_types == 1 {
+                gs.last_ent1[c] = comb_ent0[c]
+            }
+        }
+        gs.block_size = 0
+        gs_clear_slot(mut gs, gs.curr_ix)
+        gs.merge_last += 1
+        if gs.merge_last > 1 {
+            gs.target_block += gs.min_block
+        }
+    }
+    let _ = is_final
+}
+
+fn gs_add(mut gs: GreedySplitter, sym: u64, ctx: u64) {
+    let idx = (gs.curr_ix + ctx) * gs.alpha + sym
+    gs.histos[idx] += 1u32
+    gs.block_size += 1
+    if gs.block_size == gs.target_block {
+        gs_finish_block(mut gs, false)
+    }
+}
+
+type BlockEncState: send {
+    num_types: u64,
+    num_blocks: u64,
+    types: Bytes,
+    lengths: List[u32],
+    last_type: u64,
+    second_last_type: u64,
+    type_depths: Bytes,
+    type_bits: List[u16],
+    len_depths: Bytes,
+    len_bits: List[u16],
+    block_ix: u64,
+    block_len: u64,
+    entropy_ix: u64
+}
+
+fn block_enc_init_and_store(
+    num_types: u64,
+    take types: Bytes,
+    take lengths: List[u32],
+    mut out: Bytes,
+    mut bw: BitWriter,
+) -> BlockEncState {
+    let num_blocks = list.len(types)
+    let mut type_depths: Bytes = list.with_capacity(num_types + 2)
+    list.fill(mut type_depths, num_types + 2, 0u8)
+    let mut type_bits: List[u16] = list.with_capacity(num_types + 2)
+    list.fill(mut type_bits, num_types + 2, 0u16)
+    let mut len_depths: Bytes = list.with_capacity(26)
+    list.fill(mut len_depths, 26, 0u8)
+    let mut len_bits: List[u16] = list.with_capacity(26)
+    list.fill(mut len_bits, 26, 0u16)
+
+    store_var_len_uint8(num_types - 1, mut out, mut bw)
+    let mut last_t: u64 = 1
+    let mut second_t: u64 = 0
+    if num_types > 1 {
+        let mut type_histo: List[u32] = list.with_capacity(num_types + 2)
+        list.fill(mut type_histo, num_types + 2, 0u32)
+        let mut len_histo: List[u32] = list.with_capacity(26)
+        list.fill(mut len_histo, 26, 0u32)
+        let mut lt: u64 = 1
+        let mut st: u64 = 0
+        for i in 0u64 .. num_blocks {
+            let t: u64 = int.widen(types[i])
+            let tc = if t == lt + 1 {
+                1u64
+            } else if t == st {
+                0u64
+            } else {
+                t + 2
+            }
+            st = lt
+            lt = t
+            if i != 0 {
+                type_histo[tc] += 1u32
+            }
+            let lc = block_length_prefix_code(int.widen(lengths[i]))
+            len_histo[lc] += 1u32
+        }
+        build_and_store_huffman_tree(
+            type_histo,
+            0,
+            num_types + 2,
+            num_types + 2,
+            15,
+            mut type_depths,
+            0,
+            mut type_bits,
+            0,
+            mut out,
+            mut bw,
+        )
+        build_and_store_huffman_tree(
+            len_histo,
+            0,
+            26,
+            26,
+            15,
+            mut len_depths,
+            0,
+            mut len_bits,
+            0,
+            mut out,
+            mut bw,
+        )
+        // Store first block length; advance type calculator for block 0.
+        let t0: u64 = int.widen(types[0])
+        second_t = last_t
+        last_t = t0
+        let l0: u64 = int.widen(lengths[0])
+        let lc0 = block_length_prefix_code(l0)
+        bw_write(mut out, mut bw, int.widen(len_depths[lc0]), int.widen(len_bits[lc0]))
+        bw_write(mut out, mut bw, BLOCK_LEN_NBITS[lc0], l0 - BLOCK_LEN_OFFSET[lc0])
+    }
+    let init_len: u64 = if num_types > 1 {
+        int.widen(lengths[0])
+    } else {
+        0xffffffffffffffffu64
+    }
+    BlockEncState(
+        num_types: num_types,
+        num_blocks: num_blocks,
+        types: types,
+        lengths: lengths,
+        last_type: last_t,
+        second_last_type: second_t,
+        type_depths: take type_depths,
+        type_bits: take type_bits,
+        len_depths: take len_depths,
+        len_bits: take len_bits,
+        block_ix: 0,
+        block_len: init_len,
+        entropy_ix: 0,
+    )
+}
+
+fn block_enc_switch(mut be: BlockEncState, shift_bits: u64, mut out: Bytes, mut bw: BitWriter) {
+    be.block_ix += 1
+    let t: u64 = int.widen(be.types[be.block_ix])
+    let l: u64 = int.widen(be.lengths[be.block_ix])
+    let tc = if t == be.last_type + 1 {
+        1u64
+    } else if t == be.second_last_type {
+        0u64
+    } else {
+        t + 2
+    }
+    be.second_last_type = be.last_type
+    be.last_type = t
+    bw_write(mut out, mut bw, int.widen(be.type_depths[tc]), int.widen(be.type_bits[tc]))
+    let lc = block_length_prefix_code(l)
+    bw_write(mut out, mut bw, int.widen(be.len_depths[lc]), int.widen(be.len_bits[lc]))
+    bw_write(mut out, mut bw, BLOCK_LEN_NBITS[lc], l - BLOCK_LEN_OFFSET[lc])
+    be.block_len = l
+    be.entropy_ix = t << shift_bits
+}
+
+fn store_metablock_trivial(
+    data: Bytes,
+    start: u64,
+    length: u64,
+    is_last: bool,
+    cmds: List[u64],
+    mut out: Bytes,
+    mut bw: BitWriter,
+) -> bool {
+    let saved_pos = bw.pos
+    let saved_acc = bw.acc
+    let saved_bits = bw.bits
+    let start_bit_pos = bw_bit_pos(bw)
+    let n_cmds = list.len(cmds) >> 1
+
+    let mut lit_histo: List[u32] = list.with_capacity(256)
+    list.fill(mut lit_histo, 256, 0u32)
+    let mut cmd_histo: List[u32] = list.with_capacity(704)
+    list.fill(mut cmd_histo, 704, 0u32)
+    let mut dist_histo: List[u32] = list.with_capacity(64)
+    list.fill(mut dist_histo, 64, 0u32)
+
+    let mut pos = start
+    for ci in 0u64 .. n_cmds {
+        let w0 = cmds[ci << 1]
+        let w1 = cmds[(ci << 1) + 1]
+        let ins = w0 & 0xffffffff
+        let cpy = w0 >> 32
+        let cp = (w1 >> 32) & 0x3ff
+        cmd_histo[cp] += 1u32
+        for _ in 0u64 .. ins {
+            let b: u64 = int.widen(data[pos])
+            lit_histo[b] += 1u32
+            pos += 1
+        }
+        pos += cpy
+        if cpy > 0 && cp >= 128 {
+            let dc = (w1 >> 48) & 0x3ff
+            dist_histo[dc] += 1u32
+        }
+    }
+
+    store_compressed_metablock_header(is_last, length, mut out, mut bw)
+    // NBLTYPES = 1 for L, I, D (3 bits), NPOSTFIX = 0 (2 bits), NDIRECT = 0 (4 bits),
+    // literal ctx mode = UTF8 (2 bits: 2), NTREESL = 1 (1 bit), NTREESD = 1 (1 bit).
+    bw_write(mut out, mut bw, 13, 2u64 << 9)
+
+    let mut lit_d: Bytes = list.with_capacity(256)
+    list.fill(mut lit_d, 256, 0u8)
+    let mut lit_b: List[u16] = list.with_capacity(256)
+    list.fill(mut lit_b, 256, 0u16)
+    let mut cmd_d: Bytes = list.with_capacity(704)
+    list.fill(mut cmd_d, 704, 0u8)
+    let mut cmd_b: List[u16] = list.with_capacity(704)
+    list.fill(mut cmd_b, 704, 0u16)
+    let mut dist_d: Bytes = list.with_capacity(64)
+    list.fill(mut dist_d, 64, 0u8)
+    let mut dist_b: List[u16] = list.with_capacity(64)
+    list.fill(mut dist_b, 64, 0u16)
+
+    build_and_store_huffman_tree(
+        lit_histo,
+        0,
+        256,
+        256,
+        15,
+        mut lit_d,
+        0,
+        mut lit_b,
+        0,
+        mut out,
+        mut bw,
+    )
+    build_and_store_huffman_tree(
+        cmd_histo,
+        0,
+        704,
+        704,
+        15,
+        mut cmd_d,
+        0,
+        mut cmd_b,
+        0,
+        mut out,
+        mut bw,
+    )
+    build_and_store_huffman_tree(
+        dist_histo,
+        0,
+        64,
+        64,
+        15,
+        mut dist_d,
+        0,
+        mut dist_b,
+        0,
+        mut out,
+        mut bw,
+    )
+
+    pos = start
+    for ci in 0u64 .. n_cmds {
+        let w0 = cmds[ci << 1]
+        let w1 = cmds[(ci << 1) + 1]
+        let ins = w0 & 0xffffffff
+        let cpy = w0 >> 32
+        let cp = (w1 >> 32) & 0x3ff
+        let clc = cmd_copy_len_code_of(w0, w1)
+        bw_write(mut out, mut bw, int.widen(cmd_d[cp]), int.widen(cmd_b[cp]))
+        store_command_extra(ins, clc, mut out, mut bw)
+        for _ in 0u64 .. ins {
+            let b: u64 = int.widen(data[pos])
+            bw_write(mut out, mut bw, int.widen(lit_d[b]), int.widen(lit_b[b]))
+            pos += 1
+        }
+        pos += cpy
+        if cpy > 0 && cp >= 128 {
+            let dp = w1 >> 48
+            let dc = dp & 0x3ff
+            let neb = dp >> 10
+            let ex = w1 & 0xffffffff
+            bw_write(mut out, mut bw, int.widen(dist_d[dc]), int.widen(dist_b[dc]))
+            bw_write(mut out, mut bw, neb, ex)
+        }
+    }
+    if is_last {
+        bw_align(mut out, mut bw)
+    }
+
+    if (bw_bit_pos(bw) - start_bit_pos) >> 3 > length + 4 {
+        bw.pos = saved_pos
+        bw.acc = saved_acc
+        bw.bits = saved_bits
+        store_uncompressed_metablock(is_last, data, start, length, mut out, mut bw)
+        return false
+    }
+    true
+}
+
+fn store_metablock_greedy(
+    data: Bytes,
+    start: u64,
+    length: u64,
+    prev1_in: u8,
+    prev2_in: u8,
+    is_last: bool,
+    quality: u8,
+    size_hint: u64,
+    cmds: List[u64],
+    num_literals: u64,
+    mut out: Bytes,
+    mut bw: BitWriter,
+) -> bool {
+    let n_cmds = list.len(cmds) >> 1
+    if !should_compress_general(data, start, length, num_literals, n_cmds) {
+        store_uncompressed_metablock(is_last, data, start, length, mut out, mut bw)
+        return false
+    }
+
+    let saved_pos = bw.pos
+    let saved_acc = bw.acc
+    let saved_bits = bw.bits
+    let start_bit_pos = bw_bit_pos(bw)
+
+    let (num_ctx, map_kind) = decide_literal_context_map(data, start, length, quality, size_hint)
+
+    let mut lit_sp = gs_new(256, num_ctx, 512, 400.0, num_literals)
+    let mut cmd_sp = gs_new(704, 1, 1024, 500.0, n_cmds)
+    let mut dist_sp = gs_new(64, 1, 512, 100.0, n_cmds)
+
+    let ctx_lut = bytebuf.as_bytes(CONTEXT_LUT)
+    let mut pos = start
+    let mut prev1: u64 = int.widen(prev1_in)
+    let mut prev2: u64 = int.widen(prev2_in)
+    for ci in 0u64 .. n_cmds {
+        let w0 = cmds[ci << 1]
+        let w1 = cmds[(ci << 1) + 1]
+        let ins = w0 & 0xffffffff
+        let cpy = w0 >> 32
+        let cp = (w1 >> 32) & 0x3ff
+        gs_add(mut cmd_sp, cp, 0)
+        if num_ctx == 1 {
+            for _ in 0u64 .. ins {
+                let b: u64 = int.widen(data[pos])
+                gs_add(mut lit_sp, b, 0)
+                prev2 = prev1
+                prev1 = b
+                pos += 1
+            }
+        } else {
+            for _ in 0u64 .. ins {
+                let b: u64 = int.widen(data[pos])
+                let c1: u64 = int.widen(ctx_lut[1024 + prev1])
+                let c2: u64 = int.widen(ctx_lut[1280 + prev2])
+                let ctx6 = (c1 | c2) & 63
+                let c = static_ctx_lookup(map_kind, ctx6)
+                gs_add(mut lit_sp, b, c)
+                prev2 = prev1
+                prev1 = b
+                pos += 1
+            }
+        }
+        pos += cpy
+        if cpy > 0 {
+            prev1 = int.widen(data[pos - 1])
+            prev2 = if pos >= 2 {
+                int.widen(data[pos - 2])
+            } else {
+                0u64
+            }
+            if cp >= 128 {
+                let dc = (w1 >> 48) & 0x3ff
+                gs_add(mut dist_sp, dc, 0)
+            }
+        }
+    }
+    gs_finish_block(mut lit_sp, true)
+    gs_finish_block(mut cmd_sp, true)
+    gs_finish_block(mut dist_sp, true)
+
+    let GreedySplitter(
+        num_types: lit_nt,
+        types: take lit_types,
+        lengths: take lit_lengths,
+        histos: mut lit_histos,
+        ..,
+    ) = take lit_sp
+    let GreedySplitter(
+        num_types: cmd_nt,
+        types: take cmd_types,
+        lengths: take cmd_lengths,
+        histos: mut cmd_histos,
+        ..,
+    ) = take cmd_sp
+    let GreedySplitter(
+        num_types: dist_nt,
+        types: take dist_types,
+        lengths: take dist_lengths,
+        histos: mut dist_histos,
+        ..,
+    ) = take dist_sp
+
+    let lit_ntrees = lit_nt * num_ctx
+    let cmd_ntrees = cmd_nt
+    let dist_ntrees = dist_nt
+
+    // Optimize histograms for RLE Huffman tree headers (quality >= 4).
+    for i in 0u64 .. lit_ntrees {
+        optimize_huffman_counts_for_rle(mut lit_histos, i * 256, 256)
+    }
+    for i in 0u64 .. cmd_ntrees {
+        optimize_huffman_counts_for_rle(mut cmd_histos, i * 704, 704)
+    }
+    for i in 0u64 .. dist_ntrees {
+        optimize_huffman_counts_for_rle(mut dist_histos, i * 64, 64)
+    }
+
+    // Write metablock header + block split tables.
+    store_compressed_metablock_header(is_last, length, mut out, mut bw)
+    let mut lit_enc = block_enc_init_and_store(
+        lit_nt,
+        take lit_types,
+        take lit_lengths,
+        mut out,
+        mut bw,
+    )
+    let mut cmd_enc = block_enc_init_and_store(
+        cmd_nt,
+        take cmd_types,
+        take cmd_lengths,
+        mut out,
+        mut bw,
+    )
+    let mut dist_enc = block_enc_init_and_store(
+        dist_nt,
+        take dist_types,
+        take dist_lengths,
+        mut out,
+        mut bw,
+    )
+
+    // NPOSTFIX = 0 (2 bits), NDIRECT = 0 (4 bits).
+    bw_write(mut out, mut bw, 6, 0)
+    // Context mode = UTF8 (2) for every literal block type.
+    for _ in 0u64 .. lit_nt {
+        bw_write(mut out, mut bw, 2, 2)
+    }
+
+    // Literal context map.
+    let mut lit_ctx_map: Bytes = list.new()
+    if num_ctx == 1 {
+        store_trivial_context_map(lit_nt, 6, mut out, mut bw)
+    } else {
+        let map_size = lit_nt << 6
+        let mut cm: Bytes = list.with_capacity(map_size)
+        for t in 0u64 .. lit_nt {
+            let base = t * num_ctx
+            for k in 0u64 .. 64 {
+                list.push(mut cm, int.truncate(base + static_ctx_lookup(map_kind, k)))
+            }
+        }
+        encode_context_map(cm, map_size, lit_ntrees, mut out, mut bw)
+        lit_ctx_map = take cm
+    }
+
+    // Distance context map (trivial: 1 histogram per distance block type).
+    store_trivial_context_map(dist_nt, 2, mut out, mut bw)
+
+    // Build and store Huffman trees for literals, commands, and distances.
+    let mut lit_d: Bytes = list.with_capacity(lit_ntrees * 256)
+    list.fill(mut lit_d, lit_ntrees * 256, 0u8)
+    let mut lit_b: List[u16] = list.with_capacity(lit_ntrees * 256)
+    list.fill(mut lit_b, lit_ntrees * 256, 0u16)
+    for i in 0u64 .. lit_ntrees {
+        build_and_store_huffman_tree(
+            lit_histos,
+            i * 256,
+            256,
+            256,
+            15,
+            mut lit_d,
+            i * 256,
+            mut lit_b,
+            i * 256,
+            mut out,
+            mut bw,
+        )
+    }
+
+    let mut cmd_d: Bytes = list.with_capacity(cmd_ntrees * 704)
+    list.fill(mut cmd_d, cmd_ntrees * 704, 0u8)
+    let mut cmd_b: List[u16] = list.with_capacity(cmd_ntrees * 704)
+    list.fill(mut cmd_b, cmd_ntrees * 704, 0u16)
+    for i in 0u64 .. cmd_ntrees {
+        build_and_store_huffman_tree(
+            cmd_histos,
+            i * 704,
+            704,
+            704,
+            15,
+            mut cmd_d,
+            i * 704,
+            mut cmd_b,
+            i * 704,
+            mut out,
+            mut bw,
+        )
+    }
+
+    let mut dist_d: Bytes = list.with_capacity(dist_ntrees * 64)
+    list.fill(mut dist_d, dist_ntrees * 64, 0u8)
+    let mut dist_b: List[u16] = list.with_capacity(dist_ntrees * 64)
+    list.fill(mut dist_b, dist_ntrees * 64, 0u16)
+    for i in 0u64 .. dist_ntrees {
+        build_and_store_huffman_tree(
+            dist_histos,
+            i * 64,
+            64,
+            64,
+            15,
+            mut dist_d,
+            i * 64,
+            mut dist_b,
+            i * 64,
+            mut out,
+            mut bw,
+        )
+    }
+
+    // Emit command stream!
+    pos = start
+    prev1 = int.widen(prev1_in)
+    prev2 = int.widen(prev2_in)
+    for ci in 0u64 .. n_cmds {
+        let w0 = cmds[ci << 1]
+        let w1 = cmds[(ci << 1) + 1]
+        let ins = w0 & 0xffffffff
+        let cpy = w0 >> 32
+        let cp = (w1 >> 32) & 0x3ff
+        let clc = cmd_copy_len_code_of(w0, w1)
+
+        if cmd_enc.block_len == 0 {
+            block_enc_switch(mut cmd_enc, 0, mut out, mut bw)
+        }
+        cmd_enc.block_len -= 1
+        let c_idx = cmd_enc.entropy_ix * 704 + cp
+        bw_write(mut out, mut bw, int.widen(cmd_d[c_idx]), int.widen(cmd_b[c_idx]))
+        store_command_extra(ins, clc, mut out, mut bw)
+
+        if num_ctx == 1 {
+            for _ in 0u64 .. ins {
+                if lit_enc.block_len == 0 {
+                    block_enc_switch(mut lit_enc, 0, mut out, mut bw)
+                }
+                lit_enc.block_len -= 1
+                let b: u64 = int.widen(data[pos])
+                let l_idx = (lit_enc.entropy_ix << 8) + b
+                bw_write(mut out, mut bw, int.widen(lit_d[l_idx]), int.widen(lit_b[l_idx]))
+                pos += 1
+            }
+        } else {
+            for _ in 0u64 .. ins {
+                if lit_enc.block_len == 0 {
+                    block_enc_switch(mut lit_enc, 6, mut out, mut bw)
+                }
+                lit_enc.block_len -= 1
+                let b: u64 = int.widen(data[pos])
+                let c1: u64 = int.widen(ctx_lut[1024 + prev1])
+                let c2: u64 = int.widen(ctx_lut[1280 + prev2])
+                let ctx6 = (c1 | c2) & 63
+                let h_ix: u64 = int.widen(lit_ctx_map[lit_enc.entropy_ix + ctx6])
+                let l_idx = (h_ix << 8) + b
+                bw_write(mut out, mut bw, int.widen(lit_d[l_idx]), int.widen(lit_b[l_idx]))
+                prev2 = prev1
+                prev1 = b
+                pos += 1
+            }
+        }
+
+        pos += cpy
+        if cpy > 0 {
+            if num_ctx > 1 {
+                prev1 = int.widen(data[pos - 1])
+                prev2 = if pos >= 2 {
+                    int.widen(data[pos - 2])
+                } else {
+                    0u64
+                }
+            }
+            if cp >= 128 {
+                if dist_enc.block_len == 0 {
+                    block_enc_switch(mut dist_enc, 0, mut out, mut bw)
+                }
+                dist_enc.block_len -= 1
+                let dp = w1 >> 48
+                let dc = dp & 0x3ff
+                let neb = dp >> 10
+                let ex = w1 & 0xffffffff
+                let d_idx = (dist_enc.entropy_ix << 6) + dc
+                bw_write(mut out, mut bw, int.widen(dist_d[d_idx]), int.widen(dist_b[d_idx]))
+                bw_write(mut out, mut bw, neb, ex)
+            }
+        }
+    }
+
+    if is_last {
+        bw_align(mut out, mut bw)
+    }
+
+    // Rewrite as uncompressed if compressed metablock expanded.
+    if (bw_bit_pos(bw) - start_bit_pos) >> 3 > length + 4 {
+        bw.pos = saved_pos
+        bw.acc = saved_acc
+        bw.bits = saved_bits
+        store_uncompressed_metablock(is_last, data, start, length, mut out, mut bw)
+        return false
+    }
+    true
+}
