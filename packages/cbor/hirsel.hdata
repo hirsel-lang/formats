@@ -6,24 +6,7 @@ pkg_v1.Package(
     topics: Some(["cbor", "binary", "serialization", "rfc8949", "codec"]),
     charge: ChargeV1,
     sources: [("cbor.hirsel", "cbor")],
-    dependencies: [
-        (
-            "bitpack",
-            Published(
-                package: "hirsel.ai/bitpack",
-                major: 1,
-                root: "sha256:e6b28211153315640fa2714d25e006781507a5a3558fdad70bd1ad792d6a1ef4",
-                locator: Git(
-                    url: "https://github.com/hirsel-lang/bitpack",
-                    rev: "1f33848e7f2552d5308958957f74b801f6893886",
-                    reference: None,
-                    dir: None,
-                ),
-                authority: [],
-            ),
-        ),
-        ("std", Toolchain(package: "std", major: 1, authority: [])),
-    ],
+    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
     tests: Some(Tests(
         sources: [
             ("laws/cbor_laws.hirsel", "cbor_laws"),

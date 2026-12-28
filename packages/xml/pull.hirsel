@@ -187,7 +187,8 @@ fn starts(p: Parser, token: Bytes) -> bool {
         return false
     }
     if width == 1 {
-        return list.slice(p.input, p.at, p.at + n) == token
+        return n == 0
+            || (p.input[p.at] == token[0] && list.slice(p.input, p.at, p.at + n) == token)
     }
     for i in 0u64 .. n {
         if unit(p.input, p.enc, p.at + i * width) != int.widen(token[i]) {
@@ -902,6 +903,13 @@ fn pull(mut p: Parser) -> Result[Option[Event], Error] {
         }
         return Error(Syntax)
     }
+    if let InRoot = p.phase {
+        if unit_width(p.enc) == 1 && p.input[p.at] != b'<' {
+            let size = list.len(p.input)
+            let end = option.unwrap_or(list.find_byte(p.input, p.at, size, b'<'), size)
+            return Ok(Some(Text(character_data(mut p, end)?)))
+        }
+    }
     if accept(mut p, b"<!--")? {
         return Ok(Some(Comment(until(mut p, b"-->", true)?)))
     }
@@ -919,12 +927,7 @@ fn pull(mut p: Parser) -> Result[Option[Event], Error] {
             return Ok(Some(Text(until(mut p, b"]]>", false)?)))
         }
         if !starts(p, b"<") {
-            let size = list.len(p.input)
-            let end = if unit_width(p.enc) == 1 {
-                option.unwrap_or(list.find_byte(p.input, p.at, size, b'<'), size)
-            } else {
-                size
-            }
+            let end = list.len(p.input)
             return Ok(Some(Text(character_data(mut p, end)?)))
         }
     }
