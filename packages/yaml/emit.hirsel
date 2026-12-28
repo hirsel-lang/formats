@@ -504,20 +504,23 @@ fn float_text(v: String) -> bool {
 
 // Plain scalars that YAML 1.1 readers resolve to a boolean, a merge or a value.
 fn legacy_word(v: String) -> bool {
-    v == "yes"
-        || v == "Yes"
-        || v == "YES"
-        || v == "no"
-        || v == "No"
-        || v == "NO"
-        || v == "on"
-        || v == "On"
-        || v == "ON"
-        || v == "off"
-        || v == "Off"
-        || v == "OFF"
-        || v == "<<"
-        || v == "="
+    match v {
+        "yes"
+            | "Yes"
+            | "YES"
+            | "no"
+            | "No"
+            | "NO"
+            | "on"
+            | "On"
+            | "ON"
+            | "off"
+            | "Off"
+            | "OFF"
+            | "<<"
+            | "=" => true,
+        _ => false,
+    }
 }
 
 fn write_single(mut out: Bytes, v: String) {

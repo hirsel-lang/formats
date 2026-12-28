@@ -167,20 +167,22 @@ fn tag_text(s: String, at: u64) -> Result[String, Error] {
     let mut out: Bytes = list.new()
     while i < string.byte_len(s) {
         let b = byte(s, i)
-        if b == b'%' {
-            let Some(hi) = int.ascii_digit(byte(s, i + 1), 16) else {
-                return Error(Syntax(at + i))
-            }
-            let Some(lo) = int.ascii_digit(byte(s, i + 2), 16) else {
-                return Error(Syntax(at + i))
-            }
-            list.push(mut out, (hi << 4) | lo)
-            i += 3
-        } else if b == b'<' || b == b'>' || b == b'"' || b == b'\\' {
-            return Error(Syntax(at + i))
-        } else {
-            list.push(mut out, b)
-            i += 1
+        match b {
+            b'%' => {
+                let Some(hi) = int.ascii_digit(byte(s, i + 1), 16) else {
+                    return Error(Syntax(at + i))
+                }
+                let Some(lo) = int.ascii_digit(byte(s, i + 2), 16) else {
+                    return Error(Syntax(at + i))
+                }
+                list.push(mut out, (hi << 4) | lo)
+                i += 3
+            },
+            b'<' | b'>' | b'"' | b'\\' => return Error(Syntax(at + i)),
+            _ => {
+                list.push(mut out, b)
+                i += 1
+            },
         }
     }
     match string.from_utf8(take out) {
@@ -229,28 +231,16 @@ fn read_tag(s: String, mut p: Reader) -> Result[Tag, Error] {
         string.push(mut prefix, suffix)
         take prefix
     }
-    if uri == "tag:yaml.org,2002:str" {
-        return Ok(StrTag)
+    match uri {
+        "tag:yaml.org,2002:str" => Ok(StrTag),
+        "tag:yaml.org,2002:null" => Ok(NullTag),
+        "tag:yaml.org,2002:bool" => Ok(BoolTag),
+        "tag:yaml.org,2002:int" => Ok(IntTag),
+        "tag:yaml.org,2002:float" => Ok(FloatTag),
+        "tag:yaml.org,2002:seq" => Ok(SeqTag),
+        "tag:yaml.org,2002:map" => Ok(MapTag),
+        _ => Error(UnknownTag(start)),
     }
-    if uri == "tag:yaml.org,2002:null" {
-        return Ok(NullTag)
-    }
-    if uri == "tag:yaml.org,2002:bool" {
-        return Ok(BoolTag)
-    }
-    if uri == "tag:yaml.org,2002:int" {
-        return Ok(IntTag)
-    }
-    if uri == "tag:yaml.org,2002:float" {
-        return Ok(FloatTag)
-    }
-    if uri == "tag:yaml.org,2002:seq" {
-        return Ok(SeqTag)
-    }
-    if uri == "tag:yaml.org,2002:map" {
-        return Ok(MapTag)
-    }
-    Error(UnknownTag(start))
 }
 
 fn directive_word(s: String, mut p: Reader) -> Result[String, Error] {

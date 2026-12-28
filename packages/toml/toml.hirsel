@@ -972,21 +972,23 @@ fn date_value(input: Bytes, mut c: Cursor) -> Result[Value, Error] {
     c.at += 1
     let clock_value = time_value(input, mut c)?
     let marker = byte(input, c.at)
-    let offset_value = if marker == b'Z' || marker == b'z' {
-        c.at += 1
-        Offset(negative: false, minutes: 0)
-    } else if marker == b'+' || marker == b'-' {
-        c.at += 1
-        let offset_pos = c.at
-        let hours = decimal(input, mut c, 2)?
-        require(input, mut c, b':')?
-        let minutes = decimal(input, mut c, 2)?
-        if hours > 23 || minutes > 59 {
-            return Error(Syntax(offset_pos))
-        }
-        Offset(negative: marker == b'-', minutes: hours * 60 + minutes)
-    } else {
-        return Ok(LocalDateTime(day_value, clock_value))
+    let offset_value = match marker {
+        b'Z' | b'z' => {
+            c.at += 1
+            Offset(negative: false, minutes: 0)
+        },
+        b'+' | b'-' => {
+            c.at += 1
+            let offset_pos = c.at
+            let hours = decimal(input, mut c, 2)?
+            require(input, mut c, b':')?
+            let minutes = decimal(input, mut c, 2)?
+            if hours > 23 || minutes > 59 {
+                return Error(Syntax(offset_pos))
+            }
+            Offset(negative: marker == b'-', minutes: hours * 60 + minutes)
+        },
+        _ => return Ok(LocalDateTime(day_value, clock_value)),
     }
     Ok(OffsetDateTime(day_value, clock_value, offset_value))
 }

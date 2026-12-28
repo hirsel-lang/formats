@@ -640,19 +640,22 @@ fn inline_body(
     if props.marked && (b == 0 || empty_flow || empty_key) {
         return resolve("", true, props.tag, start)
     }
-    if b == b'*' {
-        if props.tag != Default || props.anchor != "" {
-            return Error(Syntax(start))
-        }
-        return alias(s, mut p, depth)
-    }
-    if b == b'[' || b == b'{' {
-        collection_depth(depth)?
-        return flow_collection(s, mut p, depth - 1, floor, b == b'{')
-    }
-    if b == b'\'' || b == b'"' {
-        let text = quoted(s, mut p, floor, mode == Key)?
-        return resolve(take text, false, props.tag, start)
+    match b {
+        b'*' => {
+            if props.tag != Default || props.anchor != "" {
+                return Error(Syntax(start))
+            }
+            return alias(s, mut p, depth)
+        },
+        b'[' | b'{' => {
+            collection_depth(depth)?
+            return flow_collection(s, mut p, depth - 1, floor, b == b'{')
+        },
+        b'\'' | b'"' => {
+            let text = quoted(s, mut p, floor, mode == Key)?
+            return resolve(take text, false, props.tag, start)
+        },
+        _ => {},
     }
     let text = plain(s, mut p, floor, mode)?
     resolve(take text, true, props.tag, start)
@@ -797,7 +800,10 @@ fn simple_key_width(s: String, start: u64, end: u64) -> bool {
 }
 
 fn flow_punctuation(b: u8) -> bool {
-    b == b',' || b == b'[' || b == b']' || b == b'{' || b == b'}'
+    match b {
+        b',' | b'[' | b']' | b'{' | b'}' => true,
+        _ => false,
+    }
 }
 
 fn flow_colon(s: String, at: u64) -> bool {

@@ -739,18 +739,13 @@ fn quick_reference(input: Bytes, from: u64, end: u64) -> Option[(u32, u64)] {
             None
         }
     }
-    let value: u32 = if body == b"amp" {
-        38
-    } else if body == b"lt" {
-        60
-    } else if body == b"gt" {
-        62
-    } else if body == b"quot" {
-        34
-    } else if body == b"apos" {
-        39
-    } else {
-        return None
+    let value: u32 = match body {
+        b"amp" => 38,
+        b"lt" => 60,
+        b"gt" => 62,
+        b"quot" => 34,
+        b"apos" => 39,
+        _ => return None,
     }
     Some((value, close + 1))
 }

@@ -162,30 +162,29 @@ fn scalar(tag: String, take raw: String) -> Result[Value, Error] {
         return Ok(Text(take raw))
     }
     let s = std.string.trim_ascii(raw)
-    if tag == "integer" {
-        if let Some(hex) = std.string.strip_prefix(s, "0x") {
-            return Ok(number(std.int.parse_uint(hex, 16) ?=> |_| InvalidNumber))
-        }
-        if std.string.starts_with(s, "-") {
-            return Ok(Integer(std.int.parse_int(s, 10) ?=> |_| InvalidNumber))
-        }
-        return Ok(number(std.int.parse_uint(s, 10) ?=> |_| InvalidNumber))
-    }
-    if tag == "real" {
-        return Ok(Real(std.float.parse64(s) ?=> |_| InvalidNumber))
-    }
-    if tag == "true" || tag == "false" {
-        if s != "" {
-            return Error(InvalidXml)
-        }
-        return Ok(Boolean(tag == "true"))
-    }
-    if tag == "date" {
-        let (t, _) = std.time.parse_rfc3339(s) ?=> |_| InvalidDate
-        return Ok(Date(t))
-    }
-    if tag == "data" {
-        return decode_data(s)
+    match tag {
+        "integer" => {
+            if let Some(hex) = std.string.strip_prefix(s, "0x") {
+                return Ok(number(std.int.parse_uint(hex, 16) ?=> |_| InvalidNumber))
+            }
+            if std.string.starts_with(s, "-") {
+                return Ok(Integer(std.int.parse_int(s, 10) ?=> |_| InvalidNumber))
+            }
+            return Ok(number(std.int.parse_uint(s, 10) ?=> |_| InvalidNumber))
+        },
+        "real" => return Ok(Real(std.float.parse64(s) ?=> |_| InvalidNumber)),
+        "true" | "false" => {
+            if s != "" {
+                return Error(InvalidXml)
+            }
+            return Ok(Boolean(tag == "true"))
+        },
+        "date" => {
+            let (t, _) = std.time.parse_rfc3339(s) ?=> |_| InvalidDate
+            return Ok(Date(t))
+        },
+        "data" => return decode_data(s),
+        _ => {},
     }
     Error(InvalidXml)
 }
