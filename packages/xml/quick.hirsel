@@ -289,32 +289,8 @@ fn quick_start(mut p: Parser, hold: bool, mut out: Option[Event]) -> Option[Toke
     let Some((take name, id)) = quick_shared(mut p, from, colon, to, scope, tag) else {
         return None
     }
-    let mut attributes: List[Attribute] = list.new()
-    if hold {
-        if !quick_cells(mut p) {
-            return None
-        }
-    } else if count != 0 {
-        if let Error(_) = list.try_reserve(mut attributes, count) {
-            return None
-        }
-    }
-    let whole = if hold {
-        0
-    } else {
-        count
-    }
-    for i in 0u64 .. whole {
-        let span = p.spans[i]
-        let Some(
-            (take key, _),
-        ) = quick_shared(mut p, span.from, span.colon, span.to, span.binding, span.known) else {
-            return None
-        }
-        let Some(take value) = quick_value_text(p.input, span) else {
-            return None
-        }
-        list.push(mut attributes, Attribute(name: take key, value: take value))
+    if hold && !quick_cells(mut p) {
+        return None
     }
     if list.len(p.stack) == list.capacity(p.stack) {
         if let Error(_) = list.try_reserve(mut p.stack, 1) {
@@ -326,6 +302,9 @@ fn quick_start(mut p: Parser, hold: bool, mut out: Option[Event]) -> Option[Toke
         p.held.id = id
         p.held.open = true
     } else {
+        let Some(take attributes) = quick_attributes(mut p) else {
+            return None
+        }
         out = Some(Start(Element(name: rc.share(name), attributes: take attributes)))
     }
     list.push(mut p.stack, Frame(name: take name, scope: scope))
@@ -335,9 +314,39 @@ fn quick_start(mut p: Parser, hold: bool, mut out: Option[Event]) -> Option[Toke
     Some(Opened)
 }
 
+/// The names and values of the scanned attributes.
+fn quick_attributes(mut p: Parser) -> Option[List[Attribute]] {
+    let mut attributes: List[Attribute] = list.new()
+    let count = list.len(p.spans)
+    if count == 0 {
+        return Some(take attributes)
+    }
+    if let Error(_) = list.try_reserve(mut attributes, count) {
+        return None
+    }
+    for i in 0u64 .. count {
+        let span = p.spans[i]
+        let Some(
+            (take key, _),
+        ) = quick_shared(mut p, span.from, span.colon, span.to, span.binding, span.known) else {
+            return None
+        }
+        let Some(take value) = quick_value_text(p.input, span) else {
+            return None
+        }
+        list.push(mut attributes, Attribute(name: take key, value: take value))
+    }
+    Some(take attributes)
+}
+
 /// The names and values of the scanned attributes, held in place.
 fn quick_cells(mut p: Parser) -> bool {
     let count = list.len(p.spans)
+    if count == 0 {
+        list.clear(mut p.held.cells)
+        string.truncate(mut p.held.text, 0)
+        return true
+    }
     let mut size = 0u64
     for span in p.spans {
         size += span.end - span.value
