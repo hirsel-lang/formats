@@ -4,7 +4,9 @@ pub type Item: plain + cross {
     end: u64,
     kind: FileKind,
     size: u64,
-    inode: u64
+    blocks: u64,
+    inode: u64,
+    dev: u64,
 }
 
 pub type Listing: cross {
@@ -12,42 +14,43 @@ pub type Listing: cross {
     entries: List[Item]
 }
 
-pub type Metadata: key + cross = Names | Measure(u64)
+pub type Metadata: key + cross = Names | Measure
 
-type Mode: key + cross = Skip | StatPaths | StatRelative
-
-fn listing(take root: Dir, take path: String, take mode: Mode) -> Result[Listing, String] waits {
-    let mut parent = root
-    let mut relative = path == ""
-    if mode == StatRelative && !relative {
-        if let Ok(dir) = std.dir.narrow(root, path) {
-            parent = dir
-            relative = true
-        }
-    }
-    let at = if relative {
-        None
+fn listing(
+    take root: Dir,
+    take path: String,
+    take metadata: Metadata,
+) -> Result[Listing, String] waits {
+    let mut handle = std.dir.entries(
+        root,
+        if path == "" {
+            None
+        } else {
+            Some(clone(path))
+        },
+    )
+        ?=> |_| "cannot list /\(path)"
+    let header = if metadata == Measure {
+        43u64
     } else {
-        Some(clone(path))
+        3u64
     }
-    let mut handle = std.dir.entries(parent, at) ?=> |_| "cannot list /\(path)"
-    let mut prefix = if mode != Skip && !relative {
-        "\(path)/"
-    } else {
-        string.new()
-    }
-    let base = string.byte_len(prefix)
     let mut raw: Bytes = list.with_capacity(8192)
     let mut names = string.new()
     let mut entries: List[Item] = []
     loop {
         list.clear(mut raw)
-        let count = std.dir.next_entries(mut handle, mut raw) ?=> |_| "cannot list /\(path)"
+        let count = if metadata == Measure {
+            std.dir.next_entries_meta(mut handle, mut raw)
+        } else {
+            std.dir.next_entries(mut handle, mut raw)
+        }
+            ?=> |_| "cannot list /\(path)"
         if count == 0 {
             break
         }
         list.reserve(mut entries, count)
-        string.reserve(mut names, list.len(raw))
+        string.reserve(mut names, list.len(raw) - count * header)
         let mut i = 0u64
         for _ in 0 .. count {
             let kind: FileKind = match raw[i] {
@@ -58,41 +61,31 @@ fn listing(take root: Dir, take path: String, take mode: Mode) -> Result[Listing
                 _ => return Error("invalid directory entry in /\(path)"),
             }
             let len: u16 = list.word_le(raw, i + 1)
-            i += 3
-            let end = i + int.widen(len)
-            let Some(name) = string.view_utf8(list.slice(raw, i, end)) else {
+            let end = i + header + int.widen(len)
+            let Some(name) = string.view_utf8(list.slice(raw, i + header, end)) else {
                 return Error("non-UTF-8 name in /\(path)")
             }
-            let (size, inode) = if mode != Skip {
-                let meta = if base == 0 {
-                    std.dir.stat(parent, name)
-                } else {
-                    string.truncate(mut prefix, base)
-                    string.push(mut prefix, name)
-                    std.dir.stat(root, prefix)
-                }
-                    ?=> |_| "cannot stat /\(path)/\(name)"
-                (meta.size, meta.inode)
-            } else {
-                (0u64, 0u64)
-            }
             string.push(mut names, name)
-            list.push(mut entries, Item(end: string.byte_len(names), kind, size, inode))
+            let mut item = Item(
+                end: string.byte_len(names),
+                kind,
+                size: 0,
+                blocks: 0,
+                inode: 0,
+                dev: 0,
+            )
+            if metadata == Measure {
+                let meta = std.dir.entry_meta(raw, i)
+                item.size = meta.size
+                item.blocks = meta.blocks
+                item.inode = meta.inode
+                item.dev = meta.dev
+            }
+            list.push(mut entries, item)
             i = end
         }
     }
     Ok(Listing(names: take names, entries: take entries))
-}
-
-fn mode(metadata: Metadata, i: u64) -> Mode {
-    match metadata {
-        Names => Skip,
-        Measure(pins) => if i < pins {
-            StatRelative
-        } else {
-            StatPaths
-        },
-    }
 }
 
 type Batch = Result[Listing, String]
@@ -123,7 +116,7 @@ pub fn walk_tree[T](
                 bytes 33554432,
                 root,
                 path(folders[i]),
-                mode(metadata, i),
+                clone(metadata),
                 listing,
             ) else {
                 break
@@ -136,7 +129,7 @@ pub fn walk_tree[T](
                 let handle = option.unwrap(list.pop(mut work))
                 task.join(take handle) ?=> |_| "directory worker failed"
             } else {
-                listing(root, path(folders[i]), mode(metadata, i))
+                listing(root, path(folders[i]), clone(metadata))
             }
             visit(mut folders, i, rows?)?
         }

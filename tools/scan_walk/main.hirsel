@@ -19,6 +19,9 @@ pub fn main(root: Dir, tasks: Tasks, cores: Cores) -> Result[(), Exit] waits {
     result.unwrap(std.file.write(d, "a/b", b"first"))
     result.unwrap(std.dir.create_link(d, result.unwrap(std.dir.component(b"link")), b"a"))
     result.unwrap(std.dir.create_link(d, result.unwrap(std.dir.component(b"alias")), b"z"))
+    for jobs in [1u64, 3u64] {
+        measured(d, tasks, cores, jobs)
+    }
     let mut original = std.dir.walk(d, None)
     let mut entries: List[Result[std.dir.Entry, std.dir.WalkError]] = []
     while let Some(take e) = result.unwrap(std.dir.next(mut original)) {
@@ -75,6 +78,50 @@ pub fn main(root: Dir, tasks: Tasks, cores: Cores) -> Result[(), Exit] waits {
     let mut recorded = scan_files.replay(take entries)
     ordered(mut recorded)
     Ok(())
+}
+
+fn measured(d: Dir, tasks: Tasks, grant: Cores, jobs: u64) waits {
+    let mut folders: List[String] = [""]
+    let mut found: List[String] = []
+    result
+        .unwrap(scan_files.walk_tree(
+        d,
+        tasks,
+        grant,
+        jobs,
+        Measure,
+        mut folders,
+        scoped fn(folder: String) -> String {
+            clone(folder)
+        },
+        scoped fn(
+            mut queue: List[String],
+            i: u64,
+            batch: scan_files.Listing,
+        ) -> Result[(), String] waits {
+            let mut at = 0u64
+            for e in batch.entries {
+                let name = string.slice(batch.names, at, e.end)
+                let path = if queue[i] == "" {
+                    string.from(name)
+                } else {
+                    "\(queue[i])/\(name)"
+                }
+                at = e.end
+                let meta = std.dir.stat_meta(d, path) ?=> |_| "stat"
+                assert(e.size == meta.size && e.blocks == meta.blocks)
+                assert(e.inode == meta.inode && e.dev == meta.dev)
+                if e.kind == Directory {
+                    list.push(mut queue, clone(path))
+                }
+                list.push(mut found, take path)
+            }
+            assert(at == string.byte_len(batch.names))
+            Ok(())
+        },
+    ))
+    list.sort_ordered(mut found)
+    assert(found == ["a", "a.txt", "a/b", "alias", "link", "z"])
 }
 
 fn deep(d: Dir) waits {

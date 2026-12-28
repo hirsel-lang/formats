@@ -27,10 +27,9 @@ serially in queue order while up to `jobs` listings run concurrently.
 Each listing packs UTF-8 names in host order. Slice from the previous
 `end` (initially zero) to the current `end` for each entry.
 
-`Names` requests only kinds and names. `Measure(n)` also requests sizes
-and inodes without following leaf symlinks. The first `n` folders can
-retain a narrowed directory grant until process exit to avoid reopening
-the parent per entry. Use zero for repeated walks in long-lived programs.
+`Names` requests only kinds and names. `Measure` also requests each entry's
+size, allocated 512-byte blocks, inode and device without following symlinks.
+The pair of device and inode identifies a file with several links.
 
 ## Discovery
 
