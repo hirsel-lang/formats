@@ -264,7 +264,7 @@ fn parse_document(input: Bytes, max_depth: u64) -> Result[Document, Error] {
     }
     let mut doc = Document(nodes: list.new())
     let mut c = Cursor(at: 0, keys: list.new())
-    let mut section = add_table(mut doc, mut c, Declared, 0)
+    let mut section = add_table(mut doc, Declared, 0)
     if byte(input, 0) == 239 && byte(input, 1) == 187 && byte(input, 2) == 191 {
         c.at = 3
     }
@@ -318,16 +318,44 @@ fn below(doc: Document, parent: u64, max_depth: u64, pos: u64) -> Result[u64, Er
     Ok(level)
 }
 
-fn add_table(mut doc: Document, mut c: Cursor, origin: Origin, level: u64) -> u64 {
-    let index = add_node(mut doc, origin, level, Table(list.new()))
-    while list.len(c.keys) <= index {
-        list.push(mut c.keys, map.new())
+fn add_table(mut doc: Document, origin: Origin, level: u64) -> u64 {
+    add_node(mut doc, origin, level, Table(list.new()))
+}
+
+// Tables up to this size are searched directly; larger ones have a map in Cursor.keys.
+const FEW_KEYS: u64 = 8
+
+fn table_entries(doc: Document, table: u64) -> View[List[Entry]] in doc {
+    let Table(entries) = doc.nodes[table].data else {
+        fail("TOML: expected table")
     }
-    index
+    entries
+}
+
+fn find_key(c: Cursor, doc: Document, table: u64, name: String) -> Option[u64] {
+    let entries = table_entries(doc, table)
+    if list.len(entries) <= FEW_KEYS {
+        lookup(entries, name)
+    } else if let Some(index) = map.get(c.keys[table], name) {
+        Some(index)
+    } else {
+        None
+    }
 }
 
 fn put_indexed_entry(mut c: Cursor, mut doc: Document, parent: u64, take name: String, index: u64) {
-    map.insert(mut c.keys[parent], clone(name), index)
+    let count = list.len(table_entries(doc, parent))
+    if count >= FEW_KEYS {
+        while list.len(c.keys) <= parent {
+            list.push(mut c.keys, map.new())
+        }
+        if count == FEW_KEYS {
+            for entry in table_entries(doc, parent) {
+                map.insert(mut c.keys[parent], clone(entry.key), entry.child)
+            }
+        }
+        map.insert(mut c.keys[parent], clone(name), index)
+    }
     put_entry(mut doc, parent, take name, index)
 }
 
@@ -341,7 +369,7 @@ fn table_path(
     header: bool,
 ) -> Result[u64, Error] {
     let level = below(doc, parent, max_depth, pos)?
-    if let Some(index) = map.get(c.keys[parent], name) {
+    if let Some(index) = find_key(c, doc, parent, name) {
         return match doc.nodes[index].origin {
             Implicit => {
                 if !header {
@@ -372,7 +400,7 @@ fn table_path(
     } else {
         Dotted
     }
-    let index = add_table(mut doc, mut c, origin, level)
+    let index = add_table(mut doc, origin, level)
     put_indexed_entry(mut c, mut doc, parent, take name, index)
     Ok(index)
 }
@@ -400,7 +428,7 @@ fn parse_header(
             require(input, mut c, b']')?
         }
         let level = below(doc, parent, max_depth, pos)?
-        if let Some(index) = map.get(c.keys[parent], name) {
+        if let Some(index) = find_key(c, doc, parent, name) {
             if array_header && doc.nodes[index].origin == ArrayTables {
                 return new_array_table(mut c, mut doc, index, max_depth, pos)
             }
@@ -415,7 +443,7 @@ fn parse_header(
             put_indexed_entry(mut c, mut doc, parent, take name, index)
             return new_array_table(mut c, mut doc, index, max_depth, pos)
         }
-        let index = add_table(mut doc, mut c, Declared, level)
+        let index = add_table(mut doc, Declared, level)
         put_indexed_entry(mut c, mut doc, parent, take name, index)
         return Ok(index)
     }
@@ -429,7 +457,7 @@ fn new_array_table(
     pos: u64,
 ) -> Result[u64, Error] {
     let level = below(doc, array_index, max_depth, pos)?
-    let index = add_table(mut doc, mut c, Declared, level)
+    let index = add_table(mut doc, Declared, level)
     append_child(mut doc, array_index, index)
     Ok(index)
 }
@@ -454,7 +482,7 @@ fn assignment(
         }
         require(input, mut c, b'=')?
         spaces(input, mut c)
-        if let Some(_) = map.get(c.keys[parent], name) {
+        if let Some(_) = find_key(c, doc, parent, name) {
             return Error(Redefined(pos))
         }
         let level = below(doc, parent, max_depth, c.at)?
@@ -492,7 +520,7 @@ fn parse_value(
     }
     if head == b'{' {
         c.at += 1
-        let index = add_table(mut doc, mut c, InlineTable, level)
+        let index = add_table(mut doc, InlineTable, level)
         spaces(input, mut c)
         if !eat(input, mut c, b'}') {
             loop {
@@ -581,6 +609,10 @@ fn comment(input: Bytes, mut c: Cursor) -> Result[(), Error] {
 
 fn trivia(input: Bytes, mut c: Cursor) -> Result[(), Error] {
     loop {
+        let head = byte(input, c.at)
+        if head > 32 && head != b'#' {
+            return Ok(())
+        }
         spaces(input, mut c)
         if byte(input, c.at) == b'#' {
             comment(input, mut c)?
@@ -757,6 +789,9 @@ fn scalar(input: Bytes, mut c: Cursor) -> Result[Value, Error] {
             return date_value(input, mut c)
         }
     }
+    if let Some(x) = short_integer(input, mut c) {
+        return Ok(Integer(x))
+    }
     let head = byte(input, start)
     if head == b't' {
         keyword(input, mut c, b"true")?
@@ -837,6 +872,37 @@ fn scalar(input: Bytes, mut c: Cursor) -> Result[Value, Error] {
     } else {
         integer(take spelling, 10, start)
     }
+}
+
+// A decimal integer of at most 18 digits without separators. None leaves the cursor alone.
+fn short_integer(input: Bytes, mut c: Cursor) -> Option[i64] {
+    let n = list.len(input)
+    let mut at = c.at
+    let negative = byte(input, at) == b'-'
+    if negative || byte(input, at) == b'+' {
+        at += 1
+    }
+    let from = at
+    let mut x = 0i64
+    while at < n && at - from < 18 && digit(input[at]) {
+        x = x * 10 + int.widen(input[at] - b'0')
+        at += 1
+    }
+    if at == from || (input[from] == b'0' && at - from > 1) {
+        return None
+    }
+    let next = byte(input, at)
+    if digit(next) || bare(next) || next == b'.' {
+        return None
+    }
+    c.at = at
+    Some(
+        if negative {
+            0 - x
+        } else {
+            x
+        },
+    )
 }
 
 fn keyword(input: Bytes, mut c: Cursor, expected: Bytes) -> Result[(), Error] {
