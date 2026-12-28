@@ -1,0 +1,2538 @@
+// Full RFC 7932 Brotli decoder with shared state machine and fast inner command loop.
+
+const BLOCK_SIZE_CAP: u64 = 16777216
+
+const MAX_ALLOWED_DISTANCE: u64 = 0x7ffffffc
+
+const WINDOW_GAP: u64 = 16
+
+const FAST_OUT_MARGIN: u64 = 64
+
+type DecPhase: send =
+    WinBit0
+    | WinBits3
+    | WinBits3b
+    | MetaBegin
+    | MetaIsLast
+    | MetaIsLastEmpty
+    | MetaNibbles
+    | MetaSize
+    | MetaUncompressed
+    | MetaReserved
+    | MetaMetaBytes
+    | MetaMetaSize
+    | MetadataSkip
+    | Uncompressed
+    | BlockTypeCount
+    | BlockTypeTree
+    | BlockLenTree
+    | BlockLenInit
+    | DistParams
+    | ContextModes
+    | LitContextMap
+    | DistContextMap
+    | TreeGroupLit
+    | TreeGroupCmd
+    | TreeGroupDist
+    | PrepareBody
+    | CmdBegin
+    | CmdBlockSwitch
+    | CmdSym
+    | CmdInsExtra
+    | CmdCpyExtra
+    | CmdLiterals
+    | LitBlockSwitch
+    | CmdDist
+    | DistBlockSwitch
+    | CmdDistSym
+    | CmdDistExtra
+    | CmdCopyPrep
+    | CmdDictEmit
+    | CmdLzEmit
+    | MetaDone
+    | Done
+
+// Substate for decoding a single Huffman tree.
+type HuffSub: send =
+    HNone
+    | HSimpleCount
+    | HSimpleSyms
+    | HSimpleTreeSel
+    | HComplexCl
+    | HComplexSym
+    | HComplexRepExtra
+
+// Substate for decoding a VarLenUint8.
+type VluSub: send = VNone | VShort | VLong(u64)
+
+// Substate for decoding a context map.
+type CMapSub: send = CNone | CRleFlag | CRleBits | CHuff | CDecode | CRleExtra(u64) | CImtf
+
+// Substate for decoding a block switch (type symbol + len symbol + len extra).
+type BswSub: send = BType | BLenSym | BLenExtra(u64)
+
+type DecState: send {
+    direct: bool,
+    fault: Option[BrotliError],
+    phase: DecPhase,
+    // Bit reader state (between steps: bit_count < 8, upper bits zeroed).
+    bit_data: u64,
+    bit_count: u64,
+    // Stream window & output tracking.
+    window_bits: u64,
+    max_backward_distance: u64,
+    total_out: u64,
+    p1: u8,
+    p2: u8,
+    ring: Bytes,
+    // Metablock header state.
+    is_last: bool,
+    is_uncompressed: bool,
+    is_metadata: bool,
+    size_nibbles: u64,
+    loop_i: u64,
+    mlen: u64,
+    // Block types & lengths (0 = literal, 1 = command, 2 = distance).
+    num_block_types: Inline[u64, 3],
+    block_length: Inline[u64, 3],
+    block_type_rb: Inline[u64, 6],
+    bt_tables: List[u32],
+    bt_base: Inline[u64, 3],
+    bl_tables: List[u32],
+    bl_base: Inline[u64, 3],
+    // Distance parameters & LUT.
+    npostfix: u64,
+    ndirect: u64,
+    dist_alpha: u64,
+    dist_extra_bits: Bytes,
+    dist_offset: List[u64],
+    // Context maps & modes.
+    ctx_modes: Bytes,
+    num_lit_htrees: u64,
+    lit_ctx_map: Bytes,
+    trivial_lit: Bytes,
+    num_dist_htrees: u64,
+    dist_ctx_map: Bytes,
+    // Metablock Huffman tree groups.
+    lit_tables: List[u32],
+    lit_bases: List[u64],
+    cmd_tables: List[u32],
+    cmd_bases: List[u64],
+    dist_tables: List[u32],
+    dist_bases: List[u64],
+    // Active block pointers.
+    lit_ctx_mode: u64,
+    lit_ctx_base: u64,
+    lit_is_trivial: bool,
+    lit_single_base: u64,
+    cmd_tree_base: u64,
+    dist_ctx_base: u64,
+    // Distance ring buffer (persists across metablocks).
+    dist_rb: Inline[u64, 4],
+    dist_rb_idx: u64,
+    // Active command state.
+    ins_len: u64,
+    ins_extra: u64,
+    copy_len: u64,
+    copy_extra: u64,
+    dist_ctx: u64,
+    implicit_dist: bool,
+    dist_zero_flag: u64,
+    dist_val: u64,
+    dist_code_sym: u64,
+    // Static dictionary word staging buffer (40 bytes).
+    word_buf: Bytes,
+    word_pos: u64,
+    word_len: u64,
+    // Sub-decoders state.
+    vlu_sub: VluSub,
+    bsw_sub: BswSub,
+    bsw_new_type: u64,
+    bl_init_code: u64,
+    bl_init_have_sym: bool,
+    // Context map sub-decoder.
+    cmap_sub: CMapSub,
+    cmap_rle_max: u64,
+    cmap_idx: u64,
+    cmap_table: List[u32],
+    // Huffman sub-decoder scratch.
+    huff_sub: HuffSub,
+    huff_skip: u64,
+    huff_nsyms: u64,
+    huff_syms: Inline[u64, 4],
+    huff_sym_i: u64,
+    huff_cl_lens: Bytes,
+    huff_cl_space: u64,
+    huff_cl_ncodes: u64,
+    huff_cl_table: List[u32],
+    huff_lens: Bytes,
+    huff_counts: Inline[u64, 16],
+    huff_sym: u64,
+    huff_prev_len: u64,
+    huff_rep: u64,
+    huff_rep_len: u64,
+    huff_space: u64,
+    huff_rep_code: u64,
+    huff_sorted: List[u32],
+    mtf: Bytes
+}
+
+fn dec_state_new(direct: bool) -> DecState {
+    let mut cl_lens: Bytes = list.with_capacity(18)
+    list.fill(mut cl_lens, 18, 0u8)
+    let mut cl_table: List[u32] = list.with_capacity(HUFF_CL_SIZE)
+    list.fill(mut cl_table, HUFF_CL_SIZE, 0u32)
+    let mut word_buf: Bytes = list.with_capacity(40)
+    list.fill(mut word_buf, 40, 0u8)
+    let mut mtf: Bytes = list.with_capacity(256)
+    list.fill(mut mtf, 256, 0u8)
+    DecState(
+        direct: direct,
+        fault: None(),
+        phase: WinBit0(),
+        bit_data: 0,
+        bit_count: 0,
+        window_bits: 0,
+        max_backward_distance: 0,
+        total_out: 0,
+        p1: 0,
+        p2: 0,
+        ring: list.new(),
+        is_last: false,
+        is_uncompressed: false,
+        is_metadata: false,
+        size_nibbles: 0,
+        loop_i: 0,
+        mlen: 0,
+        num_block_types: [1; 3],
+        block_length: [BLOCK_SIZE_CAP; 3],
+        block_type_rb: [1, 0, 1, 0, 1, 0],
+        bt_tables: list.new(),
+        bt_base: [0; 3],
+        bl_tables: list.new(),
+        bl_base: [0; 3],
+        npostfix: 0,
+        ndirect: 0,
+        dist_alpha: 0,
+        dist_extra_bits: list.new(),
+        dist_offset: list.new(),
+        ctx_modes: list.new(),
+        num_lit_htrees: 0,
+        lit_ctx_map: list.new(),
+        trivial_lit: list.new(),
+        num_dist_htrees: 0,
+        dist_ctx_map: list.new(),
+        lit_tables: list.new(),
+        lit_bases: list.new(),
+        cmd_tables: list.new(),
+        cmd_bases: list.new(),
+        dist_tables: list.new(),
+        dist_bases: list.new(),
+        lit_ctx_mode: 0,
+        lit_ctx_base: 0,
+        lit_is_trivial: true,
+        lit_single_base: 0,
+        cmd_tree_base: 0,
+        dist_ctx_base: 0,
+        dist_rb: [16, 15, 11, 4],
+        dist_rb_idx: 0,
+        ins_len: 0,
+        ins_extra: 0,
+        copy_len: 0,
+        copy_extra: 0,
+        dist_ctx: 0,
+        implicit_dist: false,
+        dist_zero_flag: 0,
+        dist_val: 0,
+        dist_code_sym: 0,
+        word_buf: take word_buf,
+        word_pos: 0,
+        word_len: 0,
+        vlu_sub: VNone(),
+        bsw_sub: BType(),
+        bsw_new_type: 0,
+        bl_init_code: 0,
+        bl_init_have_sym: false,
+        cmap_sub: CNone(),
+        cmap_rle_max: 0,
+        cmap_idx: 0,
+        cmap_table: list.new(),
+        huff_sub: HNone(),
+        huff_skip: 0,
+        huff_nsyms: 0,
+        huff_syms: [0; 4],
+        huff_sym_i: 0,
+        huff_cl_lens: take cl_lens,
+        huff_cl_space: 0,
+        huff_cl_ncodes: 0,
+        huff_cl_table: take cl_table,
+        huff_lens: list.new(),
+        huff_counts: [0; 16],
+        huff_sym: 0,
+        huff_prev_len: 8,
+        huff_rep: 0,
+        huff_rep_len: 0,
+        huff_space: 32768,
+        huff_rep_code: 0,
+        huff_sorted: list.new(),
+        mtf: take mtf,
+    )
+}
+
+fn log2_floor(x_in: u64) -> u64 noalloc {
+    let mut x = x_in
+    let mut r = 0u64
+    while x > 0 {
+        x >>= 1
+        r += 1
+    }
+    r
+}
+
+// --- Safe bit reader (guarantees bit_count < 8 after every completed read) ---
+
+fn safe_read_bits(
+    mut st: DecState,
+    input: Bytes,
+    at_in: u64,
+    hi: u64,
+    nbits: u64,
+) -> (bool, u64, u64) noalloc {
+    let mut at = at_in
+    if nbits == 0 {
+        return (true, 0, at)
+    }
+    while st.bit_count < nbits && at < hi {
+        let b: u64 = int.widen(input[at])
+        st.bit_data = st.bit_data | (b << st.bit_count)
+        st.bit_count += 8
+        at += 1
+    }
+    if st.bit_count < nbits {
+        return (false, 0, at)
+    }
+    let val = st.bit_data & ((1u64 << nbits) - 1)
+    st.bit_data = st.bit_data >> nbits
+    st.bit_count -= nbits
+    (true, val, at)
+}
+
+fn safe_read_symbol(
+    mut st: DecState,
+    table: List[u32],
+    base: u64,
+    input: Bytes,
+    at_in: u64,
+    hi: u64,
+) -> (bool, u64, u64) noalloc {
+    let mut at = at_in
+    while true {
+        let e: u64 = int.widen(table[base + (st.bit_data & HUFF_ROOT_MASK)])
+        if (e & 128) == 0 {
+            let nbits = e & 31
+            if nbits <= st.bit_count {
+                st.bit_data = st.bit_data >> nbits
+                st.bit_count -= nbits
+                return (true, e >> 8, at)
+            }
+        } else if st.bit_count >= HUFF_ROOT_BITS {
+            let sub_rel = e >> 16
+            let sub_mask = (e >> 8) & 127
+            let se: u64 = int.widen(
+                table[base + sub_rel + ((st.bit_data >> HUFF_ROOT_BITS) & sub_mask)],
+            )
+            let total_bits = HUFF_ROOT_BITS + (se & 31)
+            if total_bits <= st.bit_count {
+                st.bit_data = st.bit_data >> total_bits
+                st.bit_count -= total_bits
+                return (true, se >> 8, at)
+            }
+        }
+        if at >= hi {
+            return (false, 0, at)
+        }
+        let b: u64 = int.widen(input[at])
+        st.bit_data = st.bit_data | (b << st.bit_count)
+        st.bit_count += 8
+        at += 1
+    }
+    (false, 0, at)
+}
+
+fn safe_read_cl_symbol(
+    mut st: DecState,
+    input: Bytes,
+    at_in: u64,
+    hi: u64,
+) -> (bool, u64, u64) noalloc {
+    let mut at = at_in
+    while true {
+        let e: u64 = int.widen(st.huff_cl_table[st.bit_data & HUFF_CL_MASK])
+        let nbits = e & 31
+        if nbits <= st.bit_count {
+            st.bit_data = st.bit_data >> nbits
+            st.bit_count -= nbits
+            return (true, e >> 8, at)
+        }
+        if at >= hi {
+            return (false, 0, at)
+        }
+        let b: u64 = int.widen(input[at])
+        st.bit_data = st.bit_data | (b << st.bit_count)
+        st.bit_count += 8
+        at += 1
+    }
+    (false, 0, at)
+}
+
+fn safe_read_cl_prefix(
+    mut st: DecState,
+    input: Bytes,
+    at_in: u64,
+    hi: u64,
+) -> (bool, u64, u64) noalloc {
+    let mut at = at_in
+    let plen = bytebuf.as_bytes(CODE_LEN_PREFIX_LEN)
+    let pval = bytebuf.as_bytes(CODE_LEN_PREFIX_VAL)
+    while true {
+        let ix = st.bit_data & 15
+        let nbits: u64 = int.widen(plen[ix])
+        if nbits <= st.bit_count {
+            st.bit_data = st.bit_data >> nbits
+            st.bit_count -= nbits
+            return (true, int.widen(pval[ix]), at)
+        }
+        if at >= hi {
+            return (false, 0, at)
+        }
+        let b: u64 = int.widen(input[at])
+        st.bit_data = st.bit_data | (b << st.bit_count)
+        st.bit_count += 8
+        at += 1
+    }
+    (false, 0, at)
+}
+
+fn jump_to_byte_boundary(mut st: DecState) -> bool noalloc {
+    let pad = st.bit_count & 7
+    if pad == 0 {
+        return true
+    }
+    if (st.bit_data & ((1u64 << pad) - 1)) != 0 {
+        return false
+    }
+    st.bit_data = st.bit_data >> pad
+    st.bit_count -= pad
+    true
+}
+
+// --- Sub-decoders ---
+
+fn decode_varlen_u8(
+    mut st: DecState,
+    input: Bytes,
+    at_in: u64,
+    hi: u64,
+) -> (bool, u64, u64) noalloc {
+    let mut at = at_in
+    while true {
+        match st.vlu_sub {
+            VNone() => {
+                let (ok, b, nat) = safe_read_bits(mut st, input, at, hi, 1)
+                at = nat
+                if !ok {
+                    return (false, 0, at)
+                }
+                if b == 0 {
+                    return (true, 0, at)
+                }
+                st.vlu_sub = VShort()
+            },
+            VShort() => {
+                let (ok, nbits, nat) = safe_read_bits(mut st, input, at, hi, 3)
+                at = nat
+                if !ok {
+                    return (false, 0, at)
+                }
+                if nbits == 0 {
+                    st.vlu_sub = VNone()
+                    return (true, 1, at)
+                }
+                st.vlu_sub = VLong(nbits)
+            },
+            VLong(nbits) => {
+                let (ok, extra, nat) = safe_read_bits(mut st, input, at, hi, nbits)
+                at = nat
+                if !ok {
+                    return (false, 0, at)
+                }
+                st.vlu_sub = VNone()
+                return (true, (1u64 << nbits) + extra, at)
+            },
+        }
+    }
+    (false, 0, at)
+}
+
+// Returns Ok((true, base, at)) when done, Ok((false, 0, at)) on NeedInput, Error(Corrupt) on bad stream.
+fn decode_huffman_into(
+    mut st: DecState,
+    mut target: List[u32],
+    alpha: u64,
+    input: Bytes,
+    at_in: u64,
+    hi: u64,
+) -> Result[(bool, u64, u64), BrotliError] {
+    let mut at = at_in
+    while true {
+        match st.huff_sub {
+            HNone() => {
+                let (ok, hskip, nat) = safe_read_bits(mut st, input, at, hi, 2)
+                at = nat
+                if !ok {
+                    return Ok((false, 0, at))
+                }
+                st.huff_skip = hskip
+                if hskip == 1 {
+                    st.huff_sub = HSimpleCount()
+                } else {
+                    for i in 0u64 .. 18 {
+                        st.huff_cl_lens[i] = 0
+                    }
+                    st.huff_cl_space = 32
+                    st.huff_cl_ncodes = 0
+                    st.huff_sym_i = hskip
+                    st.huff_sub = HComplexCl()
+                }
+            },
+            HSimpleCount() => {
+                let (ok, nsyms, nat) = safe_read_bits(mut st, input, at, hi, 2)
+                at = nat
+                if !ok {
+                    return Ok((false, 0, at))
+                }
+                st.huff_nsyms = nsyms
+                st.huff_sym_i = 0
+                st.huff_sub = HSimpleSyms()
+            },
+            HSimpleSyms() => {
+                let max_bits = log2_floor(alpha - 1)
+                while st.huff_sym_i <= st.huff_nsyms {
+                    let (ok, v, nat) = safe_read_bits(mut st, input, at, hi, max_bits)
+                    at = nat
+                    if !ok {
+                        return Ok((false, 0, at))
+                    }
+                    if v >= alpha {
+                        return Error(Corrupt())
+                    }
+                    st.huff_syms[st.huff_sym_i] = v
+                    st.huff_sym_i += 1
+                }
+                // Check for duplicate symbols.
+                let n = st.huff_nsyms
+                for i in 0u64 .. n {
+                    for k in i + 1 .. n + 1 {
+                        if st.huff_syms[i] == st.huff_syms[k] {
+                            return Error(Corrupt())
+                        }
+                    }
+                }
+                if n == 3 {
+                    st.huff_sub = HSimpleTreeSel()
+                } else {
+                    let base = append_simple_table(mut target, st.huff_syms, n)
+                    st.huff_sub = HNone()
+                    return Ok((true, base, at))
+                }
+            },
+            HSimpleTreeSel() => {
+                let (ok, sel, nat) = safe_read_bits(mut st, input, at, hi, 1)
+                at = nat
+                if !ok {
+                    return Ok((false, 0, at))
+                }
+                let base = append_simple_table(mut target, st.huff_syms, 3 + sel)
+                st.huff_sub = HNone()
+                return Ok((true, base, at))
+            },
+            HComplexCl() => {
+                let order_tbl = bytebuf.as_bytes(CODE_LEN_ORDER)
+                while st.huff_sym_i < 18 && st.huff_cl_space > 0 {
+                    let (ok, v, nat) = safe_read_cl_prefix(mut st, input, at, hi)
+                    at = nat
+                    if !ok {
+                        return Ok((false, 0, at))
+                    }
+                    let idx: u64 = int.widen(order_tbl[st.huff_sym_i])
+                    st.huff_cl_lens[idx] = int.truncate(v)
+                    st.huff_sym_i += 1
+                    if v != 0 {
+                        let w = 32u64 >> v
+                        if w > st.huff_cl_space {
+                            return Error(Corrupt())
+                        }
+                        st.huff_cl_space -= w
+                        st.huff_cl_ncodes += 1
+                    }
+                }
+                if !(st.huff_cl_ncodes == 1 || st.huff_cl_space == 0) {
+                    return Error(Corrupt())
+                }
+                build_cl_table(mut st.huff_cl_table, st.huff_cl_lens)
+                if list.len(st.huff_lens) < alpha {
+                    list.fill(mut st.huff_lens, alpha - list.len(st.huff_lens), 0u8)
+                }
+                for i in 0u64 .. alpha {
+                    st.huff_lens[i] = 0
+                }
+                st.huff_counts = [0; 16]
+                st.huff_sym = 0
+                st.huff_prev_len = 8
+                st.huff_rep = 0
+                st.huff_rep_len = 0
+                st.huff_space = 32768
+                st.huff_sub = HComplexSym()
+            },
+            HComplexSym() => {
+                while st.huff_sym < alpha && st.huff_space > 0 {
+                    let (ok, cl, nat) = safe_read_cl_symbol(mut st, input, at, hi)
+                    at = nat
+                    if !ok {
+                        return Ok((false, 0, at))
+                    }
+                    if cl < 16 {
+                        st.huff_rep = 0
+                        if cl != 0 {
+                            let w = 32768u64 >> cl
+                            if w > st.huff_space {
+                                return Error(Corrupt())
+                            }
+                            st.huff_space -= w
+                            st.huff_lens[st.huff_sym] = int.truncate(cl)
+                            st.huff_counts[cl] = st.huff_counts[cl] + 1
+                            st.huff_prev_len = cl
+                        }
+                        st.huff_sym += 1
+                    } else {
+                        st.huff_rep_code = cl
+                        st.huff_sub = HComplexRepExtra()
+                        break
+                    }
+                }
+                if let HComplexRepExtra() = st.huff_sub {
+                    continue
+                }
+                if st.huff_space != 0 {
+                    return Error(Corrupt())
+                }
+                let base = append_complex_table(
+                    mut target,
+                    st.huff_lens,
+                    alpha,
+                    st.huff_counts,
+                    mut st.huff_sorted,
+                )
+                st.huff_sub = HNone()
+                return Ok((true, base, at))
+            },
+            HComplexRepExtra() => {
+                let extra_bits = if st.huff_rep_code == 16 {
+                    2u64
+                } else {
+                    3u64
+                }
+                let (ok, delta, nat) = safe_read_bits(mut st, input, at, hi, extra_bits)
+                at = nat
+                if !ok {
+                    return Ok((false, 0, at))
+                }
+                let new_len = if st.huff_rep_code == 16 {
+                    st.huff_prev_len
+                } else {
+                    0u64
+                }
+                if st.huff_rep_len != new_len {
+                    st.huff_rep = 0
+                    st.huff_rep_len = new_len
+                }
+                let old_rep = st.huff_rep
+                if st.huff_rep > 0 {
+                    st.huff_rep = (st.huff_rep - 2) << extra_bits
+                }
+                st.huff_rep += delta + 3
+                let rep_delta = st.huff_rep - old_rep
+                if st.huff_sym + rep_delta > alpha {
+                    return Error(Corrupt())
+                }
+                if st.huff_rep_len != 0 {
+                    let w = rep_delta << (15 - st.huff_rep_len)
+                    if w > st.huff_space {
+                        return Error(Corrupt())
+                    }
+                    st.huff_space -= w
+                    st.huff_counts[st.huff_rep_len] = st.huff_counts[st.huff_rep_len] + rep_delta
+                    let len_b: u8 = int.truncate(st.huff_rep_len)
+                    for k in st.huff_sym .. st.huff_sym + rep_delta {
+                        st.huff_lens[k] = len_b
+                    }
+                }
+                st.huff_sym += rep_delta
+                st.huff_sub = HComplexSym()
+            },
+        }
+    }
+    Ok((false, 0, at))
+}
+
+fn inverse_mtf(mut v: Bytes, mut mtf: Bytes, n: u64) noalloc {
+    for i in 0u64 .. 256 {
+        mtf[i] = int.truncate(i)
+    }
+    for i in 0u64 .. n {
+        let idx: u64 = int.widen(v[i])
+        let val = mtf[idx]
+        v[i] = val
+        let mut j = idx
+        while j > 0 {
+            mtf[j] = mtf[j - 1]
+            j -= 1
+        }
+        mtf[0] = val
+    }
+}
+
+fn decode_context_map(
+    mut st: DecState,
+    map_size: u64,
+    is_lit: bool,
+    input: Bytes,
+    at_in: u64,
+    hi: u64,
+) -> Result[(bool, u64), BrotliError] {
+    let mut at = at_in
+    while true {
+        match st.cmap_sub {
+            CNone() => {
+                let (ok, v, nat) = decode_varlen_u8(mut st, input, at, hi)
+                at = nat
+                if !ok {
+                    return Ok((false, at))
+                }
+                let ntrees = v + 1
+                if is_lit {
+                    st.num_lit_htrees = ntrees
+                    list.clear(mut st.lit_ctx_map)
+                    list.fill(mut st.lit_ctx_map, map_size, 0u8)
+                } else {
+                    st.num_dist_htrees = ntrees
+                    list.clear(mut st.dist_ctx_map)
+                    list.fill(mut st.dist_ctx_map, map_size, 0u8)
+                }
+                st.cmap_idx = 0
+                if ntrees <= 1 {
+                    return Ok((true, at))
+                }
+                st.cmap_sub = CRleFlag()
+            },
+            CRleFlag() => {
+                let (ok, flag, nat) = safe_read_bits(mut st, input, at, hi, 1)
+                at = nat
+                if !ok {
+                    return Ok((false, at))
+                }
+                if flag != 0 {
+                    st.cmap_sub = CRleBits()
+                } else {
+                    st.cmap_rle_max = 0
+                    list.clear(mut st.cmap_table)
+                    st.cmap_sub = CHuff()
+                }
+            },
+            CRleBits() => {
+                let (ok, bits, nat) = safe_read_bits(mut st, input, at, hi, 4)
+                at = nat
+                if !ok {
+                    return Ok((false, at))
+                }
+                st.cmap_rle_max = bits + 1
+                list.clear(mut st.cmap_table)
+                st.cmap_sub = CHuff()
+            },
+            CHuff() => {
+                let ntrees = if is_lit {
+                    st.num_lit_htrees
+                } else {
+                    st.num_dist_htrees
+                }
+                let alpha = ntrees + st.cmap_rle_max
+                let (
+                    ok,
+                    _,
+                    nat,
+                ) = decode_huffman_into(mut st, mut st.cmap_table, alpha, input, at, hi)?
+                at = nat
+                if !ok {
+                    return Ok((false, at))
+                }
+                st.cmap_sub = CDecode()
+            },
+            CDecode() => {
+                while st.cmap_idx < map_size {
+                    let (ok, code, nat) = safe_read_symbol(mut st, st.cmap_table, 0, input, at, hi)
+                    at = nat
+                    if !ok {
+                        return Ok((false, at))
+                    }
+                    if code == 0 {
+                        if is_lit {
+                            st.lit_ctx_map[st.cmap_idx] = 0
+                        } else {
+                            st.dist_ctx_map[st.cmap_idx] = 0
+                        }
+                        st.cmap_idx += 1
+                    } else if code > st.cmap_rle_max {
+                        let b: u8 = int.truncate(code - st.cmap_rle_max)
+                        if is_lit {
+                            st.lit_ctx_map[st.cmap_idx] = b
+                        } else {
+                            st.dist_ctx_map[st.cmap_idx] = b
+                        }
+                        st.cmap_idx += 1
+                    } else {
+                        st.cmap_sub = CRleExtra(code)
+                        break
+                    }
+                }
+                if let CRleExtra(_) = st.cmap_sub {
+                    continue
+                }
+                st.cmap_sub = CImtf()
+            },
+            CRleExtra(code) => {
+                let (ok, extra, nat) = safe_read_bits(mut st, input, at, hi, code)
+                at = nat
+                if !ok {
+                    return Ok((false, at))
+                }
+                let reps = (1u64 << code) + extra
+                if st.cmap_idx + reps > map_size {
+                    return Error(Corrupt())
+                }
+                if is_lit {
+                    for k in st.cmap_idx .. st.cmap_idx + reps {
+                        st.lit_ctx_map[k] = 0
+                    }
+                } else {
+                    for k in st.cmap_idx .. st.cmap_idx + reps {
+                        st.dist_ctx_map[k] = 0
+                    }
+                }
+                st.cmap_idx += reps
+                st.cmap_sub = CDecode()
+            },
+            CImtf() => {
+                let (ok, imtf, nat) = safe_read_bits(mut st, input, at, hi, 1)
+                at = nat
+                if !ok {
+                    return Ok((false, at))
+                }
+                if imtf != 0 {
+                    if is_lit {
+                        inverse_mtf(mut st.lit_ctx_map, mut st.mtf, map_size)
+                    } else {
+                        inverse_mtf(mut st.dist_ctx_map, mut st.mtf, map_size)
+                    }
+                }
+                st.cmap_sub = CNone()
+                return Ok((true, at))
+            },
+        }
+    }
+    Ok((false, at))
+}
+
+fn apply_block_switch(mut st: DecState, cat: u64, new_type: u64, new_len: u64) noalloc {
+    let max_bt = st.num_block_types[cat]
+    let rb0 = cat << 1
+    let rb1 = rb0 + 1
+    let mut bt = if new_type == 1 {
+        st.block_type_rb[rb1] + 1
+    } else if new_type == 0 {
+        st.block_type_rb[rb0]
+    } else {
+        new_type - 2
+    }
+    if bt >= max_bt {
+        bt -= max_bt
+    }
+    st.block_type_rb[rb0] = st.block_type_rb[rb1]
+    st.block_type_rb[rb1] = bt
+    st.block_length[cat] = new_len
+    if cat == 0 {
+        st.lit_ctx_mode = int.widen(st.ctx_modes[bt])
+        st.lit_ctx_base = bt << 6
+        st.lit_is_trivial = st.trivial_lit[bt] != 0
+        if st.lit_is_trivial {
+            let tid: u64 = int.widen(st.lit_ctx_map[st.lit_ctx_base])
+            st.lit_single_base = st.lit_bases[tid]
+        }
+    } else if cat == 1 {
+        st.cmd_tree_base = st.cmd_bases[bt]
+    } else {
+        st.dist_ctx_base = bt << 2
+    }
+}
+
+fn safe_block_switch(
+    mut st: DecState,
+    cat: u64,
+    input: Bytes,
+    at_in: u64,
+    hi: u64,
+) -> Result[(bool, u64), BrotliError] {
+    let mut at = at_in
+    if st.num_block_types[cat] <= 1 {
+        return Error(Corrupt())
+    }
+    while true {
+        match st.bsw_sub {
+            BType() => {
+                let (
+                    ok,
+                    sym,
+                    nat,
+                ) = safe_read_symbol(mut st, st.bt_tables, st.bt_base[cat], input, at, hi)
+                at = nat
+                if !ok {
+                    return Ok((false, at))
+                }
+                st.bsw_new_type = sym
+                st.bsw_sub = BLenSym()
+            },
+            BLenSym() => {
+                let (
+                    ok,
+                    code,
+                    nat,
+                ) = safe_read_symbol(mut st, st.bl_tables, st.bl_base[cat], input, at, hi)
+                at = nat
+                if !ok {
+                    return Ok((false, at))
+                }
+                st.bsw_sub = BLenExtra(code)
+            },
+            BLenExtra(code) => {
+                let packed: u64 = int.widen(block_len_entry(code))
+                let off = packed & 0xffffff
+                let nbits = packed >> 24
+                let (ok, extra, nat) = safe_read_bits(mut st, input, at, hi, nbits)
+                at = nat
+                if !ok {
+                    return Ok((false, at))
+                }
+                apply_block_switch(mut st, cat, st.bsw_new_type, off + extra)
+                st.bsw_sub = BType()
+                return Ok((true, at))
+            },
+        }
+    }
+    Ok((false, at))
+}
+
+fn resolve_short_distance(mut st: DecState, code: u64) -> Result[(), BrotliError] noalloc {
+    if code <= 3 {
+        st.dist_zero_flag = 1u64 >> code
+        let slot = int.wrapping_sub(st.dist_rb_idx, int.wrapping_sub(code, 3)) & 3
+        st.dist_val = st.dist_rb[slot]
+        st.dist_rb_idx = int.wrapping_sub(st.dist_rb_idx, st.dist_zero_flag)
+        return Ok(())
+    }
+    st.dist_zero_flag = 0
+    let (index_delta, base) = if code < 10 {
+        (3u64, code - 4)
+    } else {
+        (2u64, code - 10)
+    }
+    let delta_raw = (0x605142u64 >> (base << 2)) & 15
+    let rb_val = st.dist_rb[int.wrapping_add(st.dist_rb_idx, index_delta) & 3]
+    let sum = rb_val + delta_raw
+    if sum <= 3 {
+        return Error(Corrupt())
+    }
+    st.dist_val = sum - 3
+    Ok(())
+}
+
+fn build_distance_lut(mut st: DecState) {
+    let alpha = st.dist_alpha
+    let npostfix = st.npostfix
+    let ndirect = st.ndirect
+    let postfix = 1u64 << npostfix
+    list.clear(mut st.dist_extra_bits)
+    list.fill(mut st.dist_extra_bits, alpha, 0u8)
+    list.clear(mut st.dist_offset)
+    list.fill(mut st.dist_offset, alpha, 0u64)
+    let mut i = 16u64
+    for j in 0u64 .. ndirect {
+        st.dist_extra_bits[i] = 0
+        st.dist_offset[i] = j + 1
+        i += 1
+    }
+    let mut bits = 1u64
+    let mut half = 0u64
+    while i < alpha {
+        let base = ndirect + ((((2 + half) << bits) - 4) << npostfix) + 1
+        for j in 0u64 .. postfix {
+            st.dist_extra_bits[i] = int.truncate(bits)
+            st.dist_offset[i] = base + j
+            i += 1
+        }
+        bits += half
+        half = half ^ 1
+    }
+}
+
+// --- Fast SIMD / wide LZ77 copy helpers ---
+
+// Copies `length` bytes from `out[pos - distance ..]` to `out[pos ..]`.
+// Caller must ensure `pos >= entry + distance` and `pos + length + 16 <= list.len(out)`
+// when using wide SIMD stores.
+fn fast_lz_copy_wide(mut out: Bytes, pos: u64, distance: u64, length: u64) noalloc {
+    let src = int.wrapping_sub(pos, distance)
+    if distance >= 16 {
+        let a: Simd[u8, 16] = list.lanes(out, src)
+        list.set_lanes(mut out, pos, a)
+        if length > 16 {
+            let b: Simd[u8, 16] = list.lanes(out, int.wrapping_add(src, 16))
+            list.set_lanes(mut out, int.wrapping_add(pos, 16), b)
+            if length > 32 {
+                if distance >= length {
+                    list.copy_within(
+                        mut out,
+                        int.wrapping_add(src, 32),
+                        int.wrapping_add(pos, 32),
+                        int.wrapping_sub(length, 32),
+                    )
+                } else {
+                    let mut i = 32u64
+                    while i < length {
+                        let c: Simd[u8, 16] = list.lanes(out, int.wrapping_add(src, i))
+                        list.set_lanes(mut out, int.wrapping_add(pos, i), c)
+                        i = int.wrapping_add(i, 16)
+                    }
+                }
+            }
+        }
+        return
+    }
+    if distance == 1 {
+        let v: Simd[u8, 16] = simd.splat(out[src])
+        list.set_lanes(mut out, pos, v)
+        if length > 16 {
+            let mut i = 16u64
+            while i < length {
+                list.set_lanes(mut out, int.wrapping_add(pos, i), v)
+                i = int.wrapping_add(i, 16)
+            }
+        }
+        return
+    }
+    let seed: Simd[u8, 16] = list.lanes(out, src)
+    if length <= (distance << 1) {
+        list.set_lanes(mut out, pos, seed)
+        list.set_lanes(mut out, int.wrapping_add(pos, distance), seed)
+    } else {
+        let masks = bytebuf.as_bytes(REPEAT_MASKS)
+        let steps = bytebuf.as_bytes(REPEAT_STEP)
+        let mask: Simd[u8, 16] = list.lanes(masks, distance << 4)
+        let rep = simd.swizzle(seed, mask)
+        let step: u64 = int.widen(steps[distance])
+        list.set_lanes(mut out, pos, rep)
+        let mut i = step
+        while i < length {
+            list.set_lanes(mut out, int.wrapping_add(pos, i), rep)
+            i = int.wrapping_add(i, step)
+        }
+    }
+}
+
+// Safe copy into `out[pos .. pos + n]` where `distance` may reach into `st.ring`.
+fn copy_lz_exact(
+    mut out: Bytes,
+    ring: Bytes,
+    entry: u64,
+    total_out: u64,
+    pos: u64,
+    distance: u64,
+    length: u64,
+) noalloc {
+    let contig = pos - entry
+    if distance <= contig {
+        let src = pos - distance
+        if distance >= length {
+            list.copy_within(mut out, src, pos, length)
+        } else {
+            for i in 0u64 .. length {
+                out[pos + i] = out[src + i]
+            }
+        }
+        return
+    }
+    let rcap = list.len(ring)
+    let rmask = rcap - 1
+    let mut cur_stream = total_out + contig
+    let mut dst = pos
+    let mut left = length
+    let mut behind = distance - contig
+    while left > 0 && behind > 0 {
+        let slot = (cur_stream - distance) & rmask
+        let run = order.min(order.min(left, behind), rcap - slot)
+        list.copy_from_slice(mut out, dst, list.slice(ring, slot, slot + run))
+        dst += run
+        cur_stream += run
+        left -= run
+        behind -= run
+    }
+    for i in 0u64 .. left {
+        out[dst + i] = out[dst + i - distance]
+    }
+}
+
+// Syncs newly emitted output bytes into the lazy-growing ringbuffer for streaming decode.
+fn sync_ring(mut st: DecState, out: Bytes, start: u64, produced: u64) {
+    if produced == 0 || st.window_bits == 0 {
+        return
+    }
+    let win_size = 1u64 << st.window_bits
+    let mut rcap = list.len(st.ring)
+    let new_total = st.total_out + produced
+    if rcap < win_size && new_total > rcap {
+        let mut target = if rcap == 0 {
+            4096u64
+        } else {
+            rcap
+        }
+        while target < new_total && target < win_size {
+            target <<= 1
+        }
+        if target > win_size {
+            target = win_size
+        }
+        list.fill(mut st.ring, target - rcap, 0u8)
+        rcap = target
+    }
+    let rmask = rcap - 1
+    let mut src = start
+    let mut rem = produced
+    let mut s_pos = st.total_out
+    if rem >= win_size {
+        src = start + rem - win_size
+        s_pos = new_total - win_size
+        rem = win_size
+    }
+    while rem > 0 {
+        let slot = s_pos & rmask
+        let run = order.min(rem, rcap - slot)
+        list.copy_from_slice(mut st.ring, slot, list.slice(out, src, src + run))
+        src += run
+        s_pos += run
+        rem -= run
+    }
+}
+
+// --- Fast inner command loop ---
+
+// Unloads fast-reader state `(data, count, at)` back to `st` with `bit_count < 8`.
+fn unload_fast_bits(mut st: DecState, data: u64, count: u64, at: u64) -> u64 noalloc {
+    let back = count >> 3
+    let rem = count & 7
+    st.bit_count = rem
+    st.bit_data = data & ((1u64 << rem) - 1)
+    at - back
+}
+
+// Runs complete commands while `at <= last8`, `pos <= out_last`, `mlen > 0`,
+// and no block switch or ringbuffer-crossing copy interrupts the fast path.
+// Precondition: `st.phase == CmdBegin`, `st.bit_count < 8`, `list.len(out) == filled >= limit`.
+fn fast_commands(
+    mut st: DecState,
+    input: Bytes,
+    in_at: u64,
+    hi: u64,
+    entry: u64,
+    pos_in: u64,
+    limit: u64,
+    mut out: Bytes,
+) -> Result[(u64, u64), BrotliError] noalloc {
+    let mut pos = pos_in
+    if hi < in_at + 8 || limit < pos + FAST_OUT_MARGIN {
+        return Ok((in_at, pos))
+    }
+    let last8 = hi - 8
+    let out_last = limit - FAST_OUT_MARGIN
+    let init_w: u64 = list.word_le(input, in_at)
+    let mut data: u64 = st.bit_data | (init_w << st.bit_count)
+    let mut count: u64 = st.bit_count | 56
+    let mut at: u64 = int.wrapping_add(in_at, int.wrapping_sub(63, st.bit_count) >> 3)
+
+    let ctx_lut = bytebuf.as_bytes(CONTEXT_LUT)
+    let cmd_lut = bytebuf.as_bytes(CMD_LUT_LE)
+    let npostfix = st.npostfix
+    let max_bwd = st.max_backward_distance
+    let total_out = st.total_out
+
+    let mut mlen = st.mlen
+    let mut bl_lit = st.block_length[0]
+    let mut bl_cmd = st.block_length[1]
+    let mut bl_dist = st.block_length[2]
+    let cmd_base = st.cmd_tree_base
+    let dist_ctx_base = st.dist_ctx_base
+    let lit_trivial = st.lit_is_trivial
+    let lit_single_base = st.lit_single_base
+    let lit_ctx_base = st.lit_ctx_base
+    let lut0 = st.lit_ctx_mode << 9
+    let lut1 = lut0 + 256
+    let mut p1: u64 = int.widen(st.p1)
+    let mut p2: u64 = int.widen(st.p2)
+
+    while mlen > 0 && pos <= out_last && at <= last8 && bl_cmd > 0 {
+        // Save bit state before command in case we must bail out cleanly.
+        let cmd_mark_data = data
+        let cmd_mark_at = at
+        let cmd_mark_count = count
+
+        // Refill -> count in 56..63.
+        let w0: u64 = list.word_le(input, at)
+        data = data | (w0 << (count & 63))
+        at = int.wrapping_add(at, int.wrapping_sub(63, count) >> 3)
+        count = count | 56
+
+        // Decode command symbol (0..15 bits).
+        let mut ce: u64 = int.widen(st.cmd_tables[cmd_base + (data & 255)])
+        if (ce & 128) != 0 {
+            data = data >> 8
+            count = int.wrapping_sub(count, 8)
+            ce = int.widen(st.cmd_tables[cmd_base + (ce >> 16) + (data & ((ce >> 8) & 127))])
+        }
+        let cbits = ce & 31
+        let cmd_sym = ce >> 8
+        data = data >> cbits
+        count = int.wrapping_sub(count, cbits)
+
+        let packed_cmd: u64 = list.word_le(cmd_lut, cmd_sym << 3)
+        let ins_ext = (packed_cmd >> 16) & 255
+        let cpy_ext = (packed_cmd >> 40) & 255
+        let total_ext = ins_ext + cpy_ext
+        if total_ext > count {
+            if at > last8 {
+                let nat = unload_fast_bits(mut st, cmd_mark_data, cmd_mark_count, cmd_mark_at)
+                st.mlen = mlen
+                st.block_length[0] = bl_lit
+                st.block_length[1] = bl_cmd
+                st.block_length[2] = bl_dist
+                st.p1 = int.truncate(p1)
+                st.p2 = int.truncate(p2)
+                return Ok((nat, pos))
+            }
+            let wx: u64 = list.word_le(input, at)
+            data = data | (wx << (count & 63))
+            at = int.wrapping_add(at, int.wrapping_sub(63, count) >> 3)
+            count = count | 56
+        }
+        let mut ins_len = packed_cmd & 0xffff
+        if ins_ext != 0 {
+            ins_len += data & ((1u64 << ins_ext) - 1)
+            data = data >> ins_ext
+            count = int.wrapping_sub(count, ins_ext)
+        }
+        let mut copy_len = (packed_cmd >> 24) & 0xffff
+        if cpy_ext != 0 {
+            copy_len += data & ((1u64 << cpy_ext) - 1)
+            data = data >> cpy_ext
+            count = int.wrapping_sub(count, cpy_ext)
+        }
+
+        // Check bounds before committing this command.
+        if ins_len > mlen {
+            return Error(Corrupt())
+        }
+        if ins_len > bl_lit || pos + ins_len > out_last {
+            // Bail out to safe state machine at start of command.
+            let nat = unload_fast_bits(mut st, cmd_mark_data, cmd_mark_count, cmd_mark_at)
+            st.mlen = mlen
+            st.block_length[0] = bl_lit
+            st.block_length[1] = bl_cmd
+            st.block_length[2] = bl_dist
+            st.p1 = int.truncate(p1)
+            st.p2 = int.truncate(p2)
+            return Ok((nat, pos))
+        }
+
+        bl_cmd -= 1
+        mlen -= ins_len
+        bl_lit -= ins_len
+
+        // Decode `ins_len` literals.
+        if ins_len > 0 {
+            let mut rem_ins = ins_len
+            if lit_trivial {
+                while rem_ins >= 3 && at <= last8 {
+                    let wl: u64 = list.word_le(input, at)
+                    data = data | (wl << (count & 63))
+                    at = int.wrapping_add(at, int.wrapping_sub(63, count) >> 3)
+                    count = count | 56
+
+                    let mut e1: u64 = int.widen(st.lit_tables[lit_single_base + (data & 255)])
+                    if (e1 & 128) != 0 {
+                        data = data >> 8
+                        count = int.wrapping_sub(count, 8)
+                        e1 = int.widen(
+                            st.lit_tables[
+                                lit_single_base + (e1 >> 16) + (data & ((e1 >> 8) & 127))
+                            ],
+                        )
+                    }
+                    let b1 = e1 & 31
+                    let s1 = e1 >> 8
+                    data = data >> b1
+                    count = int.wrapping_sub(count, b1)
+                    out[pos] = int.truncate(s1)
+
+                    let mut e2: u64 = int.widen(st.lit_tables[lit_single_base + (data & 255)])
+                    if (e2 & 128) != 0 {
+                        data = data >> 8
+                        count = int.wrapping_sub(count, 8)
+                        e2 = int.widen(
+                            st.lit_tables[
+                                lit_single_base + (e2 >> 16) + (data & ((e2 >> 8) & 127))
+                            ],
+                        )
+                    }
+                    let b2 = e2 & 31
+                    let s2 = e2 >> 8
+                    data = data >> b2
+                    count = int.wrapping_sub(count, b2)
+                    out[pos + 1] = int.truncate(s2)
+
+                    let mut e3: u64 = int.widen(st.lit_tables[lit_single_base + (data & 255)])
+                    if (e3 & 128) != 0 {
+                        data = data >> 8
+                        count = int.wrapping_sub(count, 8)
+                        e3 = int.widen(
+                            st.lit_tables[
+                                lit_single_base + (e3 >> 16) + (data & ((e3 >> 8) & 127))
+                            ],
+                        )
+                    }
+                    let b3 = e3 & 31
+                    let s3 = e3 >> 8
+                    data = data >> b3
+                    count = int.wrapping_sub(count, b3)
+                    out[pos + 2] = int.truncate(s3)
+
+                    p2 = s2
+                    p1 = s3
+                    pos += 3
+                    rem_ins -= 3
+                }
+                while rem_ins > 0 {
+                    if count < 15 {
+                        if at > last8 {
+                            break
+                        }
+                        let wl: u64 = list.word_le(input, at)
+                        data = data | (wl << (count & 63))
+                        at = int.wrapping_add(at, int.wrapping_sub(63, count) >> 3)
+                        count = count | 56
+                    }
+                    let mut e1: u64 = int.widen(st.lit_tables[lit_single_base + (data & 255)])
+                    if (e1 & 128) != 0 {
+                        data = data >> 8
+                        count = int.wrapping_sub(count, 8)
+                        e1 = int.widen(
+                            st.lit_tables[
+                                lit_single_base + (e1 >> 16) + (data & ((e1 >> 8) & 127))
+                            ],
+                        )
+                    }
+                    let b1 = e1 & 31
+                    let s1 = e1 >> 8
+                    data = data >> b1
+                    count = int.wrapping_sub(count, b1)
+                    out[pos] = int.truncate(s1)
+                    p2 = p1
+                    p1 = s1
+                    pos += 1
+                    rem_ins -= 1
+                }
+            } else {
+                while rem_ins > 0 {
+                    if count < 15 {
+                        if at > last8 {
+                            break
+                        }
+                        let wl: u64 = list.word_le(input, at)
+                        data = data | (wl << (count & 63))
+                        at = int.wrapping_add(at, int.wrapping_sub(63, count) >> 3)
+                        count = count | 56
+                    }
+                    let c1: u64 = int.widen(ctx_lut[lut0 + p1])
+                    let c2: u64 = int.widen(ctx_lut[lut1 + p2])
+                    let tid: u64 = int.widen(st.lit_ctx_map[lit_ctx_base + (c1 | c2)])
+                    let tbase = st.lit_bases[tid]
+                    let mut e1: u64 = int.widen(st.lit_tables[tbase + (data & 255)])
+                    if (e1 & 128) != 0 {
+                        data = data >> 8
+                        count = int.wrapping_sub(count, 8)
+                        e1 = int.widen(
+                            st.lit_tables[tbase + (e1 >> 16) + (data & ((e1 >> 8) & 127))],
+                        )
+                    }
+                    let b1 = e1 & 31
+                    let s1 = e1 >> 8
+                    data = data >> b1
+                    count = int.wrapping_sub(count, b1)
+                    out[pos] = int.truncate(s1)
+                    p2 = p1
+                    p1 = s1
+                    pos += 1
+                    rem_ins -= 1
+                }
+            }
+            if rem_ins > 0 {
+                // Ran close to end of input mid-literals: hand off cleanly to CmdLiterals.
+                let nat = unload_fast_bits(mut st, data, count, at)
+                st.mlen = mlen + rem_ins
+                st.block_length[0] = bl_lit + rem_ins
+                st.block_length[1] = bl_cmd
+                st.block_length[2] = bl_dist
+                st.ins_len = rem_ins
+                st.copy_len = copy_len
+                st.dist_ctx = (packed_cmd >> 48) & 255
+                st.implicit_dist = (packed_cmd >> 56) != 0
+                st.p1 = int.truncate(p1)
+                st.p2 = int.truncate(p2)
+                st.phase = CmdLiterals()
+                return Ok((nat, pos))
+            }
+        }
+
+        if mlen == 0 {
+            let nat = unload_fast_bits(mut st, data, count, at)
+            st.mlen = 0
+            st.block_length[0] = bl_lit
+            st.block_length[1] = bl_cmd
+            st.block_length[2] = bl_dist
+            st.p1 = int.truncate(p1)
+            st.p2 = int.truncate(p2)
+            st.phase = MetaDone()
+            return Ok((nat, pos))
+        }
+
+        // Decode distance.
+        let implicit = (packed_cmd >> 56) != 0
+        let dist_ctx = (packed_cmd >> 48) & 255
+        let mut dist = 0u64
+        let mut dzero = 0u64
+        if implicit {
+            st.dist_rb_idx = int.wrapping_sub(st.dist_rb_idx, 1)
+            dist = st.dist_rb[st.dist_rb_idx & 3]
+            dzero = 1
+        } else {
+            if bl_dist == 0 || (count < 40 && at > last8) {
+                let nat = unload_fast_bits(mut st, data, count, at)
+                st.mlen = mlen
+                st.block_length[0] = bl_lit
+                st.block_length[1] = bl_cmd
+                st.block_length[2] = bl_dist
+                st.copy_len = copy_len
+                st.dist_ctx = dist_ctx
+                st.implicit_dist = false
+                st.p1 = int.truncate(p1)
+                st.p2 = int.truncate(p2)
+                st.phase = CmdDist()
+                return Ok((nat, pos))
+            }
+            if count < 40 {
+                let wd: u64 = list.word_le(input, at)
+                data = data | (wd << (count & 63))
+                at = int.wrapping_add(at, int.wrapping_sub(63, count) >> 3)
+                count = count | 56
+            }
+            let dtid: u64 = int.widen(st.dist_ctx_map[dist_ctx_base + dist_ctx])
+            let dbase = st.dist_bases[dtid]
+            let mut de: u64 = int.widen(st.dist_tables[dbase + (data & 255)])
+            if (de & 128) != 0 {
+                data = data >> 8
+                count = int.wrapping_sub(count, 8)
+                de = int.widen(st.dist_tables[dbase + (de >> 16) + (data & ((de >> 8) & 127))])
+            }
+            let dbits = de & 31
+            let dcode = de >> 8
+            data = data >> dbits
+            count = int.wrapping_sub(count, dbits)
+            bl_dist -= 1
+            if dcode < 16 {
+                if dcode <= 3 {
+                    dzero = 1u64 >> dcode
+                    let slot = int.wrapping_sub(st.dist_rb_idx, int.wrapping_sub(dcode, 3)) & 3
+                    dist = st.dist_rb[slot]
+                    st.dist_rb_idx = int.wrapping_sub(st.dist_rb_idx, dzero)
+                } else {
+                    let (idx_d, base_d) = if dcode < 10 {
+                        (3u64, dcode - 4)
+                    } else {
+                        (2u64, dcode - 10)
+                    }
+                    let delta_raw = (0x605142u64 >> (base_d << 2)) & 15
+                    let rb_v = st.dist_rb[int.wrapping_add(st.dist_rb_idx, idx_d) & 3]
+                    let sum_d = rb_v + delta_raw
+                    if sum_d <= 3 {
+                        return Error(Corrupt())
+                    }
+                    dist = sum_d - 3
+                }
+            } else {
+                let dext: u64 = int.widen(st.dist_extra_bits[dcode])
+                let extra = data & ((1u64 << dext) - 1)
+                data = data >> dext
+                count = int.wrapping_sub(count, dext)
+                dist = st.dist_offset[dcode] + (extra << npostfix)
+            }
+        }
+
+        // Apply copy (LZ77 or static dictionary).
+        let contig = pos - entry
+        let stream_pos = total_out + contig
+        let max_dist = order.min(stream_pos, max_bwd)
+        if dist > max_dist {
+            if dist > MAX_ALLOWED_DISTANCE
+                || copy_len < DICT_MIN_WORD_LEN
+                || copy_len > DICT_MAX_WORD_LEN {
+                return Error(Corrupt())
+            }
+            let shift = dict_size_bits(copy_len)
+            if shift == 0 {
+                return Error(Corrupt())
+            }
+            let addr = dist - max_dist - 1
+            let word_idx = addr & ((1u64 << shift) - 1)
+            let tr_idx = addr >> shift
+            st.dist_rb_idx = int.wrapping_add(st.dist_rb_idx, dzero)
+            if tr_idx >= DICT_NUM_TRANSFORMS {
+                return Error(Corrupt())
+            }
+            let word_off = dict_offset(copy_len) + word_idx * copy_len
+            // Fast direct write into out (we know pos <= out_last = limit - 64, so 40 bytes fit!).
+            let wlen = transform_dict_word(mut out, pos, word_off, copy_len, tr_idx)
+            if wlen == 0 && dist <= 120 {
+                return Error(Corrupt())
+            }
+            if wlen > mlen {
+                return Error(Corrupt())
+            }
+            mlen -= wlen
+            pos += wlen
+            if wlen >= 2 {
+                p1 = int.widen(out[pos - 1])
+                p2 = int.widen(out[pos - 2])
+            } else if wlen == 1 {
+                p2 = p1
+                p1 = int.widen(out[pos - 1])
+            }
+            continue
+        }
+
+        // LZ77 copy.
+        if copy_len > mlen {
+            return Error(Corrupt())
+        }
+        st.dist_rb[st.dist_rb_idx & 3] = dist
+        st.dist_rb_idx = int.wrapping_add(st.dist_rb_idx, 1)
+        mlen -= copy_len
+        if dist <= contig && pos + copy_len + 16 <= limit {
+            fast_lz_copy_wide(mut out, pos, dist, copy_len)
+            pos += copy_len
+            p1 = int.widen(out[pos - 1])
+            p2 = int.widen(out[pos - 2])
+        } else if pos + copy_len <= limit {
+            copy_lz_exact(mut out, st.ring, entry, total_out, pos, dist, copy_len)
+            pos += copy_len
+            p1 = int.widen(out[pos - 1])
+            p2 = int.widen(out[pos - 2])
+        } else {
+            // Partial copy across output limit: hand off to CmdLzEmit.
+            let nat = unload_fast_bits(mut st, data, count, at)
+            st.mlen = mlen
+            st.block_length[0] = bl_lit
+            st.block_length[1] = bl_cmd
+            st.block_length[2] = bl_dist
+            st.dist_val = dist
+            st.copy_len = copy_len
+            st.p1 = int.truncate(p1)
+            st.p2 = int.truncate(p2)
+            st.phase = CmdLzEmit()
+            return Ok((nat, pos))
+        }
+    }
+
+    let nat = unload_fast_bits(mut st, data, count, at)
+    st.mlen = mlen
+    st.block_length[0] = bl_lit
+    st.block_length[1] = bl_cmd
+    st.block_length[2] = bl_dist
+    st.p1 = int.truncate(p1)
+    st.p2 = int.truncate(p2)
+    if mlen == 0 {
+        st.phase = MetaDone()
+    }
+    Ok((nat, pos))
+}
+
+// --- Main state machine driver ---
+
+fn dec_run(
+    mut st: DecState,
+    input: Bytes,
+    lo: u64,
+    hi: u64,
+    limit: u64,
+    entry: u64,
+    mut out: Bytes,
+) -> Result[(u64, Stop), BrotliError] {
+    let mut at = lo
+    let mut pos = list.len(out)
+    let mut filled = pos
+    while true {
+        match st.phase {
+            WinBit0() => {
+                let (ok, b, nat) = safe_read_bits(mut st, input, at, hi, 1)
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                if b == 0 {
+                    st.window_bits = 16
+                    st.max_backward_distance = (1u64 << 16) - WINDOW_GAP
+                    st.phase = MetaBegin()
+                } else {
+                    st.phase = WinBits3()
+                }
+            },
+            WinBits3() => {
+                let (ok, b, nat) = safe_read_bits(mut st, input, at, hi, 3)
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                if b != 0 {
+                    st.window_bits = 17 + b
+                    st.max_backward_distance = (1u64 << st.window_bits) - WINDOW_GAP
+                    st.phase = MetaBegin()
+                } else {
+                    st.phase = WinBits3b()
+                }
+            },
+            WinBits3b() => {
+                let (ok, b, nat) = safe_read_bits(mut st, input, at, hi, 3)
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                if b == 1 {
+                    list.truncate(mut out, pos)
+                    return Error(UnsupportedWindow())
+                }
+                st.window_bits = if b == 0 {
+                    17u64
+                } else {
+                    8 + b
+                }
+                st.max_backward_distance = (1u64 << st.window_bits) - WINDOW_GAP
+                st.phase = MetaBegin()
+            },
+            MetaBegin() => {
+                st.is_last = false
+                st.is_uncompressed = false
+                st.is_metadata = false
+                st.mlen = 0
+                st.num_block_types = [1; 3]
+                st.block_length = [BLOCK_SIZE_CAP; 3]
+                st.block_type_rb = [1, 0, 1, 0, 1, 0]
+                list.clear(mut st.bt_tables)
+                list.clear(mut st.bl_tables)
+                list.clear(mut st.lit_tables)
+                list.clear(mut st.lit_bases)
+                list.clear(mut st.cmd_tables)
+                list.clear(mut st.cmd_bases)
+                list.clear(mut st.dist_tables)
+                list.clear(mut st.dist_bases)
+                st.phase = MetaIsLast()
+            },
+            MetaIsLast() => {
+                let (ok, b, nat) = safe_read_bits(mut st, input, at, hi, 1)
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                st.is_last = b != 0
+                st.phase = if st.is_last {
+                    MetaIsLastEmpty()
+                } else {
+                    MetaNibbles()
+                }
+            },
+            MetaIsLastEmpty() => {
+                let (ok, b, nat) = safe_read_bits(mut st, input, at, hi, 1)
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                st.phase = if b != 0 {
+                    MetaDone()
+                } else {
+                    MetaNibbles()
+                }
+            },
+            MetaNibbles() => {
+                let (ok, b, nat) = safe_read_bits(mut st, input, at, hi, 2)
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                st.loop_i = 0
+                if b == 3 {
+                    st.is_metadata = true
+                    st.phase = MetaReserved()
+                } else {
+                    st.size_nibbles = b + 4
+                    st.phase = MetaSize()
+                }
+            },
+            MetaSize() => {
+                while st.loop_i < st.size_nibbles {
+                    let (ok, v, nat) = safe_read_bits(mut st, input, at, hi, 4)
+                    at = nat
+                    if !ok {
+                        list.truncate(mut out, pos)
+                        return Ok((at, NeedInput()))
+                    }
+                    if st.loop_i + 1 == st.size_nibbles && st.size_nibbles > 4 && v == 0 {
+                        list.truncate(mut out, pos)
+                        return Error(Corrupt())
+                    }
+                    st.mlen = st.mlen | (v << (st.loop_i << 2))
+                    st.loop_i += 1
+                }
+                st.phase = MetaUncompressed()
+            },
+            MetaUncompressed() => {
+                if !st.is_last {
+                    let (ok, b, nat) = safe_read_bits(mut st, input, at, hi, 1)
+                    at = nat
+                    if !ok {
+                        list.truncate(mut out, pos)
+                        return Ok((at, NeedInput()))
+                    }
+                    st.is_uncompressed = b != 0
+                }
+                st.mlen += 1
+                if st.is_uncompressed {
+                    if !jump_to_byte_boundary(mut st) {
+                        list.truncate(mut out, pos)
+                        return Error(Corrupt())
+                    }
+                    st.phase = Uncompressed()
+                } else {
+                    st.loop_i = 0
+                    st.phase = BlockTypeCount()
+                }
+            },
+            MetaReserved() => {
+                let (ok, b, nat) = safe_read_bits(mut st, input, at, hi, 1)
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                if b != 0 {
+                    list.truncate(mut out, pos)
+                    return Error(Corrupt())
+                }
+                st.phase = MetaMetaBytes()
+            },
+            MetaMetaBytes() => {
+                let (ok, b, nat) = safe_read_bits(mut st, input, at, hi, 2)
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                if b == 0 {
+                    if !jump_to_byte_boundary(mut st) {
+                        list.truncate(mut out, pos)
+                        return Error(Corrupt())
+                    }
+                    st.phase = MetaDone()
+                } else {
+                    st.size_nibbles = b
+                    st.loop_i = 0
+                    st.phase = MetaMetaSize()
+                }
+            },
+            MetaMetaSize() => {
+                while st.loop_i < st.size_nibbles {
+                    let (ok, v, nat) = safe_read_bits(mut st, input, at, hi, 8)
+                    at = nat
+                    if !ok {
+                        list.truncate(mut out, pos)
+                        return Ok((at, NeedInput()))
+                    }
+                    if st.loop_i + 1 == st.size_nibbles && st.size_nibbles > 1 && v == 0 {
+                        list.truncate(mut out, pos)
+                        return Error(Corrupt())
+                    }
+                    st.mlen = st.mlen | (v << (st.loop_i << 3))
+                    st.loop_i += 1
+                }
+                st.mlen += 1
+                if !jump_to_byte_boundary(mut st) {
+                    list.truncate(mut out, pos)
+                    return Error(Corrupt())
+                }
+                st.phase = MetadataSkip()
+            },
+            MetadataSkip() => {
+                let avail = hi - at
+                let take_n = order.min(st.mlen, avail)
+                at += take_n
+                st.mlen -= take_n
+                if st.mlen > 0 {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                st.phase = MetaDone()
+            },
+            Uncompressed() => {
+                if st.mlen > 0 {
+                    if pos >= limit {
+                        list.truncate(mut out, pos)
+                        return Ok((at, NeedOutput()))
+                    }
+                    let avail = hi - at
+                    if avail == 0 {
+                        list.truncate(mut out, pos)
+                        return Ok((at, NeedInput()))
+                    }
+                    let copy_n = order.min(order.min(st.mlen, avail), limit - pos)
+                    if pos + copy_n > filled {
+                        let _ = list.fill_within(mut out, pos + copy_n - filled, 0u8)
+                        filled = list.len(out)
+                    }
+                    list.copy_from_slice(mut out, pos, list.slice(input, at, at + copy_n))
+                    at += copy_n
+                    pos += copy_n
+                    st.mlen -= copy_n
+                    if copy_n >= 2 {
+                        st.p1 = out[pos - 1]
+                        st.p2 = out[pos - 2]
+                    } else if copy_n == 1 {
+                        st.p2 = st.p1
+                        st.p1 = out[pos - 1]
+                    }
+                    if st.mlen > 0 {
+                        if pos >= limit {
+                            list.truncate(mut out, pos)
+                            return Ok((at, NeedOutput()))
+                        }
+                        list.truncate(mut out, pos)
+                        return Ok((at, NeedInput()))
+                    }
+                }
+                st.phase = MetaDone()
+            },
+            BlockTypeCount() => {
+                if st.loop_i >= 3 {
+                    st.phase = DistParams()
+                    continue
+                }
+                let (ok, v, nat) = decode_varlen_u8(mut st, input, at, hi)
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                st.num_block_types[st.loop_i] = v + 1
+                if v + 1 < 2 {
+                    st.loop_i += 1
+                } else {
+                    st.phase = BlockTypeTree()
+                }
+            },
+            BlockTypeTree() => {
+                let cat = st.loop_i
+                let alpha = st.num_block_types[cat] + 2
+                let (
+                    ok,
+                    base,
+                    nat,
+                ) = match decode_huffman_into(mut st, mut st.bt_tables, alpha, input, at, hi) {
+                    Ok(r) => r,
+                    Error(err) => {
+                        list.truncate(mut out, pos)
+                        return Error(err)
+                    },
+                }
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                st.bt_base[cat] = base
+                st.phase = BlockLenTree()
+            },
+            BlockLenTree() => {
+                let cat = st.loop_i
+                let (
+                    ok,
+                    base,
+                    nat,
+                ) = match decode_huffman_into(mut st, mut st.bl_tables, 26, input, at, hi) {
+                    Ok(r) => r,
+                    Error(err) => {
+                        list.truncate(mut out, pos)
+                        return Error(err)
+                    },
+                }
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                st.bl_base[cat] = base
+                st.bl_init_have_sym = false
+                st.phase = BlockLenInit()
+            },
+            BlockLenInit() => {
+                let cat = st.loop_i
+                if !st.bl_init_have_sym {
+                    let (
+                        ok,
+                        code,
+                        nat,
+                    ) = safe_read_symbol(mut st, st.bl_tables, st.bl_base[cat], input, at, hi)
+                    at = nat
+                    if !ok {
+                        list.truncate(mut out, pos)
+                        return Ok((at, NeedInput()))
+                    }
+                    st.bl_init_code = code
+                    st.bl_init_have_sym = true
+                }
+                let packed: u64 = int.widen(block_len_entry(st.bl_init_code))
+                let off = packed & 0xffffff
+                let nbits = packed >> 24
+                let (ok, extra, nat) = safe_read_bits(mut st, input, at, hi, nbits)
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                st.block_length[cat] = off + extra
+                st.bl_init_have_sym = false
+                st.loop_i += 1
+                st.phase = BlockTypeCount()
+            },
+            DistParams() => {
+                let (ok, bits, nat) = safe_read_bits(mut st, input, at, hi, 6)
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                st.npostfix = bits & 3
+                st.ndirect = (bits >> 2) << st.npostfix
+                st.dist_alpha = 16 + st.ndirect + (48u64 << st.npostfix)
+                list.clear(mut st.ctx_modes)
+                list.fill(mut st.ctx_modes, st.num_block_types[0], 0u8)
+                st.loop_i = 0
+                st.phase = ContextModes()
+            },
+            ContextModes() => {
+                let n = st.num_block_types[0]
+                while st.loop_i < n {
+                    let (ok, m, nat) = safe_read_bits(mut st, input, at, hi, 2)
+                    at = nat
+                    if !ok {
+                        list.truncate(mut out, pos)
+                        return Ok((at, NeedInput()))
+                    }
+                    st.ctx_modes[st.loop_i] = int.truncate(m)
+                    st.loop_i += 1
+                }
+                st.phase = LitContextMap()
+            },
+            LitContextMap() => {
+                let map_size = st.num_block_types[0] << 6
+                let (ok, nat) = match decode_context_map(mut st, map_size, true, input, at, hi) {
+                    Ok(r) => r,
+                    Error(err) => {
+                        list.truncate(mut out, pos)
+                        return Error(err)
+                    },
+                }
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                let nbt = st.num_block_types[0]
+                list.clear(mut st.trivial_lit)
+                list.fill(mut st.trivial_lit, nbt, 1u8)
+                for bt in 0u64 .. nbt {
+                    let base = bt << 6
+                    let first = st.lit_ctx_map[base]
+                    for j in 1u64 .. 64 {
+                        if st.lit_ctx_map[base + j] != first {
+                            st.trivial_lit[bt] = 0
+                            break
+                        }
+                    }
+                }
+                st.phase = DistContextMap()
+            },
+            DistContextMap() => {
+                let map_size = st.num_block_types[2] << 2
+                let (ok, nat) = match decode_context_map(mut st, map_size, false, input, at, hi) {
+                    Ok(r) => r,
+                    Error(err) => {
+                        list.truncate(mut out, pos)
+                        return Error(err)
+                    },
+                }
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                st.loop_i = 0
+                st.phase = TreeGroupLit()
+            },
+            TreeGroupLit() => {
+                while st.loop_i < st.num_lit_htrees {
+                    let (
+                        ok,
+                        base,
+                        nat,
+                    ) = match decode_huffman_into(mut st, mut st.lit_tables, 256, input, at, hi) {
+                        Ok(r) => r,
+                        Error(err) => {
+                            list.truncate(mut out, pos)
+                            return Error(err)
+                        },
+                    }
+                    at = nat
+                    if !ok {
+                        list.truncate(mut out, pos)
+                        return Ok((at, NeedInput()))
+                    }
+                    list.push(mut st.lit_bases, base)
+                    st.loop_i += 1
+                }
+                st.loop_i = 0
+                st.phase = TreeGroupCmd()
+            },
+            TreeGroupCmd() => {
+                while st.loop_i < st.num_block_types[1] {
+                    let (
+                        ok,
+                        base,
+                        nat,
+                    ) = match decode_huffman_into(mut st, mut st.cmd_tables, 704, input, at, hi) {
+                        Ok(r) => r,
+                        Error(err) => {
+                            list.truncate(mut out, pos)
+                            return Error(err)
+                        },
+                    }
+                    at = nat
+                    if !ok {
+                        list.truncate(mut out, pos)
+                        return Ok((at, NeedInput()))
+                    }
+                    list.push(mut st.cmd_bases, base)
+                    st.loop_i += 1
+                }
+                st.loop_i = 0
+                st.phase = TreeGroupDist()
+            },
+            TreeGroupDist() => {
+                while st.loop_i < st.num_dist_htrees {
+                    let (
+                        ok,
+                        base,
+                        nat,
+                    ) = match decode_huffman_into(
+                        mut st,
+                        mut st.dist_tables,
+                        st.dist_alpha,
+                        input,
+                        at,
+                        hi,
+                    ) {
+                        Ok(r) => r,
+                        Error(err) => {
+                            list.truncate(mut out, pos)
+                            return Error(err)
+                        },
+                    }
+                    at = nat
+                    if !ok {
+                        list.truncate(mut out, pos)
+                        return Ok((at, NeedInput()))
+                    }
+                    list.push(mut st.dist_bases, base)
+                    st.loop_i += 1
+                }
+                st.phase = PrepareBody()
+            },
+            PrepareBody() => {
+                build_distance_lut(mut st)
+                st.lit_ctx_mode = int.widen(st.ctx_modes[0])
+                st.lit_ctx_base = 0
+                st.lit_is_trivial = st.trivial_lit[0] != 0
+                if st.lit_is_trivial {
+                    let tid: u64 = int.widen(st.lit_ctx_map[0])
+                    st.lit_single_base = st.lit_bases[tid]
+                }
+                st.cmd_tree_base = st.cmd_bases[0]
+                st.dist_ctx_base = 0
+                st.phase = CmdBegin()
+            },
+            CmdBegin() => {
+                if st.mlen == 0 {
+                    st.phase = MetaDone()
+                    continue
+                }
+                // Enter fast inner loop if we have input and output headroom.
+                if hi >= at + 8 && limit >= pos + FAST_OUT_MARGIN && st.block_length[1] > 0 {
+                    if filled < limit {
+                        let add = order.min(
+                            limit - filled,
+                            order.max(st.mlen + FAST_OUT_MARGIN, 4096u64),
+                        )
+                        let _ = list.fill_within(mut out, add, 0u8)
+                        filled = list.len(out)
+                    }
+                    if filled >= pos + FAST_OUT_MARGIN {
+                        let fast_lim = order.min(filled, limit)
+                        let (
+                            nat,
+                            npos,
+                        ) = match fast_commands(
+                            mut st,
+                            input,
+                            at,
+                            hi,
+                            entry,
+                            pos,
+                            fast_lim,
+                            mut out,
+                        ) {
+                            Ok(r) => r,
+                            Error(err) => {
+                                list.truncate(mut out, pos)
+                                return Error(err)
+                            },
+                        }
+                        at = nat
+                        pos = npos
+                        if let CmdBegin() = st.phase {
+                            if st.mlen == 0 {
+                                st.phase = MetaDone()
+                                continue
+                            }
+                        } else {
+                            continue
+                        }
+                    }
+                }
+                if st.block_length[1] == 0 {
+                    st.phase = CmdBlockSwitch()
+                } else {
+                    st.phase = CmdSym()
+                }
+            },
+            CmdBlockSwitch() => {
+                let (ok, nat) = match safe_block_switch(mut st, 1, input, at, hi) {
+                    Ok(r) => r,
+                    Error(err) => {
+                        list.truncate(mut out, pos)
+                        return Error(err)
+                    },
+                }
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                st.phase = CmdSym()
+            },
+            CmdSym() => {
+                let (
+                    ok,
+                    sym,
+                    nat,
+                ) = safe_read_symbol(mut st, st.cmd_tables, st.cmd_tree_base, input, at, hi)
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                let packed = cmd_lut_entry(sym)
+                st.ins_len = packed & 0xffff
+                st.ins_extra = (packed >> 16) & 255
+                st.copy_len = (packed >> 24) & 0xffff
+                st.copy_extra = (packed >> 40) & 255
+                st.dist_ctx = (packed >> 48) & 255
+                st.implicit_dist = (packed >> 56) != 0
+                st.block_length[1] -= 1
+                st.phase = CmdInsExtra()
+            },
+            CmdInsExtra() => {
+                if st.ins_extra != 0 {
+                    let (ok, extra, nat) = safe_read_bits(mut st, input, at, hi, st.ins_extra)
+                    at = nat
+                    if !ok {
+                        list.truncate(mut out, pos)
+                        return Ok((at, NeedInput()))
+                    }
+                    st.ins_len += extra
+                }
+                st.phase = CmdCpyExtra()
+            },
+            CmdCpyExtra() => {
+                if st.copy_extra != 0 {
+                    let (ok, extra, nat) = safe_read_bits(mut st, input, at, hi, st.copy_extra)
+                    at = nat
+                    if !ok {
+                        list.truncate(mut out, pos)
+                        return Ok((at, NeedInput()))
+                    }
+                    st.copy_len += extra
+                }
+                if st.ins_len > st.mlen {
+                    list.truncate(mut out, pos)
+                    return Error(Corrupt())
+                }
+                st.phase = CmdLiterals()
+            },
+            CmdLiterals() => {
+                while st.ins_len > 0 {
+                    if pos >= limit {
+                        list.truncate(mut out, pos)
+                        return Ok((at, NeedOutput()))
+                    }
+                    if st.block_length[0] == 0 {
+                        st.phase = LitBlockSwitch()
+                        break
+                    }
+                    let tbase = if st.lit_is_trivial {
+                        st.lit_single_base
+                    } else {
+                        let ctx = lit_context(st.lit_ctx_mode, int.widen(st.p1), int.widen(st.p2))
+                        let tid: u64 = int.widen(st.lit_ctx_map[st.lit_ctx_base + ctx])
+                        st.lit_bases[tid]
+                    }
+                    let (
+                        ok,
+                        lit,
+                        nat,
+                    ) = safe_read_symbol(mut st, st.lit_tables, tbase, input, at, hi)
+                    at = nat
+                    if !ok {
+                        list.truncate(mut out, pos)
+                        return Ok((at, NeedInput()))
+                    }
+                    if pos >= filled {
+                        let add = order.min(limit - filled, order.max(st.ins_len, 256u64))
+                        let _ = list.fill_within(mut out, add, 0u8)
+                        filled = list.len(out)
+                    }
+                    let b: u8 = int.truncate(lit)
+                    out[pos] = b
+                    st.p2 = st.p1
+                    st.p1 = b
+                    pos += 1
+                    st.ins_len -= 1
+                    st.block_length[0] -= 1
+                    st.mlen -= 1
+                }
+                if let LitBlockSwitch() = st.phase {
+                    continue
+                }
+                if st.mlen == 0 {
+                    st.phase = MetaDone()
+                } else {
+                    st.phase = CmdDist()
+                }
+            },
+            LitBlockSwitch() => {
+                let (ok, nat) = match safe_block_switch(mut st, 0, input, at, hi) {
+                    Ok(r) => r,
+                    Error(err) => {
+                        list.truncate(mut out, pos)
+                        return Error(err)
+                    },
+                }
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                st.phase = CmdLiterals()
+            },
+            CmdDist() => {
+                if st.implicit_dist {
+                    st.dist_rb_idx = int.wrapping_sub(st.dist_rb_idx, 1)
+                    st.dist_val = st.dist_rb[st.dist_rb_idx & 3]
+                    st.dist_zero_flag = 1
+                    st.phase = CmdCopyPrep()
+                } else if st.block_length[2] == 0 {
+                    st.phase = DistBlockSwitch()
+                } else {
+                    st.phase = CmdDistSym()
+                }
+            },
+            DistBlockSwitch() => {
+                let (ok, nat) = match safe_block_switch(mut st, 2, input, at, hi) {
+                    Ok(r) => r,
+                    Error(err) => {
+                        list.truncate(mut out, pos)
+                        return Error(err)
+                    },
+                }
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                st.phase = CmdDistSym()
+            },
+            CmdDistSym() => {
+                let dtid: u64 = int.widen(st.dist_ctx_map[st.dist_ctx_base + st.dist_ctx])
+                let dbase = st.dist_bases[dtid]
+                let (ok, code, nat) = safe_read_symbol(mut st, st.dist_tables, dbase, input, at, hi)
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                st.block_length[2] -= 1
+                if code < 16 {
+                    if let Error(err) = resolve_short_distance(mut st, code) {
+                        list.truncate(mut out, pos)
+                        return Error(err)
+                    }
+                    st.phase = CmdCopyPrep()
+                } else {
+                    st.dist_code_sym = code
+                    st.phase = CmdDistExtra()
+                }
+            },
+            CmdDistExtra() => {
+                let dext: u64 = int.widen(st.dist_extra_bits[st.dist_code_sym])
+                let (ok, extra, nat) = safe_read_bits(mut st, input, at, hi, dext)
+                at = nat
+                if !ok {
+                    list.truncate(mut out, pos)
+                    return Ok((at, NeedInput()))
+                }
+                st.dist_val = st.dist_offset[st.dist_code_sym] + (extra << st.npostfix)
+                st.dist_zero_flag = 0
+                st.phase = CmdCopyPrep()
+            },
+            CmdCopyPrep() => {
+                let stream_pos = st.total_out + (pos - entry)
+                let max_dist = order.min(stream_pos, st.max_backward_distance)
+                if st.dist_val > max_dist {
+                    if st.dist_val > MAX_ALLOWED_DISTANCE
+                        || st.copy_len < DICT_MIN_WORD_LEN
+                        || st.copy_len > DICT_MAX_WORD_LEN {
+                        list.truncate(mut out, pos)
+                        return Error(Corrupt())
+                    }
+                    let shift = dict_size_bits(st.copy_len)
+                    if shift == 0 {
+                        list.truncate(mut out, pos)
+                        return Error(Corrupt())
+                    }
+                    let addr = st.dist_val - max_dist - 1
+                    let word_idx = addr & ((1u64 << shift) - 1)
+                    let tr_idx = addr >> shift
+                    st.dist_rb_idx = int.wrapping_add(st.dist_rb_idx, st.dist_zero_flag)
+                    if tr_idx >= DICT_NUM_TRANSFORMS {
+                        list.truncate(mut out, pos)
+                        return Error(Corrupt())
+                    }
+                    let word_off = dict_offset(st.copy_len) + word_idx * st.copy_len
+                    let wlen = transform_dict_word(
+                        mut st.word_buf,
+                        0,
+                        word_off,
+                        st.copy_len,
+                        tr_idx,
+                    )
+                    if wlen == 0 && st.dist_val <= 120 {
+                        list.truncate(mut out, pos)
+                        return Error(Corrupt())
+                    }
+                    if wlen > st.mlen {
+                        list.truncate(mut out, pos)
+                        return Error(Corrupt())
+                    }
+                    st.mlen -= wlen
+                    st.word_pos = 0
+                    st.word_len = wlen
+                    st.phase = CmdDictEmit()
+                } else {
+                    if st.copy_len > st.mlen {
+                        list.truncate(mut out, pos)
+                        return Error(Corrupt())
+                    }
+                    st.dist_rb[st.dist_rb_idx & 3] = st.dist_val
+                    st.dist_rb_idx = int.wrapping_add(st.dist_rb_idx, 1)
+                    st.mlen -= st.copy_len
+                    st.phase = CmdLzEmit()
+                }
+            },
+            CmdDictEmit() => {
+                let rem = st.word_len - st.word_pos
+                if rem > 0 {
+                    if pos >= limit {
+                        list.truncate(mut out, pos)
+                        return Ok((at, NeedOutput()))
+                    }
+                    let n = order.min(rem, limit - pos)
+                    if pos + n > filled {
+                        let _ = list.fill_within(mut out, pos + n - filled, 0u8)
+                        filled = list.len(out)
+                    }
+                    list.copy_from_slice(
+                        mut out,
+                        pos,
+                        list.slice(st.word_buf, st.word_pos, st.word_pos + n),
+                    )
+                    pos += n
+                    st.word_pos += n
+                    if n >= 2 {
+                        st.p1 = out[pos - 1]
+                        st.p2 = out[pos - 2]
+                    } else if n == 1 {
+                        st.p2 = st.p1
+                        st.p1 = out[pos - 1]
+                    }
+                    if st.word_pos < st.word_len {
+                        list.truncate(mut out, pos)
+                        return Ok((at, NeedOutput()))
+                    }
+                }
+                st.phase = if st.mlen == 0 {
+                    MetaDone()
+                } else {
+                    CmdBegin()
+                }
+            },
+            CmdLzEmit() => {
+                if st.copy_len > 0 {
+                    if pos >= limit {
+                        list.truncate(mut out, pos)
+                        return Ok((at, NeedOutput()))
+                    }
+                    let n = order.min(st.copy_len, limit - pos)
+                    if pos + n > filled {
+                        let _ = list.fill_within(mut out, pos + n - filled, 0u8)
+                        filled = list.len(out)
+                    }
+                    copy_lz_exact(mut out, st.ring, entry, st.total_out, pos, st.dist_val, n)
+                    pos += n
+                    st.copy_len -= n
+                    if n >= 2 {
+                        st.p1 = out[pos - 1]
+                        st.p2 = out[pos - 2]
+                    } else if n == 1 {
+                        st.p2 = st.p1
+                        st.p1 = out[pos - 1]
+                    }
+                    if st.copy_len > 0 {
+                        list.truncate(mut out, pos)
+                        return Ok((at, NeedOutput()))
+                    }
+                }
+                st.phase = if st.mlen == 0 {
+                    MetaDone()
+                } else {
+                    CmdBegin()
+                }
+            },
+            MetaDone() => {
+                if !st.is_last {
+                    st.phase = MetaBegin()
+                } else {
+                    if !jump_to_byte_boundary(mut st) {
+                        list.truncate(mut out, pos)
+                        return Error(Corrupt())
+                    }
+                    st.phase = Done()
+                }
+            },
+            Done() => {
+                list.truncate(mut out, pos)
+                return Ok((at, Done()))
+            },
+        }
+    }
+    list.truncate(mut out, pos)
+    Ok((at, Done()))
+}
+
+fn dec_step_bounded(
+    mut st: DecState,
+    mut out: Bytes,
+    input: Bytes,
+    lo: u64,
+    hi: u64,
+    max: u64,
+) -> Result[Step, BrotliError] {
+    if let Some(err) = st.fault {
+        return Error(err)
+    }
+    let start = list.len(out)
+    let spare = list.capacity(out) - start
+    let limit = start + order.min(spare, max)
+    let (next_at, stop) = match dec_run(mut st, input, lo, hi, limit, start, mut out) {
+        Ok(r) => r,
+        Error(err) => {
+            st.fault = Some(err)
+            return Error(err)
+        },
+    }
+    let produced = list.len(out) - start
+    if stop != Done() {
+        sync_ring(mut st, out, start, produced)
+    }
+    st.total_out += produced
+    if let NeedOutput() = stop {
+        if max <= spare {
+            return Error(TooLarge())
+        }
+    }
+    Ok(Step(consumed: next_at - lo, produced: produced, stop: stop))
+}

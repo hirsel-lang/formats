@@ -1,0 +1,290 @@
+fn stream_decode_chunks(
+    data: Bytes,
+    in_chunk: u64,
+    out_chunk: u64,
+    max_out: u64,
+) -> Result[Bytes, brotli.BrotliError] {
+    let mut d = brotli.decoder()
+    let mut total: Bytes = list.new()
+    let mut out_buf: Bytes = list.with_capacity(out_chunk)
+    let mut pos = 0u64
+    let end = list.len(data)
+    while true {
+        list.clear(mut out_buf)
+        let hi = order.min(pos + in_chunk, end)
+        let step = brotli.decode_step(mut d, mut out_buf, data, pos, hi)?
+        pos += step.consumed
+        if step.produced > 0 {
+            if list.len(total) + step.produced > max_out {
+                return Error(TooLarge())
+            }
+            list.append(mut total, out_buf)
+        }
+        match step.stop {
+            Done() => {
+                if pos != end {
+                    return Error(TrailingData(pos))
+                }
+                return Ok(take total)
+            },
+            NeedInput() => {
+                if pos == end {
+                    return Error(Truncated())
+                }
+            },
+            NeedOutput() => {},
+        }
+    }
+    Ok(take total)
+}
+
+@test
+pub fn rfc7932_window_headers_and_trailing_bytes() -> Result[(), String] {
+    // All 15 valid WBITS encodings (10..24) + metadata empty streams from RFC 7932.
+    let empty_streams: List[
+        Bytes,
+    ] = [
+        b"\x06",
+        b"\x81\x01",
+        b"\xa1\x01",
+        b"\xb1\x01",
+        b"\xc1\x01",
+        b"\xd1\x01",
+        b"\xe1\x01",
+        b"\xf1\x01",
+        b"\x33",
+        b"\x35",
+        b"\x37",
+        b"\x39",
+        b"\x3b",
+        b"\x3d",
+        b"\x3f",
+        b"\x1a",
+        b"\x81\x16\x00\x58",
+    ]
+    let mut out: Bytes = list.new()
+    for stream in empty_streams {
+        list.clear(mut out)
+        if brotli.decode(mut out, stream, 64) != Ok(()) {
+            return Error("valid empty stream refused")
+        }
+        if list.len(out) != 0 {
+            return Error("empty stream produced bytes")
+        }
+        // Appending one trailing byte must report exact offset and restore out.
+        let mut with_tail: Bytes = list.new()
+        list.append(mut with_tail, stream)
+        list.push(mut with_tail, 0xaa)
+        list.append(mut out, b"keep")
+        let want_off = list.len(stream)
+        if brotli.decode(mut out, with_tail, 64) != Error(Data(TrailingData(want_off))) {
+            return Error("trailing byte offset wrong")
+        }
+        if out != b"keep" {
+            return Error("error did not preserve entry prefix of out")
+        }
+        // Streaming decode_step stops at stream end and leaves trailing byte unconsumed.
+        let mut d = brotli.decoder()
+        let mut s_out: Bytes = list.with_capacity(16)
+        let step = brotli.decode_step(mut d, mut s_out, with_tail, 0, list.len(with_tail))
+            ?=> |_| "streaming decode_step refused valid prefix"
+        if step.consumed != want_off || step.produced != 0 || step.stop != Done() {
+            return Error("streaming decode_step did not stop cleanly before trailing byte")
+        }
+    }
+    // Large-window marker (bits 1, 000, 001 -> low 7 bits 0x11) must be refused.
+    list.clear(mut out)
+    if brotli.decode(mut out, b"\x11\x00\x00", 64) != Error(Data(UnsupportedWindow())) {
+        return Error("large-window marker was not refused as UnsupportedWindow")
+    }
+    if brotli.decode(mut out, b"", 64) != Error(Data(Truncated())) {
+        return Error("empty input did not return Truncated")
+    }
+    Ok(())
+}
+
+@test
+pub fn reference_vectors_decode_exact_bytes() -> Result[(), String] {
+    let cases: List[
+        (Bytes, Bytes),
+    ] = [
+        (b"\x1b\x13\x00\x00\xa4\xb0\xb2\xea\x81G\x02\x8a", b"XXXXXXXXXXYYYYYYYYYY"),
+        (
+            b"\x1b?\x00\x00$\xb0\xe2\x99\x80\x12",
+            b"XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+        ),
+        (
+            b"\x0b\x15\x80The quick brown fox jumps over the lazy dog\x03",
+            b"The quick brown fox jumps over the lazy dog",
+        ),
+        (
+            b"\x1bv\x00\x00\x14J\xac\x9bz\xbd\xe1\x97\x9d\x7f\x8e\xc2\x826\x0e\x9c\xe0\x90\x03\xf7\x8b\x9e8\xe6\xb6\x00\xab\xc3\xca\xa0\xc2\xdaf6\xdc\xcd\x80\x8d.!\xd7n\xe3\xeaL\xb8\xf0\xd2\xb8\xc7\xc2pM:\xf0i~\xa1\xb8Es\xab\xc4W\x1e",
+            b"ukko nooa, ukko nooa oli kunnon mies, kun han meni saunaan, pisti laukun naulaan, ukko nooa, ukko nooa oli kunnon mies.",
+        ),
+        (b"\x0b\x00\x80X\x03", b"X"),
+        // Static dictionary + transforms + UTF-8 context vector.
+        (
+            b"\x1b\x9e\x01\xa0\x8c\xd4Q\x8d\xcb\xdd\xe0?\xb7\xa5\xfa\x08\x85T)\x84r\x03N\xddP6\x98N\xed\xf5gj\xe2\xabN\x0e\x1c\xbe\xec\x9e\x17\xc9\x1fc\x82\x81j\xa0\x1bKm\x1c\xae\x1a\xd7yo\xe0\xf0\x11\x95\x8f\x97\x08\xb9\x00\xac\xdd\xfe\x8f:\xb6HrUI\x12\xc2\xb4)\xd4\xd1~\xc2\x92\xb4O\x0a0o\xaat;&\xc5\x5c\xb8L?\x8d)\xeb>\xe5^\x9b\xfej\x0c\x96\xec \x94\x13",
+            b"The quick brown fox jumps over the lazy dog. Of the many things in the world, compression is one of the most useful! The quick brown fox jumps over the lazy dog. Of the many things in the world, compression is one of the most useful! The quick brown fox jumps over the lazy dog. Of the many things in the world, compression is one of the most useful! \xc3\x89clair caf\xc3\xa9 na\xc3\xafve r\xc3\xa9sum\xc3\xa9 \xe2\x80\x94 https://example.com/index.html",
+        ),
+    ]
+    let mut out: Bytes = list.new()
+    for (comp, want) in cases {
+        list.clear(mut out)
+        brotli.decode(mut out, comp, 4096) ?=> |_| "reference vector refused"
+        if out != want {
+            return Error("reference vector decoded wrong bytes")
+        }
+        // Every-byte truncation must fail cleanly.
+        let clen = list.len(comp)
+        for k in 0u64 .. clen {
+            list.clear(mut out)
+            if let Ok(()) = brotli.decode(mut out, list.slice(comp, 0, k), 4096) {
+                return Error("truncated reference vector unexpectedly succeeded")
+            }
+        }
+    }
+    // Check 176,128-byte quickfox_repeated vector (4096 copies of 43-byte phrase).
+    let qf_br =
+        b"[\xff\xaf\x02\xc0\x22y\x5c\xfbZ\x8cB;\xf4%U\x19Z\x92\x99\xb15\xc8\x19\x9e\x9e\x0a{K\x90\xb9<\x98\xc8\x09@\xf3\xe6\xd9M\xe4me\x1b'\x87\x13_\xa6\xe90\x96{<\x15\xd8S\x1c"
+    let phrase = b"The quick brown fox jumps over the lazy dog"
+    list.clear(mut out)
+    brotli.decode(mut out, qf_br, 262144) ?=> |_| "quickfox_repeated refused"
+    if list.len(out) != 176128 {
+        return Error("quickfox_repeated wrong length")
+    }
+    for i in 0u64 .. 4096 {
+        if list.slice(out, i * 43, (i + 1) * 43) != phrase {
+            return Error("quickfox_repeated content mismatch")
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn streaming_chunk_invariance_1_7_4096() -> Result[(), String] {
+    let streams: List[
+        Bytes,
+    ] = [
+        b"\x1b\x13\x00\x00\xa4\xb0\xb2\xea\x81G\x02\x8a",
+        b"\x1bv\x00\x00\x14J\xac\x9bz\xbd\xe1\x97\x9d\x7f\x8e\xc2\x826\x0e\x9c\xe0\x90\x03\xf7\x8b\x9e8\xe6\xb6\x00\xab\xc3\xca\xa0\xc2\xdaf6\xdc\xcd\x80\x8d.!\xd7n\xe3\xeaL\xb8\xf0\xd2\xb8\xc7\xc2pM:\xf0i~\xa1\xb8Es\xab\xc4W\x1e",
+        b"\x1b\x9e\x01\xa0\x8c\xd4Q\x8d\xcb\xdd\xe0?\xb7\xa5\xfa\x08\x85T)\x84r\x03N\xddP6\x98N\xed\xf5gj\xe2\xabN\x0e\x1c\xbe\xec\x9e\x17\xc9\x1fc\x82\x81j\xa0\x1bKm\x1c\xae\x1a\xd7yo\xe0\xf0\x11\x95\x8f\x97\x08\xb9\x00\xac\xdd\xfe\x8f:\xb6HrUI\x12\xc2\xb4)\xd4\xd1~\xc2\x92\xb4O\x0a0o\xaat;&\xc5\x5c\xb8L?\x8d)\xeb>\xe5^\x9b\xfej\x0c\x96\xec \x94\x13",
+        // backward65536 crosses ringbuffer growth and 64 KiB back-reference distance.
+        b"[\xff\x00\x01@\x0a\x00\xab\x16{\xac\x00HNs\xed\x01\x92\x03",
+    ]
+    let chunks: List[(u64, u64)] = [(1, 1), (7, 7), (4096, 4096), (1, 4096), (4096, 1)]
+    let mut oneshot: Bytes = list.new()
+    for comp in streams {
+        list.clear(mut oneshot)
+        brotli.decode(mut oneshot, comp, 262144) ?=> |_| "oneshot decode failed"
+        for (ic, oc) in chunks {
+            let got = stream_decode_chunks(comp, ic, oc, 262144) ?=> |_| "streaming decode failed"
+            if got != oneshot {
+                return Error("streaming output differed from oneshot")
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn output_bounds_and_allocation_bomb_refusal() -> Result[(), String] {
+    let qf_br =
+        b"[\xff\xaf\x02\xc0\x22y\x5c\xfbZ\x8cB;\xf4%U\x19Z\x92\x99\xb15\xc8\x19\x9e\x9e\x0a{K\x90\xb9<\x98\xc8\x09@\xf3\xe6\xd9M\xe4me\x1b'\x87\x13_\xa6\xe90\x96{<\x15\xd8S\x1c"
+    let mut out: Bytes = list.new()
+    list.append(mut out, b"hdr:")
+    // Exact limit succeeds, limit - 1 returns TooLarge and restores entry length.
+    if brotli.decode(mut out, qf_br, 176127) != Error(Data(TooLarge())) {
+        return Error("max_output = len - 1 did not return TooLarge")
+    }
+    if out != b"hdr:" {
+        return Error("TooLarge did not restore out length")
+    }
+    // Streaming decode_step_bounded distinguishes TooLarge (max <= spare) from NeedOutput (spare < max).
+    let mut d = brotli.decoder()
+    let mut buf: Bytes = list.with_capacity(64)
+    let r = brotli.decode_step_bounded(mut d, mut buf, qf_br, 0, list.len(qf_br), 32)
+    if r != Error(TooLarge()) {
+        return Error("decode_step_bounded did not return TooLarge at max <= spare")
+    }
+    // Truncated stream declaring a 16 MiB uncompressed metablock must return Truncated without OOM.
+    // WBITS=16 (0), ISLAST=0 (0), MNIBBLES=2 (10 -> 6 nibbles), MLEN=0xffffff, ISUNCOMPRESSED=1 (1), pad 000
+    let bomb = b"\xf8\xff\xff\x1fabcd"
+    list.clear(mut out)
+    if brotli.decode(mut out, bomb, 67108864) != Error(Data(Truncated())) {
+        return Error("16 MiB declared mlen bomb did not return Truncated")
+    }
+    Ok(())
+}
+
+@test
+pub fn malformed_headers_padding_and_nibbles_rejected() -> Result[(), String] {
+    let mut out: Bytes = list.new()
+    // Non-zero EOF padding bit on empty stream (0x06 | 0x80 = 0x86).
+    if brotli.decode(mut out, b"\x86", 64) != Error(Data(Corrupt())) {
+        return Error("non-zero EOF padding accepted")
+    }
+    // Non-zero padding before uncompressed metablock (valid: \x20\x00\x10abc\x03; pad bit set: \x20\x00\x30abc\x03).
+    if brotli.decode(mut out, b"\x20\x00\x10abc\x03", 64) != Ok(()) || out != b"abc" {
+        return Error("valid zero-padded uncompressed metablock failed")
+    }
+    list.clear(mut out)
+    let bad_pad = b"\x20\x00\x30abc\x03"
+    if brotli.decode(mut out, bad_pad, 256) != Error(Data(Corrupt())) {
+        return Error("non-zero uncompressed padding accepted")
+    }
+    // Exuberant mlen nibble: WBITS=16(0), ISLAST=1(1), ISLASTEMPTY=0(0), MNIBBLES=1(01 -> 5 nibbles), top nibble 0.
+    // Bits: 0 | 1 | 0 | 01 | 0001 0000 0000 0000 0000 -> bytes 0x2a, 0x00, 0x00, 0x00
+    if brotli.decode(mut out, b"\x2a\x00\x00\x00", 256) != Error(Data(Corrupt())) {
+        return Error("exuberant mlen nibble accepted")
+    }
+    // Reserved metadata bit = 1: WBITS=16(0), ISLAST=0(0), MNIBBLES=3(11), RESERVED=1(1) -> 0x1c.
+    if brotli.decode(mut out, b"\x1c\x00\x00", 256) != Error(Data(Corrupt())) {
+        return Error("non-zero reserved metadata bit accepted")
+    }
+    // Fault persists on streaming decoder after Corrupt.
+    let mut d = brotli.decoder()
+    let mut buf: Bytes = list.with_capacity(64)
+    if brotli.decode_step(mut d, mut buf, b"\x86", 0, 1) != Error(Corrupt()) {
+        return Error("streaming decoder accepted bad padding")
+    }
+    if brotli.decode_step(mut d, mut buf, b"\x06", 0, 1) != Error(Corrupt()) {
+        return Error("streaming decoder did not persist fault")
+    }
+    Ok(())
+}
+
+@test
+pub fn fuzz_mutated_streams_match_streaming() -> Result[(), String] {
+    let seed_vec =
+        b"\x1b\x9e\x01\xa0\x8c\xd4Q\x8d\xcb\xdd\xe0?\xb7\xa5\xfa\x08\x85T)\x84r\x03N\xddP6\x98N\xed\xf5gj\xe2\xabN\x0e\x1c\xbe\xec\x9e\x17\xc9\x1fc\x82\x81j\xa0\x1bKm\x1c\xae\x1a\xd7yo\xe0\xf0\x11\x95\x8f\x97\x08\xb9\x00\xac\xdd\xfe\x8f:\xb6HrUI\x12\xc2\xb4)\xd4\xd1~\xc2\x92\xb4O\x0a0o\xaat;&\xc5\x5c\xb8L?\x8d)\xeb>\xe5^\x9b\xfej\x0c\x96\xec \x94\x13"
+    let n = list.len(seed_vec)
+    let mut mutated: Bytes = list.new()
+    list.append(mut mutated, seed_vec)
+    let mut out: Bytes = list.new()
+    // Flip every single bit of the 114-byte dictionary/UTF-8 vector (912 mutations)
+    // and verify streaming chunk-7 parity with oneshot decode.
+    for bi in 0u64 .. n {
+        let orig = mutated[bi]
+        for bit in 0u64 .. 8 {
+            mutated[bi] = orig ^ int.truncate(1u64 << bit)
+            list.clear(mut out)
+            match brotli.decode(mut out, mutated, 65536) {
+                Ok(()) => {
+                    let s = stream_decode_chunks(mutated, 7, 7, 65536)
+                        ?=> |_| "streaming refused mutated stream accepted by oneshot"
+                    if s != out {
+                        return Error("streaming differed from oneshot on mutated stream")
+                    }
+                },
+                Error(_) => {
+                    if let Ok(_) = stream_decode_chunks(mutated, 7, 7, 65536) {
+                        return Error("streaming accepted mutated stream refused by oneshot")
+                    }
+                },
+            }
+        }
+        mutated[bi] = orig
+    }
+    Ok(())
+}

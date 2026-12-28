@@ -1,0 +1,22 @@
+pkg_v1.Package(
+    name: "hirsel.ai/brotli",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    description: Some("Pure-Hirsel RFC 7932 Brotli codec with whole-buffer and streaming APIs."),
+    topics: Some(["brotli", "compression", "codec", "streaming"]),
+    charge: ChargeV1,
+    sources: [
+        ("brotli.hirsel", "brotli"),
+        ("dict.hirsel", "brotli"),
+        ("tables.hirsel", "brotli"),
+        ("huffman.hirsel", "brotli"),
+        ("decode.hirsel", "brotli"),
+    ],
+    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    tests: Some(Tests(
+        sources: [("laws/decode_laws.hirsel", "decode_laws")],
+        root_limit: Some(134217728),
+        grants: [],
+        runs: [],
+    )),
+)

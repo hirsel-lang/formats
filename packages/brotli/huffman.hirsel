@@ -1,0 +1,265 @@
+// Two-level canonical Huffman tables for RFC 7932 decoding.
+
+const HUFF_ROOT_BITS: u64 = 8
+
+const HUFF_ROOT_SIZE: u64 = 256
+
+const HUFF_ROOT_MASK: u64 = 255
+
+const HUFF_SUB_FLAG: u32 = 128
+
+const HUFF_CL_BITS: u64 = 5
+
+const HUFF_CL_SIZE: u64 = 32
+
+const HUFF_CL_MASK: u64 = 31
+
+// Bit-reversal table for 8-bit values.
+const REV8: FrozenBytes =
+    b"\x00\x80\x40\xc0\x20\xa0\x60\xe0\x10\x90\x50\xd0\x30\xb0\x70\xf0\x08\x88\x48\xc8\x28\xa8\x68\xe8\x18\x98\x58\xd8\x38\xb8\x78\xf8\x04\x84\x44\xc4\x24\xa4\x64\xe4\x14\x94\x54\xd4\x34\xb4\x74\xf4\x0c\x8c\x4c\xcc\x2c\xac\x6c\xec\x1c\x9c\x5c\xdc\x3c\xbc\x7c\xfc\x02\x82\x42\xc2\x22\xa2\x62\xe2\x12\x92\x52\xd2\x32\xb2\x72\xf2\x0a\x8a\x4a\xca\x2a\xaa\x6a\xea\x1a\x9a\x5a\xda\x3a\xba\x7a\xfa\x06\x86\x46\xc6\x26\xa6\x66\xe6\x16\x96\x56\xd6\x36\xb6\x76\xf6\x0e\x8e\x4e\xce\x2e\xae\x6e\xee\x1e\x9e\x5e\xde\x3e\xbe\x7e\xfe\x01\x81\x41\xc1\x21\xa1\x61\xe1\x11\x91\x51\xd1\x31\xb1\x71\xf1\x09\x89\x49\xc9\x29\xa9\x69\xe9\x19\x99\x59\xd9\x39\xb9\x79\xf9\x05\x85\x45\xc5\x25\xa5\x65\xe5\x15\x95\x55\xd5\x35\xb5\x75\xf5\x0d\x8d\x4d\xcd\x2d\xad\x6d\xed\x1d\x9d\x5d\xdd\x3d\xbd\x7d\xfd\x03\x83\x43\xc3\x23\xa3\x63\xe3\x13\x93\x53\xd3\x33\xb3\x73\xf3\x0b\x8b\x4b\xcb\x2b\xab\x6b\xeb\x1b\x9b\x5b\xdb\x3b\xbb\x7b\xfb\x07\x87\x47\xc7\x27\xa7\x67\xe7\x17\x97\x57\xd7\x37\xb7\x77\xf7\x0f\x8f\x4f\xcf\x2f\xaf\x6f\xef\x1f\x9f\x5f\xdf\x3f\xbf\x7f\xff"
+
+fn rev_bits(v: u64, nbits: u64) -> u64 noalloc {
+    let raw = bytebuf.as_bytes(REV8)
+    let r: u64 = int.widen(raw[v & 255])
+    r >> (8 - nbits)
+}
+
+fn huff_leaf(sym: u64, bits: u64) -> u32 noalloc {
+    int.truncate((sym << 8) | bits)
+}
+
+fn huff_sub(rel_off: u64, sub_bits: u64) -> u32 noalloc {
+    let mask = (1u64 << sub_bits) - 1
+    int.truncate((rel_off << 16) | (mask << 8) | 128)
+}
+
+fn fill_pattern(mut table: List[u32], base: u64, filled_in: u64, goal: u64) noalloc {
+    let mut filled = filled_in
+    while filled < goal {
+        list.copy_within(mut table, base, base + filled, filled)
+        filled <<= 1
+    }
+}
+
+/// Builds a 32-entry table for the 18-symbol code-length alphabet (max length 5).
+/// Writes into `table[0..32]`.
+fn build_cl_table(mut table: List[u32], cl_lens: List[u8]) noalloc {
+    let mut counts: Inline[u64, 6] = [0; 6]
+    let mut non_zero = 0u64
+    let mut single_sym = 0u64
+    for i in 0u64 .. 18 {
+        let l: u64 = int.widen(cl_lens[i])
+        if l != 0 {
+            counts[l] = counts[l] + 1
+            non_zero += 1
+            single_sym = i
+        }
+    }
+    if non_zero == 1 {
+        let entry = huff_leaf(single_sym, 0)
+        for i in 0u64 .. HUFF_CL_SIZE {
+            table[i] = entry
+        }
+        return
+    }
+    let mut key = 0u64
+    for bits in 1u64 .. 6 {
+        let stride = 1u64 << bits
+        for sym in 0u64 .. 18 {
+            if int.widen(cl_lens[sym]) == bits {
+                let entry = huff_leaf(sym, bits)
+                let mut slot = rev_bits(key, bits)
+                while slot < HUFF_CL_SIZE {
+                    table[slot] = entry
+                    slot += stride
+                }
+                key += 1
+            }
+        }
+        key <<= 1
+    }
+}
+
+/// Appends a simple prefix code (1..4 symbols) onto `table` and returns its base offset.
+/// `kind` is 0 (1 sym), 1 (2 syms), 2 (3 syms), 3 (4 syms tree 0), or 4 (4 syms tree 1).
+fn append_simple_table(mut table: List[u32], syms_in: Inline[u64, 4], kind: u64) -> u64 {
+    let mut syms = syms_in
+    let base = list.len(table)
+    list.fill(mut table, HUFF_ROOT_SIZE, 0u32)
+    let mut filled = 1u64
+    if kind == 0 {
+        table[base] = huff_leaf(syms[0], 0)
+        filled = 1
+    } else if kind == 1 {
+        let mut a = syms[0]
+        let mut b = syms[1]
+        if b < a {
+            let t = a
+            a = b
+            b = t
+        }
+        table[base] = huff_leaf(a, 1)
+        table[base + 1] = huff_leaf(b, 1)
+        filled = 2
+    } else if kind == 2 {
+        let mut b = syms[1]
+        let mut c = syms[2]
+        if c < b {
+            let t = b
+            b = c
+            c = t
+        }
+        table[base] = huff_leaf(syms[0], 1)
+        table[base + 1] = huff_leaf(b, 2)
+        table[base + 2] = huff_leaf(syms[0], 1)
+        table[base + 3] = huff_leaf(c, 2)
+        filled = 4
+    } else if kind == 3 {
+        for i in 0u64 .. 3 {
+            for k in i + 1 .. 4 {
+                if syms[k] < syms[i] {
+                    let t = syms[k]
+                    syms[k] = syms[i]
+                    syms[i] = t
+                }
+            }
+        }
+        table[base] = huff_leaf(syms[0], 2)
+        table[base + 1] = huff_leaf(syms[2], 2)
+        table[base + 2] = huff_leaf(syms[1], 2)
+        table[base + 3] = huff_leaf(syms[3], 2)
+        filled = 4
+    } else {
+        let mut c = syms[2]
+        let mut d = syms[3]
+        if d < c {
+            let t = c
+            c = d
+            d = t
+        }
+        let e0 = huff_leaf(syms[0], 1)
+        let e1 = huff_leaf(syms[1], 2)
+        table[base] = e0
+        table[base + 1] = e1
+        table[base + 2] = e0
+        table[base + 3] = huff_leaf(c, 3)
+        table[base + 4] = e0
+        table[base + 5] = e1
+        table[base + 6] = e0
+        table[base + 7] = huff_leaf(d, 3)
+        filled = 8
+    }
+    fill_pattern(mut table, base, filled, HUFF_ROOT_SIZE)
+    base
+}
+
+fn next_subtable_bits(counts: Inline[u64, 16], len: u64) -> u64 noalloc {
+    let mut left: u64 = 1u64 << (len - HUFF_ROOT_BITS)
+    let mut cur = len
+    while cur < 15 {
+        let c = counts[cur]
+        if c >= left {
+            break
+        }
+        left -= c
+        cur += 1
+        left <<= 1
+    }
+    cur - HUFF_ROOT_BITS
+}
+
+/// Appends a 2-level Huffman table built from validated `lengths[0..alpha]` (space == 0)
+/// onto `table` and returns its base offset.
+fn append_complex_table(
+    mut table: List[u32],
+    lengths: List[u8],
+    alpha: u64,
+    counts: Inline[u64, 16],
+    mut sorted: List[u32],
+) -> u64 {
+    let mut max_len = 15u64
+    while max_len > 0 && counts[max_len] == 0 {
+        max_len -= 1
+    }
+    let mut offsets: Inline[u64, 16] = [0; 16]
+    let mut total = 0u64
+    for b in 1u64 .. 16 {
+        offsets[b] = total
+        total += counts[b]
+    }
+    if list.len(sorted) < total {
+        list.fill(mut sorted, total - list.len(sorted), 0u32)
+    }
+    for sym in 0u64 .. alpha {
+        let l: u64 = int.widen(lengths[sym])
+        if l != 0 {
+            let slot = offsets[l]
+            sorted[slot] = int.truncate(sym)
+            offsets[l] = slot + 1
+        }
+    }
+
+    let base = list.len(table)
+    list.fill(mut table, HUFF_ROOT_SIZE, 0u32)
+
+    let root_max = order.min(max_len, HUFF_ROOT_BITS)
+    let fill_size = 1u64 << root_max
+    let mut key = 0u64
+    let mut idx = 0u64
+    for bits in 1u64 .. root_max + 1 {
+        let stride = 1u64 << bits
+        let n = counts[bits]
+        for _ in 0u64 .. n {
+            let sym: u64 = int.widen(sorted[idx])
+            idx += 1
+            let entry = huff_leaf(sym, bits)
+            let mut slot = rev_bits(key, bits)
+            while slot < fill_size {
+                table[base + slot] = entry
+                slot += stride
+            }
+            key += 1
+        }
+        key <<= 1
+    }
+    if fill_size < HUFF_ROOT_SIZE {
+        fill_pattern(mut table, base, fill_size, HUFF_ROOT_SIZE)
+    }
+
+    if max_len > HUFF_ROOT_BITS {
+        let mut cur_prefix = 0xffffffffffffffffu64
+        let mut sub_base = 0u64
+        let mut sub_size = 0u64
+        let mut rem_counts = counts
+        for bits in HUFF_ROOT_BITS + 1 .. max_len + 1 {
+            let sub_len = bits - HUFF_ROOT_BITS
+            let stride = 1u64 << sub_len
+            let sub_mask = stride - 1
+            let n = counts[bits]
+            for _ in 0u64 .. n {
+                let prefix = key >> sub_len
+                if prefix != cur_prefix {
+                    cur_prefix = prefix
+                    let sub_bits = next_subtable_bits(rem_counts, bits)
+                    sub_size = 1u64 << sub_bits
+                    sub_base = list.len(table)
+                    list.fill(mut table, sub_size, 0u32)
+                    let root_slot = rev_bits(prefix, HUFF_ROOT_BITS)
+                    table[base + root_slot] = huff_sub(sub_base - base, sub_bits)
+                }
+                let sym: u64 = int.widen(sorted[idx])
+                idx += 1
+                rem_counts[bits] = rem_counts[bits] - 1
+                let entry = huff_leaf(sym, sub_len)
+                let mut slot = rev_bits(key & sub_mask, sub_len)
+                while slot < sub_size {
+                    table[sub_base + slot] = entry
+                    slot += stride
+                }
+                key += 1
+            }
+            key <<= 1
+        }
+    }
+    base
+}

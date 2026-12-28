@@ -5,6 +5,7 @@ Public Hirsel format packages. Each member is its own package.
 
 | Package | Purpose |
 | --- | --- |
+| [hirsel.ai/brotli](packages/brotli/) | Pure-Hirsel RFC 7932 Brotli codec with whole-buffer and streaming APIs |
 | [hirsel.ai/cbor](packages/cbor/) | CBOR (RFC 8949) values, bounded decoding and deterministic encoding |
 | [hirsel.ai/csv](packages/csv/) | Strict RFC 4180 CSV: a resumable zero-copy record reader and a quoting writer |
 | [hirsel.ai/dotenv](packages/dotenv/) | Pure `.env` parser, variable expander with cycle detection and deterministic formatter |

@@ -1,0 +1,102 @@
+//! Pure-Hirsel RFC 7932 Brotli codec.
+
+/// Decoding and framing errors for RFC 7932 Brotli streams.
+pub type BrotliError: key = Truncated | Corrupt | TooLarge | UnsupportedWindow | TrailingData(u64)
+
+/// Top-level error type for whole-buffer decoding.
+pub type Error: key = Data(BrotliError)
+
+/// Stop condition returned by streaming steps.
+pub type Stop: key = NeedInput | NeedOutput | Done
+
+/// Progress reported by one streaming step.
+pub type Step: key {
+    consumed: u64,
+    produced: u64,
+    stop: Stop
+}
+
+/// Resumable RFC 7932 Brotli decoder.
+pub opaque type Decoder: send {
+    state: DecState
+}
+
+/// Creates a new resumable Brotli decoder positioned at the start of a stream.
+pub fn decoder() -> Decoder {
+    Decoder(state: dec_state_new(false))
+}
+
+/// Advances the decoder using `input[lo..hi]`, appending decoded bytes into
+/// `out`'s spare capacity without reallocating `out`.
+pub fn decode_step(
+    mut d: Decoder,
+    mut out: Bytes,
+    input: Bytes,
+    lo: u64,
+    hi: u64,
+) -> Result[Step, BrotliError] {
+    decode_step_bounded(mut d, mut out, input, lo, hi, 0xffffffffffffffff)
+}
+
+/// Advances the decoder using `input[lo..hi]`, appending at most `max` bytes
+/// into `out`'s spare capacity. Returns `TooLarge` if more output is required
+/// at `max` while `max <= spare`.
+pub fn decode_step_bounded(
+    mut d: Decoder,
+    mut out: Bytes,
+    input: Bytes,
+    lo: u64,
+    hi: u64,
+    max: u64,
+) -> Result[Step, BrotliError] {
+    dec_step_bounded(mut d.state, mut out, input, lo, hi, max)
+}
+
+/// Decodes one complete RFC 7932 Brotli stream from `data`, appending at most
+/// `max_output` bytes to `out`. Trailing bytes after the stream end return
+/// `Error(Data(TrailingData(offset)))`. Any error leaves `out` at its entry length.
+pub fn decode(mut out: Bytes, data: Bytes, max_output: u64) -> Result[(), Error] {
+    let entry = list.len(out)
+    let mut st = dec_state_new(true)
+    let end_in = list.len(data)
+    let mut in_at = 0u64
+    while true {
+        let room = list.capacity(out) - entry
+        let limit = entry + order.min(room, max_output)
+        let stop = match dec_run(mut st, data, in_at, end_in, limit, entry, mut out) {
+            Ok((next_at, stop)) => {
+                in_at = next_at
+                stop
+            },
+            Error(err) => {
+                list.truncate(mut out, entry)
+                return Error(Data(err))
+            },
+        }
+        match stop {
+            Done() => {
+                if in_at == end_in {
+                    return Ok(())
+                }
+                list.truncate(mut out, entry)
+                return Error(Data(TrailingData(in_at)))
+            },
+            NeedInput() => {
+                list.truncate(mut out, entry)
+                return Error(Data(Truncated()))
+            },
+            NeedOutput() => {
+                if room < max_output {
+                    let produced = list.len(out) - entry
+                    let want = order.max(produced, 4096u64)
+                    let add = order.min(max_output - room, want)
+                    list.reserve(mut out, add)
+                    continue
+                }
+                list.truncate(mut out, entry)
+                return Error(Data(TooLarge()))
+            },
+        }
+    }
+    Ok(())
+}
