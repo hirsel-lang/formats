@@ -1,7 +1,6 @@
 # tz
 
-`tz.zone.embedded()` opens the pinned IANA database. Keep the returned
-`Database` to look up multiple zones by name with `tz.zone.lookup(db, name)`.
+`tz.zone.lookup(name)` looks up a zone by name in the pinned IANA archive.
 `tz.zone.version()` reports the pin. To use other data, call
 `tz.zone.parse(bytes)` or `tz.zone.load(dir, name)` with a zoneinfo directory
 capability. `tz.zone.rules(text)` reads the rules a `TZ` variable spells out,
