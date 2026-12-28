@@ -180,6 +180,9 @@ fn starts(p: Parser, token: Bytes) -> bool {
     if n > (list.len(p.input) - p.at) / width {
         return false
     }
+    if width == 1 {
+        return list.slice(p.input, p.at, p.at + n) == token
+    }
     for i in 0u64 .. n {
         if unit(p.input, p.enc, p.at + i * width) != int.widen(token[i]) {
             return false
@@ -414,7 +417,7 @@ fn attribute_value(mut p: Parser) -> Result[String, Error] {
 }
 
 fn character_data(mut p: Parser, end: u64) -> Result[String, Error] {
-    if let Some(take value) = quick_characters(mut p, end) {
+    if let Some(take value) = quick_characters(mut p, end, false) {
         return Ok(take value)
     }
     let mut out: Bytes = list.new()
@@ -433,7 +436,36 @@ fn character_data(mut p: Parser, end: u64) -> Result[String, Error] {
     text(take out)
 }
 
+// Where the first end token starts if the general loop would reach it.
+fn literal_end(p: Parser, end: Bytes, comment: bool) -> Option[u64] {
+    if unit_width(p.enc) != 1 {
+        return None
+    }
+    let size = list.len(p.input)
+    let width = list.len(end)
+    let mut from = p.at
+    while let Some(at) = list.find_byte(p.input, from, size, end[0]) {
+        if size - at < width {
+            return None
+        }
+        if list.slice(p.input, at, at + width) == end {
+            return Some(at)
+        }
+        if comment && p.input[at + 1] == b'-' {
+            return None
+        }
+        from = at + 1
+    }
+    None
+}
+
 fn until(mut p: Parser, end: Bytes, comment: bool) -> Result[String, Error] {
+    if let Some(at) = literal_end(p, end, comment) {
+        if let Some(take value) = quick_characters(mut p, at, true) {
+            expect(mut p, end)?
+            return Ok(take value)
+        }
+    }
     let mut out: Bytes = list.new()
     while !accept(mut p, end)? {
         if comment && starts(p, b"--") {
