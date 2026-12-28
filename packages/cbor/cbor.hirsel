@@ -173,7 +173,12 @@ fn text_of(take raw: Bytes, base: u64) -> Result[String, Error] {
     }
 }
 
-fn read_indefinite_string(input: Bytes, mut r: Read, major: u8, first: u64) -> Result[Bytes, Error] {
+fn read_indefinite_string(
+    input: Bytes,
+    mut r: Read,
+    major: u8,
+    first: u64,
+) -> Result[Bytes, Error] {
     let mut out: Bytes = list.new()
     loop {
         let start = r.at
@@ -334,7 +339,9 @@ fn read_value(input: Bytes, mut r: Read, depth: u64) -> Result[Value, Error] {
                 let key_canonical = r.canonical
                 let span = KeySpan(start: key_start, end: r.at)
                 let prior = list.len(entries)
-                if ordered && key_canonical && (prior == 0 || compare_keys(input, last, span) == Less) {
+                if ordered
+                    && key_canonical
+                    && (prior == 0 || compare_keys(input, last, span) == Less) {
                     last = span
                 } else {
                     if ordered {

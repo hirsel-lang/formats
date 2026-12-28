@@ -187,8 +187,7 @@ fn starts(p: Parser, token: Bytes) -> bool {
         return false
     }
     if width == 1 {
-        return n == 0
-            || (p.input[p.at] == token[0] && list.slice(p.input, p.at, p.at + n) == token)
+        return n == 0 || (p.input[p.at] == token[0] && list.slice(p.input, p.at, p.at + n) == token)
     }
     for i in 0u64 .. n {
         if unit(p.input, p.enc, p.at + i * width) != int.widen(token[i]) {
