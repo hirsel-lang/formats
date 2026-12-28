@@ -283,6 +283,10 @@ jobs:
       corpus: .xmlconf/stage/xml
       corpus-timeout: 300
       corpus-required: |
+        hirsel.ai/xml@2/tests/deep_namespace_shadowing
+        hirsel.ai/xml@2/tests/name_and_index_refusals
+        hirsel.ai/xml@2/tests/wide_attribute_order_and_charges
+        hirsel.ai/xml@2/tests/wide_expanded_names_and_charges
         hirsel.ai/xml@2/tests/adversarial_bombs_encoding_and_escape_traps
         hirsel.ai/xml@2/tests/fuzz_differential_pull_stream_dom_and_roundtrip
         hirsel.ai/xml@2/tests/stream_boundaries
