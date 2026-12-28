@@ -4,11 +4,11 @@ const MAX_COMPONENTS: u64 = 16
 
 const MAX_DATABASE: u64 = 1048576
 
-const DATABASE_ROW: u64 = 16
+const MAX_RECORD: u64 = 262144
 
-pub opaque type Database: send {
-    raw: Bytes
-}
+const DATABASE_ROW: u64 = 20
+
+const BLOCK_ROW: u64 = 12
 
 fn validate_name(name: Bytes) -> Result[(), Error] {
     let n = list.len(name)
@@ -45,45 +45,90 @@ fn validate_name(name: Bytes) -> Result[(), Error] {
     Ok(())
 }
 
-/// Version of the IANA data in embedded().
+/// Version of the IANA data in lookup's archive.
 pub fn version() -> String {
     data_version()
 }
 
-/// Inflate the pinned database once for repeated lookups. Its decompressed
-/// size is bounded at 1 MiB.
-pub fn embedded() -> Result[Database, Error] {
+fn archive_word(raw: Bytes, at: u64) -> u64 {
+    int.widen(word32(raw, at))
+}
+
+fn unpack_index(archive: Bytes) -> Result[Bytes, Error] {
+    if list.len(archive) < 4 {
+        return Error(Invalid(0))
+    }
+    let size = archive_word(archive, 0)
+    if size > MAX_DATABASE || size + 4 > list.len(archive) {
+        return Error(Invalid(0))
+    }
     let decoded: Result[Result[Bytes, std.flate.Error], Capacity] = bound bytes (5 * MAX_DATABASE) {
         let mut raw: Bytes = list.new()
-        match unpack(mut raw, MAX_DATABASE) {
+        match std.flate.decode(mut raw, std.flate.Zlib, list.slice(archive, 4, 4 + size), MAX_DATABASE) {
             Ok(()) => Ok(take raw),
             Error(e) => Error(e),
         }
     }
     match take decoded {
-        Ok(Ok(take raw)) => Ok(Database(raw: take raw)),
+        Ok(Ok(take raw)) => Ok(take raw),
         Ok(Error(e)) => Error(DatabaseData(e)),
         Error(e) => Error(Allocation(e)),
     }
 }
 
-fn db_word(raw: Bytes, at: u64) -> u64 {
-    int.widen(word32(raw, at))
+fn unpack_block(archive: Bytes, at: u64, size: u64) -> Result[Bytes, Error] {
+    if size == 0 || size > MAX_RECORD || at > list.len(archive) || size > list.len(archive) - at {
+        return Error(Invalid(0))
+    }
+    let decoded: Result[Result[Bytes, std.flate.Error], Capacity] = bound bytes (5 * MAX_RECORD) {
+        let mut raw: Bytes = list.new()
+        match std.flate.decode(mut raw, std.flate.Zlib, list.slice(archive, at, at + size), MAX_DATABASE) {
+            Ok(()) => Ok(take raw),
+            Error(e) => Error(e),
+        }
+    }
+    match take decoded {
+        Ok(Ok(take raw)) => Ok(take raw),
+        Ok(Error(e)) => Error(DatabaseData(e)),
+        Error(e) => Error(Allocation(e)),
+    }
 }
 
-/// Find a canonical IANA name or alias in the embedded data, then parse
-/// only its TZif record. The database is read-only and may be reused.
-pub fn lookup(database: Database, name: String) -> Result[Zone, Error] {
+/// Find a canonical IANA name or alias and parse only its compressed record block.
+/// The archive's index and independent record blocks keep an individual lookup from
+/// inflating the rest of the database.
+pub fn lookup(name: String) -> Result[Zone, Error] {
     let key = string.as_bytes(name)
     validate_name(key)?
+    let archive = archive()
+    let index = unpack_index(archive)?
+    if list.len(index) < 4 {
+        return Error(Invalid(0))
+    }
+    let count = archive_word(index, 0)
+    if count > MAX_DATABASE / DATABASE_ROW {
+        return Error(Invalid(0))
+    }
+    let rows_end = 4 + count * DATABASE_ROW
+    if rows_end + 4 > list.len(index) {
+        return Error(Invalid(0))
+    }
+    let blocks = archive_word(index, rows_end)
+    let table_end = rows_end + 4 + blocks * BLOCK_ROW
+    if table_end > list.len(index) {
+        return Error(Invalid(0))
+    }
     let mut lo = 0u64
-    let mut hi = db_word(database.raw, 0)
+    let mut hi = count
     while lo < hi {
         let mid = (lo + hi) / 2
         let row = 4 + mid * DATABASE_ROW
-        let start = db_word(database.raw, row)
-        let size = db_word(database.raw, row + 4)
-        match list.compare_bytes(key, list.slice(database.raw, start, start + size)) {
+        let start = table_end + archive_word(index, row)
+        let size = archive_word(index, row + 4)
+        if start > list.len(index) || size > list.len(index) - start {
+            return Error(Invalid(0))
+        }
+        match list.compare_bytes(key, list.slice(index, start, start + size)) {
             Less => {
                 hi = mid
             },
@@ -91,9 +136,20 @@ pub fn lookup(database: Database, name: String) -> Result[Zone, Error] {
                 lo = mid + 1
             },
             Equal => {
-                let from = db_word(database.raw, row + 8)
-                let len = db_word(database.raw, row + 12)
-                return parse(list.slice(database.raw, from, from + len))
+                let block = archive_word(index, row + 8)
+                let inside = archive_word(index, row + 12)
+                let length = archive_word(index, row + 16)
+                if block >= blocks {
+                    return Error(Invalid(0))
+                }
+                let block_row = rows_end + 4 + block * BLOCK_ROW
+                let packed_at = archive_word(index, block_row)
+                let packed_size = archive_word(index, block_row + 4)
+                let block_raw = unpack_block(archive, packed_at, packed_size)?
+                if inside > list.len(block_raw) || length > list.len(block_raw) - inside {
+                    return Error(Invalid(0))
+                }
+                return parse(list.slice(block_raw, inside, inside + length))
             },
         }
     }

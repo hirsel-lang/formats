@@ -11,13 +11,15 @@ const SHA256: String = "01b4a91cec5167ed48c11e8ab78f2048cead78ce94b0cafcad0ae8c5
 const MAX_DATA: u64 = 1048576
 
 const HEAD: String =
-    "// The literal goes straight to the decoder. As a returned value it would be built at run time.\nfn unpack(mut raw: Bytes, max: u64) -> Result[(), std.flate.Error] {\n    std.flate.decode(\n        mut raw,\n        std.flate.Zlib,\n        b\""
+    "// The archive is an index followed by independently compressed record blocks.\nfn archive() -> Bytes {\n    b\""
 
-const TAIL: String = "\",\n        max,\n    )\n}\n"
+const TAIL: String = "\"\n}\n"
 
 const MAX_RECORD: u64 = 262144
 
 const TARGET: String = "data.hirsel"
+
+const BLOCK_RECORDS: u64 = 64
 
 fn push_be32(mut out: Bytes, v: u64) {
     list.push(mut out, int.truncate((v >> 24) & 0xFF))
@@ -129,6 +131,101 @@ fn byte_literal(data: Bytes) -> String {
     take out
 }
 
+fn word32(raw: Bytes, at: u64) -> u32 {
+    list.word_be(raw, at)
+}
+
+fn repack(data: Bytes) -> Result[Bytes, String] {
+    let count: u64 = int.widen(word32(data, 0))
+    let old_base = 4 + 16 * count
+    let mut names_end = old_base
+    for i in 0 .. count {
+        let row = 4 + i * 16
+        names_end = order.max(names_end, old_base + int.widen(word32(data, row)) + int.widen(word32(data, row + 4)))
+    }
+    let names = list.slice(data, old_base, names_end)
+    let mut records: List[Bytes] = []
+    let mut rows: List[(u64, u64, u64)] = []
+    for i in 0 .. count {
+        let row = 4 + i * 16
+        let from: u64 = int.widen(word32(data, row + 8))
+        let len: u64 = int.widen(word32(data, row + 12))
+        let raw = list.slice(data, from, from + len)
+        let mut found: Option[u64] = None
+        let mut j = 0u64
+        while j < list.len(records) {
+            if records[j] == raw {
+                found = Some(j)
+                break
+            }
+            j += 1
+        }
+        let record = match found {
+            Some(j) => j,
+            None => {
+                let j = list.len(records)
+                list.push(mut records, clone(raw))
+                j
+            },
+        }
+        list.push(mut rows, (int.widen(word32(data, row)), int.widen(word32(data, row + 4)), record))
+    }
+    let mut blocks: List[(Bytes, Bytes)] = []
+    let mut locations: List[(u64, u64, u64)] = []
+    let mut first = 0u64
+    while first < list.len(records) {
+        let block = list.len(blocks)
+        let mut raw: Bytes = list.new()
+        let mut inside = 0u64
+        let last = order.min(first + BLOCK_RECORDS, list.len(records))
+        let mut j = first
+        while j < last {
+            let record = records[j]
+            list.push(mut locations, (block, inside, list.len(record)))
+            list.extend(mut raw, record)
+            inside += list.len(record)
+            j += 1
+        }
+        let mut packed: Bytes = list.new()
+        std.flate.encode(mut packed, std.flate.Zlib, raw, option.unwrap(std.flate.checked_level(9)))
+        list.push(mut blocks, (take raw, take packed))
+        first = last
+    }
+    let mut index_size = 0u64
+    let mut compressed_index: Bytes = list.new()
+    for _ in 0u64 .. 4 {
+        let mut index: Bytes = list.new()
+        push_be32(mut index, count)
+        for (name, len, record) in rows {
+            let (block, inside, record_len) = locations[record]
+            push_be32(mut index, name)
+            push_be32(mut index, len)
+            push_be32(mut index, block)
+            push_be32(mut index, inside)
+            push_be32(mut index, record_len)
+        }
+        push_be32(mut index, list.len(blocks))
+        let mut packed_at = 4 + index_size
+        for (raw, packed) in blocks {
+            push_be32(mut index, packed_at)
+            push_be32(mut index, list.len(packed))
+            push_be32(mut index, list.len(raw))
+            packed_at += list.len(packed)
+        }
+        list.extend(mut index, names)
+        compressed_index = list.new()
+        std.flate.encode(mut compressed_index, std.flate.Zlib, index, option.unwrap(std.flate.checked_level(9)))
+        index_size = list.len(compressed_index)
+    }
+    let mut archive: Bytes = list.new()
+    push_be32(mut archive, list.len(compressed_index))
+    list.extend(mut archive, compressed_index)
+    for (_, packed) in blocks {
+        list.extend(mut archive, packed)
+    }
+    Ok(take archive)
+}
+
 fn committed_payload(source: String) -> Result[Bytes, String] {
     let Some((_, tail)) = string.split_once(source, HEAD) else {
         return Error("packages/tz/\(TARGET): no compressed literal")
@@ -150,10 +247,7 @@ fn committed_payload(source: String) -> Result[Bytes, String] {
             i += 1
         }
     }
-    let mut out: Bytes = list.new()
-    std.flate.decode(mut out, std.flate.Zlib, compressed, MAX_DATA)
-        ?=> |_| "packages/tz/\(TARGET): not a zlib stream"
-    Ok(take out)
+    Ok(take compressed)
 }
 
 fn run(root: Dir, work: String, write: bool) -> Result[String, String] waits {
@@ -169,7 +263,8 @@ fn run(root: Dir, work: String, write: bool) -> Result[String, String] waits {
         return Error("tzdata version differs from the pin")
     }
     let zones = std.dir.narrow(w, "zones") ?=> |_| "cannot open \(work)/zones"
-    let (data, names, unique) = pack(zones)?
+    let (packed, names, unique) = pack(zones)?
+    let data = repack(packed)?
     if list.len(data) > MAX_DATA {
         return Error("database exceeds the Hirsel decoder's size limit")
     }
@@ -186,21 +281,14 @@ fn run(root: Dir, work: String, write: bool) -> Result[String, String] waits {
         }
         return Ok(summary)
     }
-    let mut compressed: Bytes = list.new()
-    std.flate.encode(
-        mut compressed,
-        std.flate.Zlib,
-        data,
-        option.unwrap(std.flate.checked_level(9)),
-    )
     let mut out = "// Generated by tools/tz_data from public-domain IANA tzdata.\n"
     string.push(mut out, "fn data_version() -> String {\n    \"\(VERSION)\"\n}\n\n")
     string.push(mut out, HEAD)
-    string.push(mut out, byte_literal(compressed))
+    string.push(mut out, byte_literal(data))
     string.push(mut out, TAIL)
     std.file.replace(tz, TARGET, string.as_bytes(out))
         ?=> |_| "cannot replace packages/tz/\(TARGET)"
-    Ok("\(summary), \(list.len(compressed)) bytes compressed")
+    Ok("\(summary), \(list.len(data)) bytes packed")
 }
 
 pub fn main(argv: Args, root: Dir, err: Stderr) -> Result[(), Exit] waits {

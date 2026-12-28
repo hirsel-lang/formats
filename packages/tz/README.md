@@ -44,8 +44,8 @@ The pin is IANA tzdata 2026f. The tzdata and the Kathmandu conformance
 fixture derived from it are public domain under the IANA release's LICENSE.
 The embedded database includes canonical names and IANA aliases from the
 standard release source set. Byte-identical TZif records share one entry.
-A sorted index points into the zlib-compressed archive, and lookup parses
-only the selected record.
+A sorted index points into independently compressed record blocks, and lookup
+inflates only the block containing the selected record.
 
 Update `VERSION` and `SHA256` in `tools/tz_data/main.hirsel` to the new release. From
 the repository root, compile the release into a work directory with its own `zic`,

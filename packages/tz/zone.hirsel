@@ -1,6 +1,6 @@
 //! IANA timezone database, TZif parsing, and local/UTC civil conversions.
 //!
-//! Loads zones from the embedded IANA `Database` (`embedded`, `lookup`, `version`),
+//! Loads zones from the embedded IANA archive (`lookup`, `version`),
 //! from a directory (`load`), or raw TZif bytes (`parse`), and resolves UTC
 //! offsets and local wall-clock times (`offset_at`, `local_at`, `to_local`, `from_local`).
 

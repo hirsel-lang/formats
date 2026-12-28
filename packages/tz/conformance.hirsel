@@ -26,8 +26,7 @@ fn inverse(z: zone.Zone, wall: std.time.Civil, expected: zone.Resolution) {
 /// oracle: Python zoneinfo over IANA tzdata 2026f and the RFC 9636 bounds for the v1 block.
 @test
 fn tzif_zoneinfo_conformance() -> Result[(), ()] {
-    let db = result.unwrap(zone.embedded())
-    let ny = result.unwrap(zone.lookup(db, "America/New_York"))
+    let ny = result.unwrap(zone.lookup("America/New_York"))
     forward(ny, 1710053999, civil(2024, 3, 10, 1, 59, 59, 999999999), -18000)
     forward(ny, 1710054000, civil(2024, 3, 10, 3, 0, 0, 0), -14400)
     forward(ny, 1730613599, civil(2024, 11, 3, 1, 59, 59, 0), -14400)
@@ -40,13 +39,13 @@ fn tzif_zoneinfo_conformance() -> Result[(), ()] {
     )
     forward(ny, 4119163200, civil(2100, 7, 13, 8, 0, 0, 0), -14400)
     inverse(ny, civil(2100, 7, 13, 10, 0, 0, 0), Unique(instant(4119170400, 0)))
-    let alias = result.unwrap(zone.lookup(db, "US/Eastern"))
+    let alias = result.unwrap(zone.lookup("US/Eastern"))
     forward(alias, 1710054000, civil(2024, 3, 10, 3, 0, 0, 0), -14400)
-    let london = result.unwrap(zone.lookup(db, "Europe/London"))
+    let london = result.unwrap(zone.lookup("Europe/London"))
     forward(london, 1711846799, civil(2024, 3, 31, 0, 59, 59, 0), 0)
     forward(london, 1711846800, civil(2024, 3, 31, 2, 0, 0, 0), 3600)
     inverse(london, civil(2024, 3, 31, 2, 0, 0, 0), Unique(instant(1711846800, 0)))
-    let howe = result.unwrap(zone.lookup(db, "Australia/Lord_Howe"))
+    let howe = result.unwrap(zone.lookup("Australia/Lord_Howe"))
     forward(howe, 1712415599, civil(2024, 4, 7, 1, 59, 59, 0), 39600)
     forward(howe, 1712415600, civil(2024, 4, 7, 1, 30, 0, 0), 37800)
     inverse(
@@ -55,11 +54,11 @@ fn tzif_zoneinfo_conformance() -> Result[(), ()] {
         Ambiguous(early: instant(1712414700, 0), late: instant(1712416500, 0)),
     )
     inverse(howe, civil(2024, 10, 6, 2, 15, 0, 0), Gap)
-    let apia = result.unwrap(zone.lookup(db, "Pacific/Apia"))
+    let apia = result.unwrap(zone.lookup("Pacific/Apia"))
     forward(apia, 1325239199, civil(2011, 12, 29, 23, 59, 59, 0), -36000)
     forward(apia, 1325239200, civil(2011, 12, 31, 0, 0, 0, 0), 50400)
     inverse(apia, civil(2011, 12, 30, 12, 0, 0, 0), Gap)
-    let nuuk = result.unwrap(zone.lookup(db, "America/Nuuk"))
+    let nuuk = result.unwrap(zone.lookup("America/Nuuk"))
     forward(nuuk, 4109878799, civil(2100, 3, 27, 22, 59, 59, 0), -7200)
     forward(nuuk, 4109878800, civil(2100, 3, 28, 0, 0, 0, 0), -3600)
     // Asia/Kathmandu's 32-bit block, with header version set to v1.
@@ -85,7 +84,7 @@ fn tzif_zoneinfo_conformance() -> Result[(), ()] {
     if let Error(Limit) = zone.parse(huge) {} else {
         fail("TZif byte limit")
     }
-    if let Error(InvalidName) = zone.lookup(db, "../etc/passwd") {} else {
+    if let Error(InvalidName) = zone.lookup("../etc/passwd") {} else {
         fail("invalid zone name")
     }
     Ok(())
@@ -179,7 +178,6 @@ fn tz_variable_rules_match_date() {
 /// oracle: glibc localtime with the same TZ value.
 @test
 fn local_time_matches_the_c_library() {
-    let db = result.unwrap(zone.embedded())
     let rows: List[
         (String, i64, i32, bool, String),
     ] = [
@@ -207,7 +205,7 @@ fn local_time_matches_the_c_library() {
     for (name, seconds, east, summer, short) in rows {
         let z = match zone.rules(name) {
             Ok(take ruled) => take ruled,
-            Error(_) => result.unwrap(zone.lookup(db, name)),
+            Error(_) => result.unwrap(zone.lookup(name)),
         }
         let at = result.unwrap(zone.local_at(z, instant(seconds, 0)))
         assert(
@@ -658,7 +656,6 @@ fn fuzz_posix_tz_rules_and_lookup_oracle() -> Result[(), String] {
         return Error("oversized POSIX TZ string did not return Limit")
     }
     // 3. Adversarial zone.lookup names: path traversal, empty components, >255 bytes, >16 segments.
-    let db = zone.embedded() ?=> |_| "embedded db failed"
     for bad_name in [
         "",
         "/",
@@ -671,7 +668,7 @@ fn fuzz_posix_tz_rules_and_lookup_oracle() -> Result[(), String] {
         "America/New York",
         "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q",
     ] {
-        if let Ok(_) = zone.lookup(db, bad_name) {
+        if let Ok(_) = zone.lookup(bad_name) {
             return Error("adversarial zone name was accepted")
         }
     }
