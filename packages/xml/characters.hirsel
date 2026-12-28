@@ -13,6 +13,23 @@ fn text_stop(byte: u8) -> bool {
 /// was, and the general loop then decides the refusal. In literal text `&` and
 /// `]]>` have no meaning.
 fn quick_characters(mut p: Parser, end: u64, literal: bool) -> Option[String] {
+    if end <= p.at || end - p.at > p.steps {
+        return None
+    }
+    let mut room: Bytes = list.new()
+    if let Error(_) = list.try_reserve(mut room, end - p.at) {
+        return None
+    }
+    let mut out = result.unwrap(text(take room))
+    if !quick_copy(mut p, end, literal, mut out) {
+        return None
+    }
+    Some(take out)
+}
+
+/// Append that text to an output with room for it, or refuse with the parser
+/// as it was.
+fn quick_copy(mut p: Parser, end: u64, literal: bool, mut out: String) -> bool {
     match p.enc {
         Utf8 => {},
         Utf8Bom => {},
@@ -21,21 +38,16 @@ fn quick_characters(mut p: Parser, end: u64, literal: bool) -> Option[String] {
             | xml.Bare16Be
             | xml.Bare16Le
             | xml.Latin1
-            | xml.Ascii => return None,
+            | xml.Ascii => return false,
     }
     let start = p.at
     let total = list.len(p.input)
     if end <= start || end - start > p.steps {
-        return None
+        return false
     }
     let Some(source) = string.view_utf8(list.slice(p.input, start, end)) else {
-        return None
+        return false
     }
-    let mut room: Bytes = list.new()
-    if let Error(_) = list.try_reserve(mut room, end - start) {
-        return None
-    }
-    let mut out = result.unwrap(text(take room))
     let low_half: Simd[u8, 32] = simd.splat(15)
     let none: Simd[u8, 32] = simd.splat(0)
     let mut copied = start
@@ -71,11 +83,11 @@ fn quick_characters(mut p: Parser, end: u64, literal: bool) -> Option[String] {
             }
             if byte == b']' {
                 if total - i >= 3 && p.input[i + 1] == b']' && p.input[i + 2] == b'>' {
-                    return None
+                    return false
                 }
             } else if byte == 0xef {
                 if total - i >= 3 && p.input[i + 1] == 0xbf && p.input[i + 2] >= 0xbe {
-                    return None
+                    return false
                 }
             } else if byte == b'\r' {
                 string.push(mut out, string.slice(source, copied - start, i - start))
@@ -86,18 +98,18 @@ fn quick_characters(mut p: Parser, end: u64, literal: bool) -> Option[String] {
                 }
             } else if byte == b'&' {
                 let Some((cp, next_at)) = quick_reference(p.input, i + 1, end) else {
-                    return None
+                    return false
                 }
                 string.push(mut out, string.slice(source, copied - start, i - start))
                 string.push_char(mut out, option.unwrap(char.from_u32(cp)))
                 copied = next_at
             } else {
-                return None
+                return false
             }
         }
     }
     string.push(mut out, string.slice(source, copied - start, end - start))
     p.steps -= end - start
     p.at = end
-    Some(take out)
+    true
 }

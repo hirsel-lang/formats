@@ -6,7 +6,8 @@ pub opaque type Stream {
     detected: bool,
     initial: bool,
     cursor: u64,
-    mark: u32
+    mark: u32,
+    ended: bool
 }
 
 pub fn stream(caps: Limits) -> Stream {
@@ -17,15 +18,14 @@ pub fn stream(caps: Limits) -> Stream {
         initial: true,
         cursor: 0,
         mark: 0,
+        ended: false,
     )
 }
 
 /// Supply another part of the same document. Adjacent Text events concatenate.
 /// Events are provisional until finish succeeds. Errors seal the stream.
 pub fn feed(mut parser: Stream, chunk: Bytes) -> Result[List[Event], Error] {
-    if let Failed = parser.core.phase {
-        return Error(ParserFailed)
-    }
+    open(parser)?
     let events = supply(mut parser, chunk)
     if let Error(_) = events {
         parser.core.phase = Failed
@@ -35,21 +35,35 @@ pub fn feed(mut parser: Stream, chunk: Bytes) -> Result[List[Event], Error] {
 
 /// Signal EOF exactly once, including after the last end tag.
 pub fn finish(mut parser: Stream) -> Result[List[Event], Error] {
-    if let Failed = parser.core.phase {
-        return Error(ParserFailed)
-    }
+    open(parser)?
     let events = close_input(mut parser)
     parser.core.phase = Failed
     take events
 }
 
-fn close_input(mut s: Stream) -> Result[List[Event], Error] {
+/// Whether the stream still takes input.
+fn open(s: Stream) -> Result[(), Error] {
+    if s.ended {
+        return Error(ParserFailed)
+    }
+    if let Failed = s.core.phase {
+        return Error(ParserFailed)
+    }
+    Ok(())
+}
+
+fn conclude(mut s: Stream) -> Result[(), Error] {
     if !s.detected {
         detect(mut s.core)?
     }
     if s.initial {
         prolog(mut s.core)?
     }
+    Ok(())
+}
+
+fn close_input(mut s: Stream) -> Result[List[Event], Error] {
+    conclude(mut s)?
     let mut out: List[Event] = list.new()
     while let Some(take event) = pull(mut s.core)? {
         if list.len(out) == list.capacity(out) {
@@ -60,27 +74,53 @@ fn close_input(mut s: Stream) -> Result[List[Event], Error] {
     Ok(take out)
 }
 
-fn supply(mut s: Stream, chunk: Bytes) -> Result[List[Event], Error] {
+/// Append input. False while there is none, or too little to tell its encoding.
+fn admit(mut s: Stream, chunk: Bytes) -> Result[bool, Error] {
     let count = list.len(chunk)
     if count > s.remaining {
         return Error(ByteLimit)
     }
     s.remaining -= count
-    let mut out: List[Event] = list.new()
     if count == 0 {
-        return Ok(take out)
+        return Ok(false)
     }
     reserve(mut s.core.input, count)?
     list.append(mut s.core.input, chunk)
     let size = list.len(s.core.input)
     if !s.detected {
         if size < 4 && !(size >= 2 && s.core.input[0] == b'<' && s.core.input[1] != 0) {
-            return Ok(take out)
+            return Ok(false)
         }
         detect(mut s.core)?
         s.detected = true
     }
-    while let Some(take event) = available(mut s)? {
+    Ok(true)
+}
+
+/// Drop the consumed input, when no more of what is there can be read.
+fn settle(mut s: Stream) -> Result[(), Error] {
+    let pending = list.len(s.core.input) - s.core.at
+    if pending > s.core.steps {
+        return Error(StepLimit)
+    }
+    if s.core.at != 0 {
+        if s.cursor != 0 {
+            s.cursor -= s.core.at
+        }
+        list.copy_within(mut s.core.input, s.core.at, 0, pending)
+        list.truncate(mut s.core.input, pending)
+        s.core.at = 0
+    }
+    Ok(())
+}
+
+fn supply(mut s: Stream, chunk: Bytes) -> Result[List[Event], Error] {
+    let mut out: List[Event] = list.new()
+    if !admit(mut s, chunk)? {
+        return Ok(take out)
+    }
+    let size = list.len(s.core.input)
+    while let Some(Whole(take event)) = available(mut s, false)? {
         // Large batches otherwise copy the event vector repeatedly. Use
         // the first 32 events as a density sample. The hint is bounded
         // independently of the input limit and never required to succeed.
@@ -96,24 +136,24 @@ fn supply(mut s: Stream, chunk: Bytes) -> Result[List[Event], Error] {
         }
         list.push(mut out, take event)
     }
-    let pending = size - s.core.at
-    if pending > s.core.steps {
-        return Error(StepLimit)
-    }
-    if s.core.at != 0 {
-        if s.cursor != 0 {
-            s.cursor -= s.core.at
-        }
-        list.copy_within(mut s.core.input, s.core.at, 0, pending)
-        list.truncate(mut s.core.input, pending)
-        s.core.at = 0
-    }
+    settle(mut s)?
     Ok(take out)
 }
 
-fn available(mut s: Stream) -> Result[Option[Event], Error] {
+fn whole(take event: Option[Event]) -> Option[Found] {
+    match event {
+        Some(take e) => Some(Whole(take e)),
+        None => None,
+    }
+}
+
+fn available(mut s: Stream, hold: bool) -> Result[Option[Found], Error] {
     if s.core.empty_end {
-        return pull(mut s.core)
+        if hold {
+            s.core.empty_end = false
+            return Ok(Some(Whole(end_tag(mut s.core, true)?)))
+        }
+        return Ok(whole(pull(mut s.core)?))
     }
     let width = unit_width(s.core.enc)
     while list.len(s.core.input) - s.core.at >= width {
@@ -124,7 +164,10 @@ fn available(mut s: Stream) -> Result[Option[Event], Error] {
                 if end == s.core.at {
                     return Ok(None)
                 }
-                return Ok(Some(Text(character_data(mut s.core, end)?)))
+                if hold && hold_characters(mut s.core, end) {
+                    return Ok(Some(Standing(Characters)))
+                }
+                return Ok(Some(Whole(Text(character_data(mut s.core, end)?))))
             }
             if !white(mut s.core)? {
                 return Error(Syntax)
@@ -135,8 +178,8 @@ fn available(mut s: Stream) -> Result[Option[Event], Error] {
         // is not tried again and long tags in small chunks stay linear.
         if s.cursor == 0 {
             if let InRoot = s.core.phase {
-                if let Some(take event) = quick(mut s.core) {
-                    return Ok(Some(take event))
+                if let Some(take found) = quick(mut s.core, hold) {
+                    return Ok(Some(take found))
                 }
             }
         }
@@ -160,13 +203,13 @@ fn available(mut s: Stream) -> Result[Option[Event], Error] {
         if kind == 47 {
             if let InRoot = s.core.phase {
                 advance(mut s.core, 2 * width)?
-                return Ok(Some(end_tag(mut s.core, false)?))
+                return Ok(Some(Whole(end_tag(mut s.core, false)?)))
             }
         } else if kind != 33 && kind != 63 {
             advance(mut s.core, width)?
-            return Ok(Some(start_tag(mut s.core)?))
+            return Ok(Some(Whole(start_tag(mut s.core)?)))
         }
-        return pull(mut s.core)
+        return Ok(whole(pull(mut s.core)?))
     }
     Ok(None)
 }

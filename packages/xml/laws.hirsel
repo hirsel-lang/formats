@@ -121,6 +121,9 @@ fn record(mut out: String, batch: List[xml.Event]) {
 
 fn all_splits(input: Bytes, expected: String) {
     let n = list.len(input)
+    for piece in 1u64 .. n + 1 {
+        assert(result.unwrap(in_pieces(input, piece, xml.defaults())) == expected)
+    }
     for i in 0u64 .. n + 1 {
         let mut s = xml.stream(xml.defaults())
         let mut out = ""
@@ -262,8 +265,14 @@ fn stream_limits() {
     }
 }
 
+fn walk(mut s: xml.Stream, chunk: Bytes) -> Result[(), xml.Error] {
+    xml.give(mut s, chunk)?
+    while let Some(_) = xml.step(mut s)? {}
+    Ok(())
+}
+
 /// Whether the document fits in the bytes. A raised refusal fails the law.
-fn fits(input: Bytes, half: u64, room: u64) -> bool {
+fn fits(input: Bytes, half: u64, room: u64, hold: bool) -> bool {
     let read = bound bytes room {
         let mut s = xml.stream(xml.defaults())
         let mut good = true
@@ -274,7 +283,15 @@ fn fits(input: Bytes, half: u64, room: u64) -> bool {
                 list.slice(input, half, list.len(input))
             }
             if good {
-                match xml.feed(mut s, chunk) {
+                let read = if hold {
+                    walk(mut s, chunk)
+                } else {
+                    match xml.feed(mut s, chunk) {
+                        Ok(_) => Ok(()),
+                        Error(take e) => Error(take e),
+                    }
+                }
+                match read {
                     Ok(_) => {},
                     Error(Resources(_)) => {
                         good = false
@@ -307,10 +324,12 @@ fn stream_memory_refusals_are_errors() {
     let input =
         b"<r xmlns='d' xmlns:p='u'><p:x k='1' p:k='&lt;'><y>text</y></p:x><y k='2'/><p:x/>text that follows the tags</r>"
     for half in [0u64, 60u64, list.len(input)] {
-        assert(!fits(input, half, 0))
-        assert(fits(input, half, 65536))
-        for words in 0u64 .. 1024 {
-            let _ = fits(input, half, words * 8)
+        for hold in [false, true] {
+            assert(!fits(input, half, 0, hold))
+            assert(fits(input, half, 65536, hold))
+            for words in 0u64 .. 1024 {
+                let _ = fits(input, half, words * 8, hold)
+            }
         }
     }
 }
@@ -319,7 +338,90 @@ fn streamed(data: Bytes, caps: xml.Limits) -> Result[String, xml.Error] {
     in_pieces(data, 17, caps)
 }
 
+/// The transcript of feed, after checking that the tokens of step have the same
+/// one, or stop at the same refusal.
 fn in_pieces(data: Bytes, piece: u64, caps: xml.Limits) -> Result[String, xml.Error] {
+    let fed = fed_pieces(data, piece, caps)
+    let stepped = stepped_pieces(data, piece, caps)
+    match (view fed, view stepped) {
+        (Ok(a), Ok(b)) => assert(a == b),
+        (Error(a), Error(b)) => assert(class(a) == class(b)),
+        _ => fail("feed and step disagree on acceptance"),
+    }
+    take fed
+}
+
+// One number never stands for two names.
+fn numbered(mut names: Map[u64, String], id: u64, name: xml.Name) {
+    let full = "{\(name.namespace_uri)}\(name.qualified)"
+    match map.get(names, id) {
+        Some(earlier) => if earlier != full {
+            fail("\(id) names \(earlier) and \(full)")
+        },
+        None => {
+            map.insert(mut names, id, take full)
+        },
+    }
+}
+
+fn note(mut out: String, mut names: Map[u64, String], mut s: xml.Stream) -> Result[(), xml.Error] {
+    while let Some(token) = xml.step(mut s)? {
+        match token {
+            Opened => {
+                let name = xml.token_name(s)
+                numbered(mut names, xml.name_id(s), name)
+                string.push(mut out, "<{\(name.namespace_uri)}\(name.qualified)")
+                for i in 0u64 .. xml.attribute_count(s) {
+                    let key = xml.attribute_name(s, i)
+                    numbered(mut names, xml.attribute_id(s, i), key)
+                    string.push(
+                        mut out, " {\(key.namespace_uri)}\(key.local)=\(xml.attribute_value(s, i))",
+                    )
+                }
+                string.push(mut out, ">")
+            },
+            Closed => string.push(mut out, "</\(xml.token_name(s).qualified)>"),
+            Characters => string.push(mut out, xml.token_text(s)),
+            Commented => string.push(mut out, "<!--\(xml.token_text(s))-->"),
+            Instructed => string.push(
+                mut out, "<?\(xml.token_name(s).qualified) \(xml.token_text(s))?>",
+            ),
+        }
+    }
+    Ok(())
+}
+
+fn stepped_pieces(data: Bytes, piece: u64, caps: xml.Limits) -> Result[String, xml.Error] {
+    let mut s = xml.stream(caps)
+    let mut out = ""
+    let read = step_all(data, piece, mut s, mut out)
+    if let Error(ParserFailed) = xml.step(mut s) {} else {
+        fail("stepped past the end")
+    }
+    if let Error(ParserFailed) = xml.give(mut s, b"<r/>") {} else {
+        fail("gave input past the end")
+    }
+    if let Error(ParserFailed) = xml.last(mut s) {} else {
+        fail("ended twice")
+    }
+    read?
+    Ok(take out)
+}
+
+fn step_all(data: Bytes, piece: u64, mut s: xml.Stream, mut out: String) -> Result[(), xml.Error] {
+    let mut at = 0u64
+    let mut names: Map[u64, String] = map.new()
+    while at < list.len(data) {
+        let end = order.min(list.len(data) - at, piece) + at
+        xml.give(mut s, list.slice(data, at, end))?
+        note(mut out, mut names, mut s)?
+        at = end
+    }
+    xml.last(mut s)?
+    note(mut out, mut names, mut s)
+}
+
+fn fed_pieces(data: Bytes, piece: u64, caps: xml.Limits) -> Result[String, xml.Error] {
     let mut s = xml.stream(caps)
     let mut out = ""
     let mut at = 0u64
@@ -401,22 +503,26 @@ fn stream_shape_limits() {
 fn refusal(input: Bytes, piece: u64, caps: xml.Limits) -> String {
     match in_pieces(input, piece, caps) {
         Ok(_) => "accepted",
-        Error(Syntax) => "syntax",
-        Error(BadEncoding) => "encoding",
-        Error(BadCharacter) => "character",
-        Error(BadNamespace) => "namespace",
-        Error(UnknownEntity) => "entity",
-        Error(StepLimit) => "steps",
-        Error(
-            xml.UnsupportedEncoding
-                | xml.DtdForbidden
-                | xml.ByteLimit
-                | xml.DepthLimit
-                | xml.AttributeLimit
-                | xml.NameLimit
-                | xml.Resources(..)
-                | xml.ParserFailed,
-        ) => "other",
+        Error(e) => class(e),
+    }
+}
+
+fn class(e: xml.Error) -> String {
+    match e {
+        Syntax => "syntax",
+        BadEncoding => "encoding",
+        UnsupportedEncoding => "unsupported",
+        BadCharacter => "character",
+        BadNamespace => "namespace",
+        UnknownEntity => "entity",
+        DtdForbidden => "dtd",
+        ByteLimit => "bytes",
+        DepthLimit => "depth",
+        AttributeLimit => "attributes",
+        NameLimit => "name",
+        StepLimit => "steps",
+        Resources(_) => "resources",
+        ParserFailed => "failed",
     }
 }
 
@@ -645,9 +751,11 @@ fn name_and_index_refusals() {
     string.push(mut tag, "/>")
     let data = string.as_bytes(tag)
     for words in 0u64 .. 1024 {
-        let _ = fits(data, list.len(data), words * 32)
+        for hold in [false, true] {
+            let _ = fits(data, list.len(data), words * 32, hold)
+        }
     }
-    assert(fits(data, list.len(data), 65536))
+    assert(fits(data, list.len(data), 65536, true))
 }
 
 // Each row starts at every offset within a 32-byte run of text.

@@ -22,6 +22,27 @@ The stream discards consumed input after each feed. Allow space for the
 largest chunk, unfinished token, open scopes and returned events. A single
 unfinished tag, comment or CDATA section may reach the input limit.
 
+To read without an allocation per event, use `give`, `step` and `last` on the
+same stream in place of `feed` and `finish`:
+
+```
+xml.give(mut parser, chunk)?
+while let Some(token) = xml.step(mut parser)? {
+    match token {
+        Opened => open(xml.token_name(parser), xml.attribute_count(parser)),
+        Closed => close(),
+        Characters => add(xml.token_text(parser)),
+        xml.Commented | xml.Instructed => {},
+    }
+}
+```
+
+After the final chunk call `xml.last(mut parser)` and step through `None` again.
+`token_name`, `token_text`, `attribute_name` and `attribute_value` view the
+stream, and the next step replaces what they show. `name_id` and `attribute_id`
+number the names. Equal numbers mean equal names, so a reader can keep what a
+name means to it in a list. A name can get another number later.
+
 `xml.parse` returns a document node table with parent, child and sibling
 indices. `xml.root` gives the document element index. Comments and processing
 instructions can also appear at document level. Adjacent character nodes can

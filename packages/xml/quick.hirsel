@@ -9,8 +9,31 @@ type Span {
     end: u64,
     binding: u64,
     plain: bool,
-    ascii: bool
+    ascii: bool,
+    known: Resolved
 }
+
+/// Where a name was found, which one it was, and what its binding charged.
+type Resolved {
+    slot: u64,
+    serial: u64,
+    cost: u64,
+    bare: bool
+}
+
+/// A past name. While the stamp is the parser's, no declaration has come or
+/// gone since the name was resolved, so its binding and charge still hold.
+type Known {
+    name: Rc[Name],
+    row: Simd[u8, 32],
+    serial: u64,
+    stamp: u64,
+    binding: u64,
+    cost: u64,
+    bare: bool
+}
+
+const UNKNOWN: u64 = 0xffffffffffffffff
 
 const NO_BINDING: u64 = 0xffffffffffffffff
 
@@ -21,7 +44,7 @@ const NAME_LOW: Inline[u8, 16] = [10, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 4,
 
 const NAME_HIGH: Inline[u8, 16] = [0, 0, 1, 2, 4, 8, 4, 2, 0, 0, 0, 0, 0, 0, 0, 0]
 
-fn quick(mut p: Parser) -> Option[Event] {
+fn quick(mut p: Parser, hold: bool) -> Option[Found] {
     match p.enc {
         Utf8 => {},
         Utf8Bom => {},
@@ -36,14 +59,14 @@ fn quick(mut p: Parser) -> Option[Event] {
         return None
     }
     match p.input[p.at + 1] {
-        b'/' => quick_end(mut p),
+        b'/' => quick_end(mut p, hold),
         b'!' => None,
         b'?' => None,
-        _ => quick_start(mut p),
+        _ => quick_start(mut p, hold),
     }
 }
 
-fn quick_end(mut p: Parser) -> Option[Event] {
+fn quick_end(mut p: Parser, hold: bool) -> Option[Found] {
     let depth = list.len(p.stack)
     if depth == 0 {
         return None
@@ -64,13 +87,15 @@ fn quick_end(mut p: Parser) -> Option[Event] {
     let Frame(name: take name, scope: scope) = take frame
     p.steps -= cost
     p.at = close + 1
-    if list.len(p.bindings) != scope {
-        list.truncate(mut p.bindings, scope)
-    }
+    leave(mut p, scope)
     if depth == 1 {
         p.phase = AfterRoot
     }
-    Some(End(take name))
+    if hold {
+        p.held.name = Some(take name)
+        return Some(Standing(Closed))
+    }
+    Some(Whole(End(take name)))
 }
 
 fn quick_name_start(byte: u8) -> bool {
@@ -150,7 +175,7 @@ fn quick_value(input: Bytes, from: u64, quote_byte: u8) -> Option[(u64, bool, bo
     None
 }
 
-fn quick_start(mut p: Parser) -> Option[Event] {
+fn quick_start(mut p: Parser, hold: bool) -> Option[Found] {
     let depth = list.len(p.stack)
     let limit = p.limits.max_name_bytes
     let from = p.at + 1
@@ -229,32 +254,27 @@ fn quick_start(mut p: Parser) -> Option[Event] {
                 binding: NO_BINDING,
                 plain: plain,
                 ascii: ascii,
+                known: Resolved(slot: UNKNOWN, serial: 0, cost: 0, bare: false),
             ),
         )
         at = close + 1
     }
     let mut cost = at - p.at
-    let Some(scope) = quick_binding(
-        p,
-        from,
-        if colon == to {
-            from
-        } else {
-            colon
-        },
-        mut cost,
-    ) else {
+    let Some((scope, tag)) = quick_resolve(p, from, colon, to, false) else {
         return None
     }
+    cost += tag.cost
     let count = list.len(p.spans)
     for i in 0u64 .. count {
         let span = p.spans[i]
-        if span.colon != span.to {
-            let Some(found) = quick_binding(p, span.from, span.colon, mut cost) else {
-                return None
-            }
-            p.spans[i].binding = found
+        let Some(
+            (found, known),
+        ) = quick_resolve(p, span.from, span.colon, span.to, span.colon == span.to) else {
+            return None
         }
+        p.spans[i].binding = found
+        p.spans[i].known = known
+        cost += known.cost
     }
     if count > 1 && !quick_distinct(p, mut cost) {
         return None
@@ -262,20 +282,29 @@ fn quick_start(mut p: Parser) -> Option[Event] {
     if cost > p.steps {
         return None
     }
-    let Some(take name) = quick_shared(mut p, from, colon, to, scope) else {
+    let Some((take name, id)) = quick_shared(mut p, from, colon, to, scope, tag) else {
         return None
     }
     let mut attributes: List[Attribute] = list.new()
-    if count != 0 {
+    if hold {
+        if !quick_cells(mut p) {
+            return None
+        }
+    } else if count != 0 {
         if let Error(_) = list.try_reserve(mut attributes, count) {
             return None
         }
     }
-    for i in 0u64 .. count {
+    let whole = if hold {
+        0
+    } else {
+        count
+    }
+    for i in 0u64 .. whole {
         let span = p.spans[i]
         let Some(
-            take key,
-        ) = quick_shared(mut p, span.from, span.colon, span.to, span.binding) else {
+            (take key, _),
+        ) = quick_shared(mut p, span.from, span.colon, span.to, span.binding, span.known) else {
             return None
         }
         let Some(take value) = quick_value_text(p.input, span) else {
@@ -292,7 +321,116 @@ fn quick_start(mut p: Parser) -> Option[Event] {
     p.steps -= cost
     p.at = at
     p.empty_end = empty
-    Some(Start(Element(name: take name, attributes: take attributes)))
+    if hold {
+        p.held.name = Some(take name)
+        p.held.id = id
+        return Some(Standing(Opened))
+    }
+    Some(Whole(Start(Element(name: take name, attributes: take attributes))))
+}
+
+/// The names and values of the scanned attributes, held in place.
+fn quick_cells(mut p: Parser) -> bool {
+    let count = list.len(p.spans)
+    let mut size = 0u64
+    for span in p.spans {
+        size += span.end - span.value
+    }
+    list.clear(mut p.held.cells)
+    if let Error(_) = room(mut p.held, size) {
+        return false
+    }
+    if list.capacity(p.held.cells) < count {
+        if let Error(_) = list.try_reserve(mut p.held.cells, count) {
+            return false
+        }
+    }
+    for i in 0u64 .. count {
+        let span = p.spans[i]
+        let Some(
+            (take key, id),
+        ) = quick_shared(mut p, span.from, span.colon, span.to, span.binding, span.known) else {
+            return false
+        }
+        let from = string.byte_len(p.held.text)
+        if span.plain && (span.ascii || !quick_noncharacter(p.input, span.value, span.end)) {
+            if !string.try_append_utf8(mut p.held.text, list.slice(p.input, span.value, span.end)) {
+                return false
+            }
+        } else {
+            let Some(take value) = quick_value_text(p.input, span) else {
+                return false
+            }
+            string.push(mut p.held.text, value)
+        }
+        list.push(
+            mut p.held.cells,
+            Cell(name: take key, id: id, from: from, to: string.byte_len(p.held.text)),
+        )
+    }
+    true
+}
+
+/// The slot a name starts to look in. A bare attribute has no namespace, so it
+/// is another name than an element of the same spelling.
+fn quick_home(input: Bytes, from: u64, to: u64, bare: bool) -> u64 {
+    let size = to - from
+    let first: u64 = int.widen(input[from])
+    let middle: u64 = int.widen(input[from + size / 2])
+    let last: u64 = int.widen(input[to - 1])
+    (
+        first
+            + middle * 5
+            + last * 11
+            + size * 3
+            + if bare {
+                32
+            } else {
+                0
+            }
+    )
+        % NAME_SLOTS
+}
+
+/// The binding of a name and its charge, from its slot or from the bindings.
+/// The name was scanned by quick_name, so a full row can be read at it.
+fn quick_resolve(p: Parser, from: u64, colon: u64, to: u64, bare: bool) -> Option[(u64, Resolved)] {
+    if list.len(p.names) == NAME_SLOTS {
+        let home = quick_home(p.input, from, to, bare)
+        let row: Simd[u8, 32] = list.lanes(p.input, from)
+        let mask = (1u64 << (to - from)) - 1
+        for i in 0u64 .. NAME_PROBES {
+            let slot = (home + i) % NAME_SLOTS
+            let Some(held) = p.names[slot] else {
+                break
+            }
+            if held.stamp == p.stamp
+                && held.bare == bare
+                && string.byte_len(held.name.qualified) == to - from
+                && simd.bitmask(simd.eq(row, held.row)) & mask == mask {
+                return Some((
+                    held.binding,
+                    Resolved(slot: slot, serial: held.serial, cost: held.cost, bare: bare),
+                ))
+            }
+        }
+    }
+    let mut cost = 0u64
+    let binding = if bare {
+        NO_BINDING
+    } else {
+        quick_binding(
+            p,
+            from,
+            if colon == to {
+                from
+            } else {
+                colon
+            },
+            mut cost,
+        )?
+    }
+    Some((binding, Resolved(slot: UNKNOWN, serial: 0, cost: cost, bare: bare)))
 }
 
 /// The binding a prefix refers to, charged as the general lookup charges it.
@@ -419,23 +557,50 @@ fn quick_text(input: Bytes, from: u64, to: u64) -> Option[String] {
 /// their text stays below 20.5 KB, and never above the parser's max_bytes.
 const NAME_SLOTS: u64 = 64
 
+const NAME_PROBES: u64 = 4
+
 const NAME_URI_BYTES: u64 = 256
 
-/// The name at a position, shared with an earlier equal one while its slot
-/// still holds it. A slot is only a memory of past names: a hit has the same
-/// spelling and the same URI, so scopes that end or change need no clearing.
-fn quick_shared(mut p: Parser, from: u64, colon: u64, to: u64, binding: u64) -> Option[Rc[Name]] {
+/// The name at a position and its id, shared with an earlier equal one while a
+/// slot still holds it.
+fn quick_shared(
+    mut p: Parser,
+    from: u64,
+    colon: u64,
+    to: u64,
+    binding: u64,
+    known: Resolved,
+) -> Option[(Rc[Name], u64)] {
+    if known.slot != UNKNOWN {
+        if let Some(held) = p.names[known.slot] {
+            if held.serial == known.serial {
+                return Some((rc.share(held.name), held.serial))
+            }
+        }
+    }
     let size = to - from
-    let first: u64 = int.widen(p.input[from])
-    let middle: u64 = int.widen(p.input[from + size / 2])
-    let last: u64 = int.widen(p.input[to - 1])
-    let slot = (first + middle * 5 + last * 11 + size * 3 + (binding & 1) * 32) % NAME_SLOTS
-    if slot < list.len(p.names) {
-        if let Some(held) = p.names[slot] {
-            if string.byte_len(held.qualified) == size
-                && string.as_bytes(held.qualified) == list.slice(p.input, from, to)
-                && quick_uri_is(p, binding, held.namespace_uri) {
-                return Some(rc.share(held))
+    let bare = known.bare
+    let home = quick_home(p.input, from, to, bare)
+    // A name whose home is taken by another lives in one of the next slots.
+    let mut slot = home
+    if list.len(p.names) == NAME_SLOTS {
+        for i in 0u64 .. NAME_PROBES {
+            let at = (home + i) % NAME_SLOTS
+            let Some(held) = p.names[at] else {
+                slot = at
+                break
+            }
+            if string.byte_len(held.name.qualified) == size
+                && string.as_bytes(held.name.qualified) == list.slice(p.input, from, to)
+                && quick_uri_is(p, binding, held.name.namespace_uri) {
+                let stamp = p.stamp
+                if let Some(mut same) = p.names[at] {
+                    same.stamp = stamp
+                    same.binding = binding
+                    same.cost = known.cost
+                    same.bare = bare
+                    return Some((rc.share(same.name), same.serial))
+                }
             }
         }
     }
@@ -447,10 +612,12 @@ fn quick_shared(mut p: Parser, from: u64, colon: u64, to: u64, binding: u64) -> 
     let Ok(take name) = counted(take text) else {
         return None
     }
+    let id = p.serials
+    p.serials += 1
     if short && added <= p.limits.max_bytes {
         if list.len(p.names) == 0 {
             if let Error(_) = list.try_reserve(mut p.names, NAME_SLOTS) {
-                return Some(take name)
+                return Some((take name, id))
             }
             for _ in 0u64 .. NAME_SLOTS {
                 list.push(mut p.names, None)
@@ -458,14 +625,24 @@ fn quick_shared(mut p: Parser, from: u64, colon: u64, to: u64, binding: u64) -> 
         }
         let mut others = p.names_bytes
         if let Some(held) = p.names[slot] {
-            others -= name_bytes(held)
+            others -= name_bytes(held.name)
         }
         if others <= p.limits.max_bytes - added {
-            p.names[slot] = Some(rc.share(name))
+            p.names[
+                slot
+            ] = Some(Known(
+                name: rc.share(name),
+                row: list.lanes(p.input, from),
+                serial: id,
+                stamp: p.stamp,
+                binding: binding,
+                cost: known.cost,
+                bare: bare,
+            ))
             p.names_bytes = others + added
         }
     }
-    Some(take name)
+    Some((take name, id))
 }
 
 fn name_bytes(name: Name) -> u64 {

@@ -91,8 +91,11 @@ pub opaque type Parser {
     stack: List[Frame],
     bindings: List[Binding],
     spans: List[Span],
-    names: List[Option[Rc[Name]]],
-    names_bytes: u64
+    names: List[Option[Known]],
+    names_bytes: u64,
+    serials: u64,
+    stamp: u64,
+    held: Held
 }
 
 const XML_URI: String = "http://www.w3.org/XML/1998/namespace"
@@ -125,6 +128,9 @@ fn new_parser(take input: Bytes, limits: Limits) -> Parser {
         spans: list.new(),
         names: list.new(),
         names_bytes: 0,
+        serials: 0,
+        stamp: 0,
+        held: Held(name: None, id: 0, cells: list.new(), text: "", room: 0),
     )
 }
 
@@ -398,7 +404,7 @@ fn reference(mut p: Parser) -> Result[u32, Error] {
     Error(UnknownEntity)
 }
 
-fn attribute_value(mut p: Parser) -> Result[String, Error] {
+fn scan_value(mut p: Parser) -> Result[String, Error] {
     let mark = quote(mut p)?
     let mut out: Bytes = list.new()
     while peek(p) != mark {
@@ -580,7 +586,16 @@ fn declare(mut p: Parser, prefix: String, uri: String) -> Result[(), Error] {
     let uri_copy = copy_text(uri)?
     reserve(mut p.bindings, 1)?
     list.push(mut p.bindings, Binding(prefix: take prefix_copy, uri: take uri_copy))
+    p.stamp += 1
     Ok(())
+}
+
+/// End the declarations of an element.
+fn leave(mut p: Parser, scope: u64) {
+    if list.len(p.bindings) != scope {
+        list.truncate(mut p.bindings, scope)
+        p.stamp += 1
+    }
 }
 
 fn namespace_decl(prefix: String, local: String) -> bool {
@@ -766,7 +781,7 @@ fn read_attributes(mut p: Parser) -> Result[List[RawAttribute], Error] {
         let qualified = scan_name(mut p, true)?
         check_raw(mut p, raw, mut raw_seen, qualified)?
         equals(mut p)?
-        let value = attribute_value(mut p)?
+        let value = scan_value(mut p)?
         let (take prefix, take local) = split_name(qualified)?
         if prefix == "xmlns" {
             declare(mut p, local, value)?
@@ -861,7 +876,7 @@ fn end_tag(mut p: Parser, empty: bool) -> Result[Event, Error] {
         let _ = white(mut p)?
         expect(mut p, b">")?
     }
-    list.truncate(mut p.bindings, scope)
+    leave(mut p, scope)
     if list.len(p.stack) == 0 {
         p.phase = AfterRoot
     }
@@ -874,7 +889,7 @@ fn pull(mut p: Parser) -> Result[Option[Event], Error] {
         return Ok(Some(end_tag(mut p, true)?))
     }
     if let InRoot = p.phase {
-        if let Some(take event) = quick(mut p) {
+        if let Some(Whole(take event)) = quick(mut p, false) {
             return Ok(Some(take event))
         }
     } else {
