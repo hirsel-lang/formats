@@ -2,11 +2,9 @@
 // (ebb370ca83af193212df4dcbadcc5d87bc0de2f0) returned for the same input.
 
 fn draw(mut s: u64) -> u64 {
+    let word = std.rand.derive(s, 0)
     s = int.wrapping_add(s, 0x9e3779b97f4a7c15)
-    let mut z = s
-    z = int.wrapping_mul(z ^ (z >> 30), 0xbf58476d1ce4e5b9)
-    z = int.wrapping_mul(z ^ (z >> 27), 0x94d049bb133111eb)
-    z ^ (z >> 31)
+    word
 }
 
 // Kind 0 alternates a fixed byte with noise. Kind 1 mixes words and byte runs.
