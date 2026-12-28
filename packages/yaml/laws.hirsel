@@ -694,10 +694,12 @@ fn text_run_boundaries() -> Result[(), ()] {
     for n in 1u64 .. 70 {
         let run = string.slice(pad, 0, n)
         let plain = "\(run):\(run)#\(run)é\(run)"
-        let want = result.unwrap(yaml.parse("{\"\(plain)\": [\"\(plain)\", \"\(run)\", {\"\(run)\": \"\(run)\"}]}"))
+        let want = result
+            .unwrap(yaml.parse(
+            "{\"\(plain)\": [\"\(plain)\", \"\(run)\", {\"\(run)\": \"\(run)\"}]}",
+        ))
         for source in [
-            "\(plain): [\(plain),\(run),{\(run): \(run)}] # \(run)\n",
-            "\(plain):\r\n  - \(plain) # \(run)\r\n  - \(run)\r\n  - \(run): \(run)\r\n",
+            "\(plain): [\(plain),\(run),{\(run): \(run)}] # \(run)\n", "\(plain):\r\n  - \(plain) # \(run)\r\n  - \(run)\r\n  - \(run): \(run)\r\n",
         ] {
             let got = result.unwrap(yaml.parse(source))
             assert(list.len(got) == 1 && yaml.equal(got[0], want[0]))
