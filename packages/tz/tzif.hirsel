@@ -228,13 +228,7 @@ fn read_block(raw: Bytes, start: u64, h: Header, width: u64) -> Result[Zone, Err
         }
         list_changes(mut changes, mut types, rule)?
     }
-    Ok(Zone(
-        changes: take changes,
-        types: take types,
-        names: take names,
-        footer,
-        ruled: h.times == 0,
-    ))
+    Ok(new_zone(take changes, take types, take names, footer, h.times == 0))
 }
 
 /// Parse RFC 9636 TZif v1/v2/v3. Limits per file are 256 KiB, 16,384
@@ -273,11 +267,5 @@ pub fn rules(text: String) -> Result[Zone, Error] {
     let mut changes: List[Transition] = []
     let mut types: List[LocalType] = []
     list_changes(mut changes, mut types, footer)?
-    Ok(Zone(
-        changes: take changes,
-        types: take types,
-        names: take names,
-        footer: Some(footer),
-        ruled: true,
-    ))
+    Ok(new_zone(take changes, take types, take names, Some(footer), true))
 }

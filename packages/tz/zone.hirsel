@@ -54,7 +54,10 @@ pub opaque type Zone: send {
     names: Bytes,
     footer: Option[Footer],
     // Whether the footer also holds before the first change.
-    ruled: bool
+    ruled: bool,
+    // The least and greatest offsets in types.
+    low: i32,
+    high: i32
 }
 
 const DAY_SECONDS: i64 = 86400
@@ -68,18 +71,29 @@ fn floor_mod(n: i64, divisor: i64) -> i64 {
     }
 }
 
+fn new_zone(
+    take changes: List[Transition],
+    take types: List[LocalType],
+    take names: Bytes,
+    footer: Option[Footer],
+    ruled: bool,
+) -> Zone {
+    let mut low = types[0].offset
+    let mut high = low
+    for entry in types {
+        low = order.min(low, entry.offset)
+        high = order.max(high, entry.offset)
+    }
+    Zone(changes: take changes, types: take types, names: take names, footer, ruled, low, high)
+}
+
+fn before(change: Transition, seconds: i64) -> bool noalloc {
+    change.at <= seconds
+}
+
 fn local_type(z: Zone, seconds: i64) -> Result[LocalType, Error] {
     let count = list.len(z.changes)
-    let mut lo = 0u64
-    let mut hi = count
-    while lo < hi {
-        let mid = (lo + hi) / 2
-        if z.changes[mid].at <= seconds {
-            lo = mid + 1
-        } else {
-            hi = mid
-        }
-    }
+    let lo = list.partition_point(z.changes, seconds, before)
     if lo == count || lo == 0 && z.ruled {
         if let Some(rule) = z.footer {
             return Ok(footer_type(rule, seconds))
@@ -207,11 +221,21 @@ pub fn from_local(z: Zone, civil: std.time.Civil) -> Result[Resolution, Error] {
         + hour * 3600
         + minute * 60
         + second
+    let nanos = std.time.nanos(civil)
+    // With no change between the earliest and latest instants this can be, one type decides.
+    let through = list.partition_point(z.changes, wall - int.widen(z.high), before)
+    if through > 0
+        && through < list.len(z.changes)
+        && wall - int.widen(z.low) < z.changes[through].at {
+        let current = z.types[int.widen(z.changes[through - 1].kind)]
+        if current.known {
+            return Ok(Unique(timestamp(wall - int.widen(current.offset), nanos)?))
+        }
+    }
     let mut found = Matches(early: None, late: None, unknown: false)
     for entry in z.types {
         candidate(z, mut found, wall, entry.offset)?
     }
-    let nanos = std.time.nanos(civil)
     if let Some(first) = found.early {
         let early = timestamp(first, nanos)?
         if let Some(last) = found.late {
