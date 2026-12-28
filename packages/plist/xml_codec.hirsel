@@ -260,22 +260,61 @@ pub fn decode_xml(input: Bytes, limits: Limits) -> Result[Value, Error] {
     Error(InvalidXml)
 }
 
-fn escaped(mut out: String, s: String) -> Result[(), Error] {
-    let mut at = 0u64
-    while let Some((c, next)) = string.next_scalar(s, at) {
-        let cp = char.to_u32(c)
-        if (cp < 32 && cp != 9 && cp != 10 && cp != 13) || cp == 0xfffe || cp == 0xffff {
-            return Error(InvalidString)
+// The next byte that needs an escape, or may begin a character XML does not have.
+fn escape_stop(raw: Bytes, start: u64) -> u64 noalloc {
+    let n = list.len(raw)
+    let mut at = start
+    while n - at >= 32 {
+        let row: Simd[u8, 32] = list.lanes(raw, at)
+        let stops = simd.bitmask(
+            simd.lt(row, simd.splat(32))
+                | simd.eq(row, simd.splat(b'&'))
+                | simd.eq(row, simd.splat(b'<'))
+                | simd.eq(row, simd.splat(b'>'))
+                | simd.eq(row, simd.splat(0xef)),
+        )
+        if stops != 0 {
+            return at + int.widen(int.trailing_zeros(stops))
         }
-        match c {
-            '&' => string.push(mut out, "&amp;"),
-            '<' => string.push(mut out, "&lt;"),
-            '>' => string.push(mut out, "&gt;"),
-            '\r' => string.push(mut out, "&#13;"),
-            _ => string.push_char(mut out, c),
-        }
-        at = next
+        at += 32
     }
+    while at < n {
+        let b = raw[at]
+        if b < 32 || b == b'&' || b == b'<' || b == b'>' || b == 0xef {
+            break
+        }
+        at += 1
+    }
+    at
+}
+
+fn escaped(mut out: String, s: String) -> Result[(), Error] {
+    let raw = string.as_bytes(s)
+    let n = list.len(raw)
+    let mut from = 0u64
+    let mut at = escape_stop(raw, 0)
+    while at < n {
+        let escape = match raw[at] {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            13 => "&#13;",
+            9 | 10 => "",
+            0xef => if raw[at + 1] == 0xbf && raw[at + 2] >= 0xbe {
+                return Error(InvalidString)
+            } else {
+                ""
+            },
+            _ => return Error(InvalidString),
+        }
+        if escape != "" {
+            string.push(mut out, string.slice(s, from, at))
+            string.push(mut out, escape)
+            from = at + 1
+        }
+        at = escape_stop(raw, at + 1)
+    }
+    string.push(mut out, string.slice(s, from, n))
     Ok(())
 }
 

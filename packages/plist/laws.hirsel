@@ -290,6 +290,20 @@ fn xml_structure_and_escaping() -> Result[(), ()] {
     let written = result.unwrap(plist.encode_xml(v))
     let text = result.unwrap(string.from_utf8(take written))
     assert(std.string.ends_with(text, "<string>&lt;&amp;&gt;&#13;</string></plist>\n"))
+    let mut pad = string.new()
+    string.push_fill(mut pad, 'x', 70)
+    for offset in 0u64 .. 70 {
+        let prefix = string.slice(pad, 0, offset)
+        let value: plist.Value = Text("\(prefix)&<>\r\t\n\u{fffd}\u{feff}\(pad)>\(prefix)")
+        let written = result.unwrap(plist.encode_xml(value))
+        let body = "<string>\(prefix)&amp;&lt;&gt;&#13;\t\n\u{fffd}\u{feff}\(pad)&gt;\(prefix)</string>"
+        assert(std.string.contains(result.unwrap(string.from_utf8(take written)), body))
+        for bad in ["\0", "\u{1f}", "\u{fffe}", "\u{ffff}"] {
+            let Error(InvalidString) = plist.encode_xml(Text("\(prefix)\(bad)\(prefix)")) else {
+                fail("character XML does not have")
+            }
+        }
+    }
     let Error(InvalidXml) = plist.decode_xml(xml_entity_error_fixture(), plist.defaults()) else {
         fail("entity")
     }

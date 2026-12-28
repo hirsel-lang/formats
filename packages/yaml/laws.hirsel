@@ -691,6 +691,18 @@ fn text_run_boundaries() -> Result[(), ()] {
             assert(list.len(docs) == 1 && yaml.equal(docs[0], text(value)))
         }
     }
+    for n in 1u64 .. 70 {
+        let run = string.slice(pad, 0, n)
+        let plain = "\(run):\(run)#\(run)é\(run)"
+        let want = result.unwrap(yaml.parse("{\"\(plain)\": [\"\(plain)\", \"\(run)\", {\"\(run)\": \"\(run)\"}]}"))
+        for source in [
+            "\(plain): [\(plain),\(run),{\(run): \(run)}] # \(run)\n",
+            "\(plain):\r\n  - \(plain) # \(run)\r\n  - \(run)\r\n  - \(run): \(run)\r\n",
+        ] {
+            let got = result.unwrap(yaml.parse(source))
+            assert(list.len(got) == 1 && yaml.equal(got[0], want[0]))
+        }
+    }
     Ok(())
 }
 
@@ -1002,6 +1014,17 @@ fn quoted_character_ranges_and_byte_offsets() -> Result[(), ()] {
             fail("expected disallowed noncharacter")
         }
         assert(at == 6)
+    }
+    let mut pad = string.new()
+    string.push_fill(mut pad, 'x', 70)
+    for offset in 0u64 .. 70 {
+        let prefix = string.slice(pad, 0, offset)
+        for bad in ["\0", "\u{1f}", "\u{7f}", "\u{80}", "\u{9f}", "\u{fffe}", "\u{ffff}"] {
+            let Error(InvalidCharacter(at)) = yaml.parse("'\(prefix)\(bad)\(pad)'") else {
+                fail("expected disallowed character")
+            }
+            assert(at == offset + 1)
+        }
     }
     Ok(())
 }

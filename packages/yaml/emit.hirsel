@@ -88,16 +88,21 @@ fn write_child(
             open_child(mut out, indent + 2, compact)
             write_mapping(mut out, entries, depth, indent + 2)
         },
-        Text(v) if text_style(v, true) == Literal => {
+        Text(v) => {
             list.push(mut out, b' ')
-            write_literal(mut out, v, indent + 2)
+            let style = text_style(v, true)
+            if style == Literal {
+                write_literal(mut out, v, indent + 2)
+            } else {
+                write_text(mut out, v, style)
+                list.push(mut out, b'\n')
+            }
             Ok(())
         },
         yaml.Null
             | yaml.Boolean(..)
             | yaml.Integer(..)
             | yaml.Float(..)
-            | yaml.Text(..)
             | yaml.Sequence(..)
             | yaml.Mapping(..) => {
             list.push(mut out, b' ')
@@ -224,11 +229,7 @@ fn write_inline(mut out: Bytes, value: Value, depth: u64) -> Result[(), Error] {
             list.append(mut out, string.as_bytes(v))
         },
         Float(bits) => write_float(mut out, bits)?,
-        Text(v) => match text_style(v, false) {
-            Plain => list.append(mut out, string.as_bytes(v)),
-            Single => write_single(mut out, v),
-            yaml.Double | yaml.Literal => write_double(mut out, v),
-        },
+        Text(v) => write_text(mut out, v, text_style(v, false)),
         Sequence(_) => {
             collection_depth(depth)?
             list.append(mut out, b"[]")
@@ -243,6 +244,14 @@ fn write_inline(mut out: Bytes, value: Value, depth: u64) -> Result[(), Error] {
 
 // Shortest round-trip digits. Magnitudes from 1e-6 up to but excluding 1e16 are
 // positional with a fraction digit; the others are d.ddde+x with a signed exponent.
+fn write_text(mut out: Bytes, v: String, style: Style) {
+    match style {
+        Plain => list.append(mut out, string.as_bytes(v)),
+        Single => write_single(mut out, v),
+        yaml.Double | yaml.Literal => write_double(mut out, v),
+    }
+}
+
 fn write_float(mut out: Bytes, bits: u64) -> Result[(), Error] {
     let x = float.from_bits64(bits)
     if !float.is_finite(x) {
@@ -361,14 +370,23 @@ fn scalar_stop(raw: Bytes, start: u64) -> u64 noalloc {
         }
         at += 32
     }
-    while at < n {
-        let ch = raw[at]
-        if ch < 32 || ch == 34 || ch == 92 || ch == 127 || ch == 194 || ch == 226 || ch == 239 {
-            break
-        }
+    while at < n && !ESCAPE_STOPS[int.widen(raw[at])] {
         at += 1
     }
     at
+}
+
+const ESCAPE_STOPS: Inline[bool, 256] = escape_stops()
+
+fn escape_stops() -> Inline[bool, 256] {
+    let mut stops: Inline[bool, 256] = [false; 256]
+    for i in 0u64 .. 32 {
+        stops[i] = true
+    }
+    for b in b"\"\\\x7f\xc2\xe2\xef" {
+        stops[b] = true
+    }
+    stops
 }
 
 fn text_style(v: String, block: bool) -> Style {
@@ -454,7 +472,8 @@ fn plain_safe(v: String) -> bool {
     if first == b'-' && (n == 1 || byte(v, 1) == b' ') {
         return false
     }
-    if string.starts_with(v, "---") || string.starts_with(v, "...") {
+    if (first == b'-' || first == b'.')
+        && (string.starts_with(v, "---") || string.starts_with(v, "...")) {
         return false
     }
     let mut from = 0u64
@@ -468,12 +487,11 @@ fn plain_safe(v: String) -> bool {
         }
         from = i + 1
     }
-    !null_word(v)
-        && !true_word(v)
-        && !false_word(v)
-        && !legacy_word(v)
-        && integer_base(v) == 0
-        && !float_text(v)
+    if n <= 5 && (null_word(v) || true_word(v) || false_word(v) || legacy_word(v)) {
+        return false
+    }
+    let numeric = int.is_ascii_digit(first) || first == b'+' || first == b'-' || first == b'.'
+    !numeric || (integer_base(v) == 0 && !float_text(v))
 }
 
 fn float_text(v: String) -> bool {

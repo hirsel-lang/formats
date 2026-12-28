@@ -375,6 +375,37 @@ fn scalar_stops() -> Inline[u8, 256] {
     stops
 }
 
+// The next byte at or after start that may end a plain scalar.
+fn scalar_end(raw: Bytes, start: u64, stop: u8) -> u64 {
+    let n = list.len(raw)
+    let mut at = start
+    while n - at >= 32 {
+        let row: Simd[u8, 32] = list.lanes(raw, at)
+        let mut stops = simd.eq(row, simd.splat(b'\n'))
+            | simd.eq(row, simd.splat(b'\r'))
+            | simd.eq(row, simd.splat(b':'))
+            | simd.eq(row, simd.splat(b'#'))
+            | simd.eq(row, simd.splat(0xef))
+        if stop == FLOW_STOP {
+            // With bit 5 set, '[' and ']' are '{' and '}'.
+            let folded = row | simd.splat(32)
+            stops = stops
+                | simd.eq(row, simd.splat(b','))
+                | simd.eq(folded, simd.splat(b'{'))
+                | simd.eq(folded, simd.splat(b'}'))
+        }
+        let places = simd.bitmask(stops)
+        if places != 0 {
+            return at + int.widen(int.trailing_zeros(places))
+        }
+        at += 32
+    }
+    while at < n && SCALAR_STOPS[int.widen(raw[at])] & stop == 0 {
+        at += 1
+    }
+    at
+}
+
 fn plain(s: String, mut p: Reader, floor: u64, mode: Mode) -> Result[String, Error] {
     let start = p.at
     let first = byte(s, start)
@@ -406,10 +437,7 @@ fn plain(s: String, mut p: Reader, floor: u64, mode: Mode) -> Result[String, Err
     loop {
         let segment = p.at
         loop {
-            let mut at = p.at
-            while at < n && SCALAR_STOPS[int.widen(raw[at])] & stop == 0 {
-                at += 1
-            }
+            let at = scalar_end(raw, p.at, stop)
             p.at = at
             if at == n || line_break(raw[at]) {
                 break

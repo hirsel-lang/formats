@@ -121,6 +121,25 @@ fn check_characters(s: String) -> Result[(), Error] {
     let n = list.len(b)
     let mut at = 0u64
     while at < n {
+        while n - at >= 32 {
+            let row: Simd[u8, 32] = list.lanes(b, at)
+            let allowed = simd.eq(row, simd.splat(9))
+                | simd.eq(row, simd.splat(10))
+                | simd.eq(row, simd.splat(13))
+            let suspect = (simd.lt(row, simd.splat(32)) ^ allowed)
+                | simd.eq(row, simd.splat(127))
+                | simd.eq(row, simd.splat(0xc2))
+                | simd.eq(row, simd.splat(0xef))
+            let places = simd.bitmask(suspect)
+            if places != 0 {
+                at += int.widen(int.trailing_zeros(places))
+                break
+            }
+            at += 32
+        }
+        if at == n {
+            break
+        }
         let ch = b[at]
         if (ch < 32 && ch != 9 && ch != 10 && ch != 13)
             || ch == 127
@@ -536,9 +555,7 @@ fn block_pair(s: String, start: u64) -> bool {
     let mut token_start = true
     while at < n {
         if quote == 0 && nesting == 0 && !token_start {
-            while at < n && SCALAR_STOPS[int.widen(raw[at])] & BLOCK_STOP == 0 {
-                at += 1
-            }
+            at = scalar_end(raw, at, BLOCK_STOP)
             if at == n {
                 return false
             }
@@ -764,6 +781,9 @@ fn flow_collection(
 }
 
 fn simple_key_width(s: String, start: u64, end: u64) -> bool {
+    if end - start <= 1024 {
+        return true
+    }
     let mut at = start
     let mut count = 0u64
     while at < end {

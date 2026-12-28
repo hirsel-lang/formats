@@ -697,9 +697,16 @@ pub fn expand_with(
     if list.len(entries) == 0 {
         return Ok(list.new())
     }
+    let mut references = false
+    for e in entries {
+        let raw = string.as_bytes(e.value)
+        references = references || list.find_byte(raw, 0, list.len(raw), b'$') != None
+    }
     let mut by_key: Map[String, u64] = map.new()
-    for i in 0u64 .. list.len(entries) {
-        map.insert(mut by_key, string.from(entries[i].key), i)
+    if references {
+        for i in 0u64 .. list.len(entries) {
+            map.insert(mut by_key, string.from(entries[i].key), i)
+        }
     }
     let mut resolved: Map[String, String] = map.new()
     let mut visiting: List[String] = list.new()
@@ -707,7 +714,7 @@ pub fn expand_with(
     let mut total_bytes = 0u64
     for i in 0u64 .. list.len(entries) {
         let e = entries[i]
-        let value = if e.quote == Single || e.quote == Backtick {
+        let value = if !references || e.quote == Single || e.quote == Backtick {
             charge_bytes(mut total_bytes, string.byte_len(e.value), limits, e.line)?
             string.from(e.value)
         } else {
