@@ -168,9 +168,19 @@ fn false_word(s: String) -> bool {
     s == "false" || s == "False" || s == "FALSE"
 }
 
-fn resolve(s: String, plain_style: bool, tag: Tag, at: u64) -> Result[Value, Error] {
-    if tag == StrTag || tag == NonSpecific || (tag == Default && !plain_style) {
-        return Ok(Text(string.from(s)))
+// Whether a plain scalar starting with b can be anything but text.
+fn may_be_typed(b: u8) -> bool {
+    match b {
+        b'~' | b'n' | b'N' | b't' | b'T' | b'f' | b'F' | b'+' | b'-' | b'.' => true,
+        _ => int.is_ascii_digit(b),
+    }
+}
+
+fn resolve(take s: String, plain_style: bool, tag: Tag, at: u64) -> Result[Value, Error] {
+    if tag == StrTag
+        || tag == NonSpecific
+        || (tag == Default && (!plain_style || (s != "" && !may_be_typed(byte(s, 0))))) {
+        return Ok(Text(take s))
     }
     if tag == Default || tag == NullTag {
         if s == "" || null_word(s) {
@@ -188,6 +198,10 @@ fn resolve(s: String, plain_style: bool, tag: Tag, at: u64) -> Result[Value, Err
     if tag == Default || tag == IntTag {
         let radix = integer_base(s)
         if radix != 0 {
+            let first = byte(s, 0)
+            if radix == 10 && first != b'+' && byte(s, sign_width(s)) != b'0' {
+                return Ok(Integer(take s))
+            }
             return Ok(Integer(canonical_integer(s, radix)))
         }
     }
@@ -197,7 +211,7 @@ fn resolve(s: String, plain_style: bool, tag: Tag, at: u64) -> Result[Value, Err
         }
     }
     if tag == Default {
-        Ok(Text(string.from(s)))
+        Ok(Text(take s))
     } else {
         Error(Syntax(at))
     }
@@ -340,6 +354,27 @@ fn quoted(s: String, mut p: Reader, floor: u64, single_line: bool) -> Result[Str
     Error(Syntax(p.at))
 }
 
+const BLOCK_STOP: u8 = 1
+
+const FLOW_STOP: u8 = 2
+
+const SCALAR_STOPS: Inline[u8, 256] = scalar_stops()
+
+// The bytes a plain scalar has to look at: line breaks, `:`, `#`, the first byte of a byte
+// order mark and, in a flow collection, its punctuation.
+fn scalar_stops() -> Inline[u8, 256] {
+    let mut stops: Inline[u8, 256] = [0; 256]
+    for b in 0u8 ..= 255 {
+        let i: u64 = int.widen(b)
+        if line_break(b) || b == b':' || b == b'#' || b == 0xef {
+            stops[i] = BLOCK_STOP | FLOW_STOP
+        } else if flow_punctuation(b) {
+            stops[i] = FLOW_STOP
+        }
+    }
+    stops
+}
+
 fn plain(s: String, mut p: Reader, floor: u64, mode: Mode) -> Result[String, Error] {
     let start = p.at
     let first = byte(s, start)
@@ -360,12 +395,26 @@ fn plain(s: String, mut p: Reader, floor: u64, mode: Mode) -> Result[String, Err
         ) {
         return Error(Syntax(start))
     }
+    let raw = string.as_bytes(s)
+    let n = list.len(raw)
+    let stop = if flow {
+        FLOW_STOP
+    } else {
+        BLOCK_STOP
+    }
     let mut out = string.new()
     loop {
         let segment = p.at
-        let mut end = segment
-        while p.at < string.byte_len(s) && !line_break(byte(s, p.at)) {
-            let b = byte(s, p.at)
+        loop {
+            let mut at = p.at
+            while at < n && SCALAR_STOPS[int.widen(raw[at])] & stop == 0 {
+                at += 1
+            }
+            p.at = at
+            if at == n || line_break(raw[at]) {
+                break
+            }
+            let b = raw[at]
             if is_bom(s, p.at) {
                 return Error(InvalidCharacter(p.at))
             }
@@ -383,9 +432,10 @@ fn plain(s: String, mut p: Reader, floor: u64, mode: Mode) -> Result[String, Err
                 return Error(Syntax(p.at))
             }
             p.at += 1
-            if !white(b) {
-                end = p.at
-            }
+        }
+        let mut end = p.at
+        while end > segment && white(raw[end - 1]) {
+            end -= 1
         }
         string.push(mut out, string.slice(s, segment, end))
         if (mode == Key) || !line_break(byte(s, p.at)) {
@@ -411,7 +461,7 @@ fn plain(s: String, mut p: Reader, floor: u64, mode: Mode) -> Result[String, Err
                     || boundary(s, p)
                     || (flow && (flow_punctuation(next) || flow_colon(s, p.at)))
                     || (
-                        !flow && (block_pair(s, p.at) || (indent == 0 && indicator(s, p.at, b'-')))
+                        !flow && (pair_here(s, mut p) || (indent == 0 && indicator(s, p.at, b'-')))
                     ) {
                     p.at = previous
                     p.line = previous_line

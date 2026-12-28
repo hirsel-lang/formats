@@ -66,7 +66,7 @@ fn properties(s: String, mut p: Reader, mode: Mode, floor: u64) -> Result[Proper
                 finish(s, mut p)?
                 lines(s, mut p)?
                 let next = byte(s, p.at)
-                if (next != b'&' && next != b'!') || p.at - p.line < floor || block_pair(s, p.at) {
+                if (next != b'&' && next != b'!') || p.at - p.line < floor || pair_here(s, mut p) {
                     p.at = saved_at
                     p.line = saved_line
                 }

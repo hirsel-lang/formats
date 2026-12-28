@@ -9,6 +9,8 @@ type Reader {
     anchors: Map[String, Anchor],
     handles: Map[String, String],
     version: bool,
+    pair_at: u64,
+    pair: bool,
 }
 
 type Mode: key = Block | Flow | Key
@@ -137,7 +139,15 @@ fn is_bom(s: String, at: u64) -> bool {
 
 fn read_stream(s: String, depth: u64) -> Result[List[Value], Error] {
     check_characters(s)?
-    let mut p = Reader(at: 0, line: 0, anchors: map.new(), handles: map.new(), version: false)
+    let mut p = Reader(
+        at: 0,
+        line: 0,
+        anchors: map.new(),
+        handles: map.new(),
+        version: false,
+        pair_at: string.byte_len(s),
+        pair: false,
+    )
     let mut documents: List[Value] = list.new()
     let mut first = true
     loop {
@@ -172,7 +182,7 @@ fn read_stream(s: String, depth: u64) -> Result[List[Value], Error] {
             if separated(byte(s, p.at)) || byte(s, p.at) == b'#' {
                 finish(s, mut p)?
                 lines(s, mut p)?
-            } else if indicator(s, p.at, b'-') || block_pair(s, p.at) {
+            } else if indicator(s, p.at, b'-') || pair_here(s, mut p) {
                 return Error(Syntax(p.at))
             }
         } else if directed || !first {
@@ -205,7 +215,7 @@ fn block_node(
 ) -> Result[Value, Error] {
     let start = p.at
     let start_line = p.line
-    if block_pair(s, start) {
+    if pair_here(s, mut p) {
         collection_depth(depth)?
         let indent = start - p.line
         return block_mapping(s, mut p, depth - 1, indent)
@@ -228,12 +238,12 @@ fn block_node(
         }
         collection_depth(depth)?
         block_sequence(s, mut p, depth - 1, indent)?
-    } else if block_pair(s, p.at) {
+    } else if pair_here(s, mut p) {
         collection_depth(depth)?
         block_mapping(s, mut p, depth - 1, indent)?
     } else if b == b'|' || b == b'>' {
         let scalar = block_scalar(s, mut p, floor)?
-        resolve(scalar, false, props.tag, start)?
+        resolve(take scalar, false, props.tag, start)?
     } else {
         inline_body(s, mut p, depth, floor, Block, props)?
     }
@@ -295,7 +305,7 @@ fn block_child(
             return Ok(Null)
         }
     }
-    let is_collection = indicator(s, p.at, b'-') || block_pair(s, p.at)
+    let is_collection = indicator(s, p.at, b'-') || pair_here(s, mut p)
     if is_collection {
         if p.line == start_line {
             if !compact || has_tab(s, sep, p.at) {
@@ -330,7 +340,7 @@ fn space_indent(s: String, line: u64) -> u64 {
 fn block_mapping(s: String, mut p: Reader, depth: u64, indent: u64) -> Result[Value, Error] {
     let mut entries: List[Entry] = list.new()
     let mut seen: Map[String, bool] = map.new()
-    while p.at - p.line == indent && !boundary(s, p) && block_pair(s, p.at) {
+    while p.at - p.line == indent && !boundary(s, p) && pair_here(s, mut p) {
         let at = p.at
         let explicit = indicator(s, at, b'?')
         let key = if explicit {
@@ -350,7 +360,7 @@ fn block_mapping(s: String, mut p: Reader, depth: u64, indent: u64) -> Result[Va
             }
             take key
         }
-        remember_key(mut seen, key, depth, at)?
+        remember_key(mut seen, entries, key, depth, at)?
         let value = if indicator(s, p.at, b':') && (!explicit || p.at - p.line == indent) {
             p.at += 1
             block_child(s, mut p, depth, indent, true, explicit)?
@@ -363,7 +373,72 @@ fn block_mapping(s: String, mut p: Reader, depth: u64, indent: u64) -> Result[Va
     Ok(Mapping(take entries))
 }
 
-fn remember_key(mut seen: Map[String, bool], key: Value, depth: u64, at: u64) -> Result[(), Error] {
+const FEW_KEYS: u64 = 8
+
+fn same_scalar(a: Value, b: Value) -> bool {
+    match a {
+        Text(x) => if let Text(y) = b {
+            x == y
+        } else {
+            false
+        },
+        Integer(x) => if let Integer(y) = b {
+            x == y
+        } else {
+            false
+        },
+        Float(x) => if let Float(y) = b {
+            x == y
+        } else {
+            false
+        },
+        Boolean(x) => if let Boolean(y) = b {
+            x == y
+        } else {
+            false
+        },
+        Null => if let Null = b {
+            true
+        } else {
+            false
+        },
+        Sequence(_) | Mapping(_) => false,
+    }
+}
+
+fn is_scalar(value: Value) -> bool {
+    match value {
+        Null | Boolean(_) | Integer(_) | Float(_) | Text(_) => true,
+        Sequence(_) | Mapping(_) => false,
+    }
+}
+
+// Refuses a key that entries already has. A few scalar keys are compared directly; past
+// that, or with a collection as a key, seen holds the identity of every key.
+fn remember_key(
+    mut seen: Map[String, bool],
+    entries: List[Entry],
+    key: Value,
+    depth: u64,
+    at: u64,
+) -> Result[(), Error] {
+    if map.is_empty(seen) {
+        if list.len(entries) < FEW_KEYS && is_scalar(key) {
+            for entry in entries {
+                if same_scalar(entry.key, key) {
+                    return Error(DuplicateKey(at))
+                }
+            }
+            return Ok(())
+        }
+        for entry in entries {
+            add_identity(mut seen, entry.key, depth, at)?
+        }
+    }
+    add_identity(mut seen, key, depth, at)
+}
+
+fn add_identity(mut seen: Map[String, bool], key: Value, depth: u64, at: u64) -> Result[(), Error] {
     let mut encoded = string.new()
     key_identity(mut encoded, key, depth)?
     if let Some(_) = map.get(seen, encoded) {
@@ -437,6 +512,15 @@ fn key_identity(mut output: String, value: Value, depth: u64) -> Result[(), Erro
     Ok(())
 }
 
+// block_pair at the reader's position, remembered because several callers ask in turn.
+fn pair_here(s: String, mut p: Reader) -> bool {
+    if p.pair_at != p.at {
+        p.pair = block_pair(s, p.at)
+        p.pair_at = p.at
+    }
+    p.pair
+}
+
 fn block_pair(s: String, start: u64) -> bool {
     if indicator(s, start, b'?') || indicator(s, start, b':') {
         return true
@@ -444,12 +528,25 @@ fn block_pair(s: String, start: u64) -> bool {
     if indicator(s, start, b'-') {
         return false
     }
+    let raw = string.as_bytes(s)
+    let n = list.len(raw)
     let mut at = start
     let mut quote = 0u8
     let mut nesting = 0u64
     let mut token_start = true
-    while at < string.byte_len(s) && !line_break(byte(s, at)) {
-        let b = byte(s, at)
+    while at < n {
+        if quote == 0 && nesting == 0 && !token_start {
+            while at < n && SCALAR_STOPS[int.widen(raw[at])] & BLOCK_STOP == 0 {
+                at += 1
+            }
+            if at == n {
+                return false
+            }
+        }
+        let b = raw[at]
+        if line_break(b) {
+            return false
+        }
         if quote != 0 {
             if b == quote {
                 if quote == b'\'' && byte(s, at + 1) == quote {
@@ -538,10 +635,10 @@ fn inline_body(
     }
     if b == b'\'' || b == b'"' {
         let text = quoted(s, mut p, floor, mode == Key)?
-        return resolve(text, false, props.tag, start)
+        return resolve(take text, false, props.tag, start)
     }
     let text = plain(s, mut p, floor, mode)?
-    resolve(text, true, props.tag, start)
+    resolve(take text, true, props.tag, start)
 }
 
 fn flow_space(s: String, mut p: Reader, floor: u64) -> Result[(), Error] {
@@ -638,7 +735,7 @@ fn flow_collection(
                 Null
             }
             if mapping {
-                remember_key(mut seen, first, depth, start)?
+                remember_key(mut seen, entries, first, depth, start)?
                 list.push(mut entries, Entry(key: take first, value: take value))
             } else {
                 let mut pair: List[Entry] = list.new()

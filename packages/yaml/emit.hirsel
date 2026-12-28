@@ -153,9 +153,12 @@ fn write_mapping(
 ) -> Result[(), Error] {
     collection_depth(depth)?
     let mut seen: Map[String, bool] = map.new()
+    let mut written = 0u64
     let mut first = true
     for entry in entries {
-        match remember_key(mut seen, entry.key, depth - 1, 0) {
+        let before = list.slice(entries, 0, written)
+        written += 1
+        match remember_key(mut seen, before, entry.key, depth - 1, 0) {
             Ok(_) => (),
             Error(issue) => return Error(
                 if let DuplicateKey(_) = issue {
