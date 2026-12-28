@@ -16,6 +16,12 @@ type Properties {
     marked: bool,
 }
 
+const NO_PROPERTIES: Properties = Properties(tag: Default, anchor: "", serial: 0, marked: false)
+
+fn has_properties(s: String, p: Reader) -> bool {
+    byte(s, p.at) == b'&' || byte(s, p.at) == b'!'
+}
+
 fn property_end(b: u8) -> bool {
     separated(b) || flow_punctuation(b)
 }

@@ -49,7 +49,7 @@ fn marker(s: String, p: Reader, mark: u8) -> bool {
 }
 
 fn boundary(s: String, p: Reader) -> bool {
-    marker(s, p, b'-') || marker(s, p, b'.') || (p.at == p.line && is_bom(s, p.at))
+    p.at == p.line && (marker(s, p, b'-') || marker(s, p, b'.') || is_bom(s, p.at))
 }
 
 fn break_line(s: String, mut p: Reader) {
@@ -65,9 +65,12 @@ fn break_line(s: String, mut p: Reader) {
 }
 
 fn horizontal(s: String, mut p: Reader) {
-    while white(byte(s, p.at)) {
-        p.at += 1
+    let raw = string.as_bytes(s)
+    let mut at = p.at
+    while at < list.len(raw) && white(raw[at]) {
+        at += 1
     }
+    p.at = at
 }
 
 fn line_content(s: String, mut p: Reader) -> Result[(), Error] {
@@ -100,13 +103,11 @@ fn lines(s: String, mut p: Reader) -> Result[(), Error] {
         return Ok(())
     }
     loop {
-        while byte(s, p.at) == b' ' {
-            p.at += 1
-        }
         horizontal(s, mut p)
-        if byte(s, p.at) == b'#' {
+        let b = byte(s, p.at)
+        if b == b'#' {
             line_content(s, mut p)?
-        } else if byte(s, p.at) != 0 && !line_break(byte(s, p.at)) {
+        } else if b != 0 && !line_break(b) {
             return Ok(())
         }
         if !line_break(byte(s, p.at)) {
@@ -239,6 +240,10 @@ fn block_node(
         let indent = start - p.line
         return block_mapping(s, mut p, depth - 1, indent)
     }
+    if !has_properties(s, p) {
+        let indent = start - p.line
+        return block_body(s, mut p, depth, floor, indent, NO_PROPERTIES, start)
+    }
     let props = properties(s, mut p, Block, floor)?
     let mut indent = p.at - p.line
     if p.at != start && (byte(s, p.at) == b'#' || separated(byte(s, p.at))) {
@@ -250,23 +255,35 @@ fn block_node(
             return apply_properties(mut p, props, resolve("", true, props.tag, start)?, start)
         }
     }
+    if props.marked && p.line == start_line && indicator(s, p.at, b'-') {
+        return Error(Syntax(p.at))
+    }
+    let value = block_body(s, mut p, depth, floor, indent, props, start)?
+    apply_properties(mut p, props, take value, start)
+}
+
+fn block_body(
+    s: String,
+    mut p: Reader,
+    depth: u64,
+    floor: u64,
+    indent: u64,
+    props: Properties,
+    start: u64,
+) -> Result[Value, Error] {
     let b = byte(s, p.at)
-    let value = if indicator(s, p.at, b'-') {
-        if props.marked && p.line == start_line {
-            return Error(Syntax(p.at))
-        }
+    if indicator(s, p.at, b'-') {
         collection_depth(depth)?
-        block_sequence(s, mut p, depth - 1, indent)?
+        block_sequence(s, mut p, depth - 1, indent)
     } else if pair_here(s, mut p) {
         collection_depth(depth)?
-        block_mapping(s, mut p, depth - 1, indent)?
+        block_mapping(s, mut p, depth - 1, indent)
     } else if b == b'|' || b == b'>' {
         let scalar = block_scalar(s, mut p, floor)?
-        resolve(take scalar, false, props.tag, start)?
+        resolve(take scalar, false, props.tag, start)
     } else {
-        inline_body(s, mut p, depth, floor, Block, props)?
+        inline_body(s, mut p, depth, floor, Block, props)
     }
-    apply_properties(mut p, props, take value, start)
 }
 
 fn collection_depth(depth: u64) -> Result[(), Error] {
@@ -392,7 +409,7 @@ fn block_mapping(s: String, mut p: Reader, depth: u64, indent: u64) -> Result[Va
     Ok(Mapping(take entries))
 }
 
-const FEW_KEYS: u64 = 8
+const FEW_KEYS: u64 = 32
 
 fn same_scalar(a: Value, b: Value) -> bool {
     match a {
@@ -619,6 +636,9 @@ fn inline_node(
     floor: u64,
     mode: Mode,
 ) -> Result[Value, Error] {
+    if !has_properties(s, p) {
+        return inline_body(s, mut p, depth, floor, mode, NO_PROPERTIES)
+    }
     let start = p.at
     let props = properties(s, mut p, mode, floor)?
     let value = inline_body(s, mut p, depth, floor, mode, props)?
@@ -657,8 +677,10 @@ fn inline_body(
         },
         _ => {},
     }
-    let text = plain(s, mut p, floor, mode)?
-    resolve(take text, true, props.tag, start)
+    match plain(s, mut p, floor, mode)? {
+        Some(take text) => resolve(take text, true, props.tag, start),
+        None => resolve_span(string.slice(s, start, p.at), props.tag, start),
+    }
 }
 
 fn flow_space(s: String, mut p: Reader, floor: u64) -> Result[(), Error] {

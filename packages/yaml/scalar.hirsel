@@ -131,6 +131,13 @@ fn yaml_float(s: String) -> Option[u64] {
     if at != end {
         return None
     }
+    // JSON's spelling of a number needs no rewriting.
+    if byte(s, 0) != b'+'
+        && whole_end > width
+        && (byte(s, width) != b'0' || whole_end == width + 1)
+        && (!point || fraction_end > fraction_start) {
+        return float_bits(s, sign)
+    }
     let mut normalized = if sign != 0 {
         string.from("-")
     } else {
@@ -149,7 +156,11 @@ fn yaml_float(s: String) -> Option[u64] {
         string.push(mut normalized, string.slice(s, whole_end, fraction_end))
     }
     string.push(mut normalized, string.slice(s, fraction_end, end))
-    match float.parse64(normalized) {
+    float_bits(normalized, sign)
+}
+
+fn float_bits(s: String, sign: u64) -> Option[u64] {
+    match float.parse64(s) {
         Ok(value) => Some(float.to_bits64(value)),
         Error(OutOfRange) => Some(sign | 0x7ff0000000000000),
         Error(Empty | Invalid(..)) => None,
@@ -176,12 +187,29 @@ fn may_be_typed(b: u8) -> bool {
     }
 }
 
-fn resolve(take s: String, plain_style: bool, tag: Tag, at: u64) -> Result[Value, Error] {
-    if tag == StrTag
+// Whether the tag and style leave a scalar as text, whatever it spells.
+fn stays_text(s: String, plain_style: bool, tag: Tag) -> bool {
+    tag == StrTag
         || tag == NonSpecific
-        || (tag == Default && (!plain_style || (s != "" && !may_be_typed(byte(s, 0))))) {
+        || (tag == Default && (!plain_style || (s != "" && !may_be_typed(byte(s, 0)))))
+}
+
+fn resolve(take s: String, plain_style: bool, tag: Tag, at: u64) -> Result[Value, Error] {
+    if stays_text(s, plain_style, tag) {
         return Ok(Text(take s))
     }
+    typed(s, tag, at)
+}
+
+// resolve for a plain scalar that is still part of the source.
+fn resolve_span(s: String, tag: Tag, at: u64) -> Result[Value, Error] {
+    if stays_text(s, true, tag) {
+        return Ok(Text(string.from(s)))
+    }
+    typed(s, tag, at)
+}
+
+fn typed(s: String, tag: Tag, at: u64) -> Result[Value, Error] {
     if tag == Default || tag == NullTag {
         if s == "" || null_word(s) {
             return Ok(Null)
@@ -200,7 +228,7 @@ fn resolve(take s: String, plain_style: bool, tag: Tag, at: u64) -> Result[Value
         if radix != 0 {
             let first = byte(s, 0)
             if radix == 10 && first != b'+' && byte(s, sign_width(s)) != b'0' {
-                return Ok(Integer(take s))
+                return Ok(Integer(string.from(s)))
             }
             return Ok(Integer(canonical_integer(s, radix)))
         }
@@ -211,7 +239,7 @@ fn resolve(take s: String, plain_style: bool, tag: Tag, at: u64) -> Result[Value
         }
     }
     if tag == Default {
-        Ok(Text(take s))
+        Ok(Text(string.from(s)))
     } else {
         Error(Syntax(at))
     }
@@ -406,7 +434,8 @@ fn scalar_end(raw: Bytes, start: u64, stop: u8) -> u64 {
     at
 }
 
-fn plain(s: String, mut p: Reader, floor: u64, mode: Mode) -> Result[String, Error] {
+// Reads a plain scalar and gives its folded text, or None when it is the source up to p.at.
+fn plain(s: String, mut p: Reader, floor: u64, mode: Mode) -> Result[Option[String], Error] {
     let start = p.at
     let first = byte(s, start)
     let flow = mode == Flow
@@ -465,9 +494,12 @@ fn plain(s: String, mut p: Reader, floor: u64, mode: Mode) -> Result[String, Err
         while end > segment && white(raw[end - 1]) {
             end -= 1
         }
-        string.push(mut out, string.slice(s, segment, end))
-        if (mode == Key) || !line_break(byte(s, p.at)) {
+        if mode == Key || !line_break(byte(s, p.at)) {
             p.at = end
+            if segment == start {
+                return Ok(None)
+            }
+            string.push(mut out, string.slice(s, segment, end))
             break
         }
         let previous = p.at
@@ -501,15 +533,20 @@ fn plain(s: String, mut p: Reader, floor: u64, mode: Mode) -> Result[String, Err
         }
         if p.at == previous {
             p.at = end
+            if segment == start {
+                return Ok(None)
+            }
+            string.push(mut out, string.slice(s, segment, end))
             break
         }
+        string.push(mut out, string.slice(s, segment, end))
         if empty == 0 {
             string.push_char(mut out, ' ')
         } else {
             append_breaks(mut out, empty)
         }
     }
-    Ok(take out)
+    Ok(Some(take out))
 }
 
 fn block_scalar(s: String, mut p: Reader, floor: u64) -> Result[String, Error] {
