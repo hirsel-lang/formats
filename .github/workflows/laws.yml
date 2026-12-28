@@ -19,11 +19,11 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@2539bbe784d09a2adb3938eebacefaf711d8a0f7
     with:
-      seed: bootstrap-4f231391
-      seed-sha256: 2d0086899d30a07aa77e17df15362ae5a5f3e9dd6b9441f4aaa0bdb31fee7f71
+      seed: bootstrap-bc88102a
+      seed-sha256: 06ed1dddb9e7277087df3d1a9520a269082dcf9b736a6c70953af0351ce8bd0e
       package-store: vendor
       checks: |
-        (ulimit -n 1024 && mkdir -p /tmp/hirsel-scan-walk && hirsel run tools/scan_walk --frozen --package-store vendor --rebind-dir root=/tmp/hirsel-scan-walk --approve sha256:041c9f33ab32d87eb041253ef895bd885ef96064747547300734475d35d0d856 && rm -rf /tmp/hirsel-scan-walk)
+        (ulimit -n 1024 && mkdir -p /tmp/hirsel-scan-walk && hirsel run tools/scan_walk --frozen --package-store vendor --rebind-dir root=/tmp/hirsel-scan-walk && rm -rf /tmp/hirsel-scan-walk)
       paths: |
         packages/cbor
         packages/csv
@@ -317,11 +317,12 @@ jobs:
           persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-4f231391
-          sha256: 2d0086899d30a07aa77e17df15362ae5a5f3e9dd6b9441f4aaa0bdb31fee7f71
+          seed: bootstrap-bc88102a
+          sha256: 06ed1dddb9e7277087df3d1a9520a269082dcf9b736a6c70953af0351ce8bd0e
       - name: Run the packed consumer and check its authority
         run: |
           cp -r source/examples/consumer consumer
+          cp -r source/vendor consumer/vendor
           hirsel pack source/packages/cbor --frozen --package-store source/vendor -o consumer/cbor.hpkg > consumer/packed.txt
           hirsel pack source/packages/dotenv --frozen --package-store source/vendor -o consumer/dotenv.hpkg >> consumer/packed.txt
           hirsel pack source/packages/fasta --frozen --package-store source/vendor -o consumer/fasta.hpkg >> consumer/packed.txt
@@ -331,9 +332,9 @@ jobs:
           hirsel pack source/packages/plist --frozen --package-store source/vendor -o consumer/plist.hpkg >> consumer/packed.txt
           hirsel pack source/packages/schema_codegen --frozen --package-store source/vendor -o consumer/schema_codegen.hpkg >> consumer/packed.txt
           cd consumer
-          hirsel add cbor.hpkg dotenv.hpkg fasta.hpkg ids.hpkg ini.hpkg jsonl.hpkg plist.hpkg schema_codegen.hpkg --package-store ../source/vendor
-          hirsel build . --frozen --package-store ../source/vendor --set build.root_limit=268435456 -o check-consumer
+          hirsel add cbor.hpkg dotenv.hpkg fasta.hpkg ids.hpkg ini.hpkg jsonl.hpkg plist.hpkg schema_codegen.hpkg --package-store vendor
+          hirsel build . --frozen --package-store vendor --set build.root_limit=268435456 -o check-consumer
           ./check-consumer
-          hirsel audit . --frozen --package-store ../source/vendor --json > audit.json
+          hirsel audit . --frozen --package-store vendor --json > audit.json
           cd ..
           hirsel run ci-testing/tools/consumer --frozen --dir consumer -- formats
