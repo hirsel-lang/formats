@@ -643,39 +643,6 @@ fn hc_skip(
     at
 }
 
-// The first candidate from cand on whose bytes at the end of the longest match
-// equal tail, or whose step equals halt. None is left when cand is below lowest
-// or attempts is zero.
-type Walk {
-    cand: u64,
-    attempts: u64,
-}
-
-fn hc_walk(
-    src: Bytes,
-    chain: Chain,
-    first: u64,
-    lowest: u64,
-    skew: u64,
-    offset: u64,
-    tail: u16,
-    halt: u64,
-    budget: u64,
-) -> Walk noalloc {
-    let mut cand = first
-    let mut attempts = budget
-    while cand >= lowest && attempts > 0 {
-        let ending: u16 = list.word_le(src, int.wrapping_add(cand, offset))
-        let step: u64 = int.widen(chain[int.wrapping_add(cand, skew) & 65535])
-        if ending == tail || step == halt {
-            break
-        }
-        cand = int.wrapping_sub(cand, step)
-        attempts = int.wrapping_sub(attempts, 1)
-    }
-    Walk(cand: cand, attempts: attempts)
-}
-
 type Match {
     length: u64,
     distance: u64,
@@ -705,19 +672,7 @@ fn hc_find(
     let mut run: u64 = 0
     let mut tested = false
     let mut tail: u16 = list.word_le(src, int.wrapping_add(at, 2))
-    loop {
-        let halt: u64 = if skew == 0 {
-            1
-        } else {
-            WINDOW
-        }
-        let offset = int.wrapping_sub(int.wrapping_sub(longest, 1), base)
-        let w = hc_walk(src, chain, cand, lowest, skew, offset, tail, halt, attempts)
-        cand = w.cand
-        attempts = w.attempts
-        if cand < lowest || attempts == 0 {
-            break
-        }
+    while cand >= lowest && attempts > 0 {
         attempts = int.wrapping_sub(attempts, 1)
         let from = int.wrapping_sub(cand, base)
         let step: u64 = int.widen(chain[int.wrapping_add(cand, skew) & 65535])
@@ -744,6 +699,9 @@ fn hc_find(
                         let hop = accel >> 4
                         accel = int.wrapping_add(accel, 1)
                         if d > widest {
+                            if d > cand - lowest {
+                                return Match(length: longest, distance: distance)
+                            }
                             widest = d
                             skew = i
                             accel = 16
@@ -751,9 +709,6 @@ fn hc_find(
                         i = int.wrapping_add(i, hop)
                     }
                     if widest > 1 {
-                        if widest > cand {
-                            break
-                        }
                         cand = int.wrapping_sub(cand, widest)
                         continue
                     }
