@@ -233,8 +233,16 @@ pub fn from_local(z: Zone, civil: std.time.Civil) -> Result[Resolution, Error] {
         }
     }
     let mut found = Matches(early: None, late: None, unknown: false)
-    for entry in z.types {
-        candidate(z, mut found, wall, entry.offset)?
+    // Past the last change only the footer's offsets can apply.
+    if let Some(rule) = z.footer && through == list.len(z.changes) {
+        candidate(z, mut found, wall, rule.standard.offset)?
+        if let Some(season) = rule.season {
+            candidate(z, mut found, wall, season.daylight.offset)?
+        }
+    } else {
+        for entry in z.types {
+            candidate(z, mut found, wall, entry.offset)?
+        }
     }
     if let Some(first) = found.early {
         let early = timestamp(first, nanos)?
