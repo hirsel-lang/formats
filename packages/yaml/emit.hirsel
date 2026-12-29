@@ -158,6 +158,9 @@ fn write_mapping(
 ) -> Result[(), Error] {
     collection_depth(depth)?
     let mut seen: Map[String, bool] = map.new()
+    if list.len(entries) > FEW_KEYS {
+        map.reserve(mut seen, list.len(entries))
+    }
     let mut written = 0u64
     let mut first = true
     for entry in entries {

@@ -535,7 +535,14 @@ fn remember_key(
 
 fn add_identity(mut seen: Map[String, bool], key: Value, depth: u64, at: u64) -> Result[(), Error] {
     let mut encoded = string.new()
-    key_identity(mut encoded, key, depth)?
+    if let Text(v) = key {
+        // Nothing follows it, so its length needn't.
+        string.reserve(mut encoded, 1 + string.byte_len(v))
+        string.push_char(mut encoded, 's')
+        string.push(mut encoded, v)
+    } else {
+        key_identity(mut encoded, key, depth)?
+    }
     if let Some(_) = map.get(seen, encoded) {
         return Error(DuplicateKey(at))
     }
