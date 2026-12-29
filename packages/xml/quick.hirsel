@@ -705,6 +705,21 @@ fn quick_name_text(p: Parser, from: u64, colon: u64, to: u64, binding: u64) -> O
 
 /// The character and end of a predefined or numeric reference after `&`.
 fn quick_reference(input: Bytes, from: u64, end: u64) -> Option[(u32, u64)] {
+    if list.len(input) - from >= 8 && end - from >= 5 {
+        let word: u64 = list.word_le(input, from)
+        if word & 0xffffffff == 0x3b706d61 {
+            return Some((38, from + 4))
+        }
+        if word & 0xffffffffff == 0x3b746f7571 {
+            return Some((34, from + 5))
+        }
+        if word & 0xffffff == 0x3b746c {
+            return Some((60, from + 3))
+        }
+        if word & 0xffffff == 0x3b7467 {
+            return Some((62, from + 3))
+        }
+    }
     let Some(close) = list.find_byte(input, from, order.min(end, from + 12), b';') else {
         return None
     }
@@ -794,8 +809,20 @@ fn quick_value_text(input: Bytes, span: Span) -> Option[String] {
 /// Append an attribute value to an output with room for it, with its
 /// references and white space replaced. False for a value XML refuses.
 fn quick_decode(input: Bytes, from: u64, end: u64, mut out: Bytes) -> bool {
+    let reference_row: Simd[u8, 32] = simd.splat(b'&')
+    let control_row: Simd[u8, 32] = simd.splat(32)
     let mut at = from
     while at < end {
+        if list.len(input) - at >= 32 {
+            let row: Simd[u8, 32] = list.lanes(input, at)
+            let stops = simd.bitmask(simd.eq(row, reference_row) | simd.lt(row, control_row))
+            let run = order.min(int.widen(int.trailing_zeros(stops | 0x100000000)), end - at)
+            list.put_lanes(mut out, row, run)
+            at += run
+            if run == 32 || at == end {
+                continue
+            }
+        }
         let byte = input[at]
         if byte == b'&' {
             let Some((cp, next_at)) = quick_reference(input, at + 1, end) else {

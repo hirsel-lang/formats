@@ -317,13 +317,66 @@ fn scan_start(mut p: Parser, mut d: Draft) -> bool {
     let end: u32 = int.truncate(list.len(d.attributes))
     add_row(mut d, Tag, id, int.truncate(first), end)
     if !empty {
-        let element = Open(
-            name: int.widen(id),
-            scope: list.len(p.bindings),
-            from: start + 1,
-            size: to - start - 1,
+        let size = to - start - 1
+        if !scan_leaf(mut p, mut d, start + 1, size) {
+            let element = Open(
+                name: int.widen(id),
+                scope: list.len(p.bindings),
+                from: start + 1,
+                size: size,
+            )
+            descend(mut d, element)
+        }
+    }
+    true
+}
+
+/// Read the plain text and end tag of the element whose row is the last, if
+/// they follow at once. It then never becomes the open element. The name
+/// stands at `from`.
+fn scan_leaf(mut p: Parser, mut d: Draft, from: u64, size: u64) -> bool {
+    let start = p.at
+    let total = list.len(p.input)
+    if list.is_empty(d.open)
+        || total - start < SCAN_MARGIN
+        || list.len(d.rows) == list.capacity(d.rows) {
+        return false
+    }
+    let row: Simd[u8, 32] = list.lanes(p.input, start)
+    let stops = text_stops(row)
+    let mut stop = start + int.widen(int.trailing_zeros(stops | 0x100000000))
+    if stops == 0 {
+        stop = plain_end(p.input, stop, total, false)
+    }
+    if total - stop < SCAN_MARGIN {
+        return false
+    }
+    let mark: u16 = list.word_le(p.input, stop)
+    let cost = stop - start + 2 * size + 4
+    let mask = (1u64 << size) - 1
+    let opened: Simd[u8, 32] = list.lanes(p.input, from)
+    let closed: Simd[u8, 32] = list.lanes(p.input, stop + 2)
+    if mark != 0x2f3c
+        || p.input[stop + 2 + size] != b'>'
+        || simd.bitmask(simd.eq(opened, closed)) & mask != mask
+        || cost > p.steps {
+        return false
+    }
+    p.steps -= cost
+    p.at = stop + size + 3
+    if stop != start {
+        let element = d.last
+        list.push(
+            mut d.rows,
+            Row(
+                kind: Characters,
+                name: NOWHERE,
+                parent: element,
+                next: NOWHERE,
+                from: int.truncate(start),
+                to: int.truncate(stop),
+            ),
         )
-        descend(mut d, element)
     }
     true
 }
@@ -378,7 +431,7 @@ fn scan_attributes(
         if guessed(p, d, guess, start) {
             value = start + (d.names[int.widen(guess)].key >> 1) + 2
             let assigned: u16 = list.word_le(p.input, value - 2)
-            if assigned == 0x223d {
+            if assigned == 0x223d || assigned == 0x273d {
                 slot = int.widen(guess)
             }
         }

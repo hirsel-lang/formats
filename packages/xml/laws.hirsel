@@ -1110,6 +1110,7 @@ fn fuzz_differential_pull_stream_dom_and_roundtrip() -> Result[(), String] {
         " xmlns:p='urn:q'",
         " xmlns:q='urn:p'",
         " c='a value that takes more than a whole row to read'",
+        " e='twenty or more bytes, &amp; then more than a whole row of them after it'",
         "  d=''",
     ]
     let text_pieces: List[
@@ -1171,6 +1172,16 @@ fn fuzz_differential_pull_stream_dom_and_roundtrip() -> Result[(), String] {
         }
         string.push(mut s, "</r>")
         check_xml_differential(string.into_bytes(take s), caps)?
+    }
+    // 4. End tags that differ from the start tag in one byte, or go on after its name.
+    for raw in [
+        b"<r><ab></ab><ab></ac></r>",
+        b"<r><ab>text</ab><ab>text</bb></r>",
+        b"<r><ab>text</abc></r>",
+        b"<r><ab></ab ></r>",
+        b"<r><ab>]]></ab></r>",
+    ] {
+        check_xml_differential(raw, caps)?
     }
     Ok(())
 }
