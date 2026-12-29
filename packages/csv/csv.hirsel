@@ -76,6 +76,7 @@ type CandidateScore {
 
 pub opaque type Writer {
     d: Dialect,
+    mark: char,
     fields: u64,
     empty_first: bool
 }
@@ -272,54 +273,77 @@ pub fn field_text(text: Bytes, f: Field, mut out: String) -> Result[(), Error] {
 /// Ex: `let mut w = csv.writer(csv.Dialect(delimiter: 44, crlf: false))`.
 pub fn writer(d: Dialect) -> Writer {
     check_delimiter(d)
-    Writer(d, fields: 0, empty_first: false)
+    let code: u32 = int.widen(d.delimiter)
+    Writer(d, mark: option.unwrap(char.from_u32(code)), fields: 0, empty_first: false)
+}
+
+// Whether a value of 1 to 16 bytes holds a delimiter, quote, CR or LF.
+fn short_special(b: Bytes, delimiter: u8) -> bool noalloc {
+    let n = list.len(b)
+    let mut head = 0u64
+    let mut tail = 0u64
+    if n >= 8 {
+        head = list.word_le(b, 0)
+        tail = list.word_le(b, n - 8)
+    } else if n >= 4 {
+        let first: u32 = list.word_le(b, 0)
+        let last: u32 = list.word_le(b, n - 4)
+        head = int.widen(first)
+        tail = int.widen(last)
+    } else {
+        head = int.widen(b[0])
+        tail = int.widen(b[n / 2]) | (int.widen(b[n - 1]) << 8)
+    }
+    // Lanes no byte reaches are zero, which is none of the four.
+    let pair: Simd[u64, 2] = simd.from([head, tail])
+    let v: Simd[u8, 16] = simd.cast(pair)
+    simd.any(
+        simd.eq(v, simd.splat(delimiter))
+            | simd.eq(v, simd.splat(b'"'))
+            | simd.eq(v, simd.splat(13))
+            | simd.eq(v, simd.splat(10)),
+    )
 }
 
 /// Appends a delimiter after the first field, then value. Quotes fields
 /// containing delimiter, quote, CR or LF, and doubles each embedded quote.
-/// A sole empty field is quoted by end. Raises Capacity. Alloc: GROWTH of out, reserved before writing. Cost: O(len value).
+/// A sole empty field is quoted by end. Raises Capacity. Alloc: GROWTH of out. Cost: O(len value).
 /// Ex: `csv.field(mut w, mut out, "a,b")`.
 pub fn field(mut w: Writer, mut out: String, value: String) {
     let b = string.as_bytes(value)
     let n = list.len(b)
-    let quoted = list.find_byte4(b, 0, n, w.d.delimiter, b'"', 13, 10) != None
-    let mut quotes = 0u64
-    if quoted {
-        let mut at = 0u64
-        while let Some(quote) = list.find_byte(b, at, n, b'"') {
-            quotes += 1
-            at = quote + 1
-        }
-    }
-    let prefix: u64 = if w.fields == 0 {
-        0
-    } else {
-        1
-    }
-    let wrapper: u64 = if quoted {
-        2
-    } else {
-        0
-    }
-    string.reserve(mut out, prefix + wrapper + n + quotes)
-    if prefix != 0 {
-        let code: u32 = int.widen(w.d.delimiter)
-        let _ = string.push_char(mut out, option.unwrap(char.from_u32(code)))
-    }
-    if quoted {
-        let _ = string.push(mut out, "\"")
-        string.push_replaced(mut out, value, "\"", "\"\"")
-        string.push(mut out, "\"")
-    } else {
-        let _ = string.push(mut out, value)
-    }
     if w.fields == 0 {
         w.empty_first = n == 0
+    } else {
+        string.push_char(mut out, w.mark)
     }
     // The writer only distinguishes zero, one and multiple fields.
     if w.fields < 2 {
         w.fields += 1
     }
+    if n == 0 {
+        return
+    }
+    let quoted = if n <= 16 {
+        short_special(b, w.d.delimiter)
+    } else {
+        list.find_byte4(b, 0, n, w.d.delimiter, b'"', 13, 10) != None
+    }
+    if !quoted {
+        string.push(mut out, value)
+        return
+    }
+    string.push_char(mut out, '"')
+    // Each run ends with a quote and the next starts with that same quote.
+    let mut at = 0u64
+    let mut from = 0u64
+    while let Some(quote) = list.find_byte(b, from, n, b'"') {
+        string.push(mut out, string.slice(value, at, quote + 1))
+        at = quote
+        from = quote + 1
+    }
+    string.push(mut out, string.slice(value, at, n))
+    string.push_char(mut out, '"')
 }
 
 /// Appends the configured line end, inserting `""` first for a sole empty

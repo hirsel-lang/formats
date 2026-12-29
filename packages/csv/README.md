@@ -3,7 +3,9 @@
 `hirsel.ai/csv` reads and writes RFC 4180 comma-separated values. The reader copies nothing. It
 finds one record at a time in a byte buffer the caller owns and reports each field as a span
 of that buffer, so a field is copied only when the caller asks. It can resume, so a file is
-read in chunks. The writer appends quoted fields to a caller-owned String. Both are strict.
+read in chunks. A second reader copies: it appends the unquoted bytes of every field of a chunk
+to flat columns, for a caller that wants all of them. The writer appends quoted fields to a
+caller-owned String, or whole flat columns to a byte buffer. Reading and writing are strict.
 Any input that RFC 4180 does not give a meaning, and on which Go and Python disagree, is an
 error with a byte offset, not a guess. A record is a list of fields. Checking the field
 count, headers and types is the caller's job.
@@ -37,6 +39,23 @@ csv.field(mut w, mut out, "c")
 csv.end(mut w, mut out) // "\"a,b\",c\n"
 ```
 
+To copy every field, feed chunks of any size to the flat reader. `ends` holds the length of
+`text` after each field, and `rows` the length of `ends` after each record. `flat_write` writes
+the same columns back:
+
+```hirsel
+let mut r = csv.flat_reader(44)
+let mut text: Bytes = []
+let mut ends: List[u64] = []
+let mut rows: List[u64] = []
+csv.flat_feed(mut r, b"a,\"b\"\"", mut text, mut ends, mut rows)?
+csv.flat_feed(mut r, b"c\"\n", mut text, mut ends, mut rows)?
+csv.flat_finish(mut r, text, mut ends, mut rows)?
+// text is `ab"c`, ends is [1, 4] and rows is [2]
+let mut out: Bytes = []
+csv.flat_write(d, text, ends, rows, mut out)
+```
+
 ## Types
 
 ```
@@ -44,7 +63,8 @@ pub type Dialect: key { delimiter: u8, crlf: bool }
 pub type Field: key { span: http1.Span, quoted: bool }
 pub type Next: key = Record(u64) | End | Need
 pub type Error = Invalid(u64) | NotUtf8(u64)
-pub opaque type Writer { d: Dialect, fields: u64, empty_first: bool }
+pub opaque type Writer
+pub opaque type FlatReader
 ```
 
 - `Dialect.delimiter` is one ASCII byte other than `"`, CR and LF, such as `,` `;` `\t` or
@@ -58,6 +78,9 @@ pub opaque type Writer { d: Dialect, fields: u64, empty_first: bool }
   means the record that starts at `at` may continue past the buffer.
 - `Invalid(i)` is the byte offset of the first byte the grammar refuses. `NotUtf8(i)` is the
   offset, in the buffer, of the first byte that does not start a UTF-8 scalar.
+- `flat_feed` and `flat_finish` report `Invalid(i)` for the same byte `record` does, with `i`
+  counted from the start of the text. The columns then hold every record that ended before it.
+  They never report `NotUtf8`: the bytes in `text` are not checked.
 
 ## Grammar
 
@@ -97,7 +120,8 @@ delimiter, quotes, CR, LF and CRLF.
   still see views.
 - **Resumable windows; ADAPTED from csv-core** (csv-core 0.1.13 `src/reader.rs`), which is a
   push parser over input chunks with no allocation. csv-core keeps a DFA state between
-  chunks. Here the caller re-offers the same `at`, so no hidden state crosses calls.
+  chunks. Here the caller of `record` re-offers the same `at`, so no hidden state crosses calls.
+  `FlatReader` does keep state, because it is done with a chunk when `flat_feed` returns.
 - **Go `encoding/csv` semantics where they are strict** (go 46b62495
   `src/encoding/csv/reader.go:297-460`): a bare quote is an error, a stray byte after a
   closing quote is an error, and so is an unterminated quote. These are ADOPTED. Where Go
@@ -125,8 +149,8 @@ delimiter, quotes, CR, LF and CRLF.
 ## Left out
 
 Comments, lazy quotes, space trimming, field-count enforcement, header maps, typed decoding
-(parse each field with `int.parse` or `std.time`), BOM handling, non-ASCII delimiters, writing
-non-UTF-8 bytes, `QUOTE_ALL` and other quoting styles, and escape characters other than `""`.
+(parse each field with `int.parse` or `std.time`), BOM handling, non-ASCII delimiters,
+`QUOTE_ALL` and other quoting styles, and escape characters other than `""`.
 
 ## Verification laws
 
@@ -164,6 +188,11 @@ Each law below is a `@test` in `laws/csv_laws.hirsel`.
   then the full text with `eof = true` gives the same records as one call with all of it.
   Oracle: the one-buffer read. Bug caught: a record ending in CR at the buffer's end
   reported as `Invalid` (a lone CR) before the LF arrives.
+- **Flat columns.** For random tables, some truncated and some with a byte replaced, `flat_feed`
+  in chunks of up to 2 to 20,000 bytes gives the values, field ends, record ends and `Invalid`
+  offset that `record` gives, and `flat_write` gives the bytes `field` and `end` give. Oracle:
+  `record` with each span undoubled byte by byte, and `field`. Bug caught: a quote, CR or doubled
+  quote lost where a 64-byte block or a chunk ends.
 - **Atomic `field_text`.** `field_text` of a quoted field holding `"é"` doubled, with a
   `0xff` byte after it, leaves `out` unchanged and gives `NotUtf8` at the `0xff`. Oracle: the
   contract. Bug caught: undoubling into `out` before validating.

@@ -1703,6 +1703,130 @@ fn fuzz_random_tables_writer_roundtrip_and_limit_matrix() -> Result[(), ()] {
     Ok(())
 }
 
+// Reads raw through `record` and copies each value byte by byte.
+fn record_columns(
+    raw: Bytes,
+    d: csv.Dialect,
+    mut out: Bytes,
+    mut ends: List[u64],
+    mut rows: List[u64],
+) -> Result[(), csv.Error] {
+    let mut fields: List[csv.Field] = list.new()
+    let mut at = 0u64
+    while let Record(next) = csv.record(raw, at, d, true, mut fields)? {
+        for f in fields {
+            let mut i = f.span.start
+            while i < f.span.end {
+                list.push(mut out, raw[i])
+                i += if f.quoted && raw[i] == b'"' {
+                    2
+                } else {
+                    1
+                }
+            }
+            list.push(mut ends, list.len(out))
+        }
+        list.push(mut rows, list.len(ends))
+        at = next
+    }
+    Ok(())
+}
+
+fn check_flat(raw: Bytes, d: csv.Dialect, most: u64, mut rng: std.rand.Pcg) {
+    let mut want: Bytes = []
+    let mut want_ends: List[u64] = []
+    let mut want_rows: List[u64] = []
+    let expected = record_columns(raw, d, mut want, mut want_ends, mut want_rows)
+
+    let mut r = csv.flat_reader(d.delimiter)
+    let mut out: Bytes = []
+    let mut ends: List[u64] = []
+    let mut rows: List[u64] = []
+    let mut got: Result[(), csv.Error] = Ok(())
+    let mut at = 0u64
+    while at < list.len(raw) && result.is_ok(got) {
+        let end = order.min(at + std.rand.below(mut rng, most), list.len(raw))
+        got = csv.flat_feed(mut r, list.slice(raw, at, end), mut out, mut ends, mut rows)
+        at = end
+    }
+    if result.is_ok(got) {
+        got = csv.flat_finish(mut r, out, mut ends, mut rows)
+    }
+    assert(got == expected && rows == want_rows)
+    let fields = if list.len(rows) == 0 {
+        0
+    } else {
+        rows[list.len(rows) - 1]
+    }
+    assert(list.slice(ends, 0, fields) == want_ends)
+    assert(list.slice(out, 0, list.len(want)) == want)
+    if result.is_ok(got) {
+        assert(list.len(ends) == list.len(want_ends) && list.len(out) == list.len(want))
+    }
+}
+
+fn check_flat_write(table: List[List[String]], d: csv.Dialect, written: Bytes) {
+    let mut text: Bytes = []
+    let mut ends: List[u64] = []
+    let mut rows: List[u64] = []
+    for row in table {
+        for cell in row {
+            list.append(mut text, string.as_bytes(cell))
+            list.push(mut ends, list.len(text))
+        }
+        list.push(mut rows, list.len(ends))
+    }
+    let mut out: Bytes = clone(b"before")
+    csv.flat_write(d, text, ends, rows, mut out)
+    assert(list.slice(out, 0, 6) == b"before" && list.slice(out, 6, list.len(out)) == written)
+}
+
+/// bug: The flat reader loses its quote, CR or field state at a 64-byte block, a 4096-byte step or
+/// a chunk edge, or reports a grammar error at another byte or after dropping finished records. The
+/// flat writer misses a special byte past its first 32, or a doubled quote or sole empty field.
+/// oracle: `record` on the whole text, with each span undoubled byte by byte, and `field` with `end`.
+@test
+fn flat_columns_agree_with_records_at_every_chunk_size() -> Result[(), ()] {
+    let mut rng = std.rand.new(0xc5f00003u64, 0x51a7u64)
+    let delims: List[u8] = [44u8, 9u8, 59u8, 124u8]
+    for i in 0u64 .. 1200u64 {
+        let d = dialect(delims[i % 4], i % 3 == 0)
+        let mut table: List[List[String]] = []
+        for _ in 0u64 .. 1 + std.rand.below(mut rng, 24) {
+            let mut row: List[String] = []
+            for _ in 0u64 .. std.rand.below(mut rng, 7) {
+                let mut cell = random_csv_cell(mut rng)
+                if std.rand.below(mut rng, 4) == 0 {
+                    string.push_fill(mut cell, 'x', std.rand.below(mut rng, 200))
+                    string.push(mut cell, random_csv_cell(mut rng))
+                }
+                list.push(mut row, take cell)
+            }
+            list.push(mut table, take row)
+        }
+        let mut raw = string.into_bytes(result.unwrap(write_rows(table, d)))
+        check_flat_write(table, d, raw)
+        if i % 200 == 199 {
+            let block = clone(raw)
+            while list.len(raw) < 9000 {
+                list.append(mut raw, block)
+            }
+        }
+        if i % 4 == 1 {
+            list.truncate(mut raw, std.rand.below(mut rng, list.len(raw)))
+        }
+        if i % 2 == 1 && list.len(raw) > 0 {
+            let at = std.rand.below(mut rng, list.len(raw))
+            let marks: Inline[u8, 6] = [b'"', 13, 10, d.delimiter, b'x', 0xff]
+            raw[at] = marks[std.rand.below(mut rng, 6)]
+        }
+        for most in [2u64, 9u64, 65u64, 200u64, 5000u64, 20000u64] {
+            check_flat(raw, d, most, mut rng)
+        }
+    }
+    Ok(())
+}
+
 @test
 fn contiguous_projection_stops_before_special_records() {
     let d = dialect(44, false)

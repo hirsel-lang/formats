@@ -1,0 +1,440 @@
+/// Reads records from chunks of any size into flat columns, without the input staying alive.
+pub opaque type FlatReader {
+    delimiter: u8,
+    offset: u64,
+    opened: u64,
+    inside: u64,
+    started: u64,
+    fresh: u64,
+    blank_cr: u64,
+    closed_quote: u64,
+    cr: u64,
+    done: bool
+}
+
+const FLAT_STEP: u64 = 4096
+
+// One block of 32 bytes, all of them quotes to double, and the last copy's 32 lanes.
+const FLAT_ROOM: u64 = 128
+
+// For each byte of kept lanes, the positions of those lanes in order. Entries overlap: a
+// lookup reads 16 bytes, and the lanes past the kept count are overwritten or truncated.
+const FLAT_PICK: Inline[u8, 2056] = flat_pick()
+
+fn flat_pick() -> Inline[u8, 2056] noalloc {
+    let mut table: Inline[u8, 2056] = [0; 2056]
+    for kept in 0u64 .. 256 {
+        let mut n = 0u64
+        for lane in 0u64 .. 8 {
+            if kept >> lane & 1 != 0 {
+                table[kept * 8 + n] = int.truncate(lane)
+                n += 1
+            }
+        }
+    }
+    table
+}
+
+/// Starts a flat reader at the beginning of a text. Fails: Fail for an invalid delimiter.
+/// Alloc: nothing. Cost: O(1).
+pub fn flat_reader(delimiter: u8) -> FlatReader {
+    check_delimiter(Dialect(delimiter, crlf: false))
+    FlatReader(
+        delimiter,
+        offset: 0,
+        opened: 0,
+        inside: 0,
+        started: 1,
+        fresh: 1,
+        blank_cr: 0,
+        closed_quote: 0,
+        cr: 0,
+        done: false,
+    )
+}
+
+type Marks {
+    quotes: u64,
+    delimiters: u64,
+    lines: u64,
+    returns: u64
+}
+
+fn marks(lo: Simd[u8, 32], hi: Simd[u8, 32], delimiter: u8) -> Marks noalloc {
+    let quote: Simd[u8, 32] = simd.splat(b'"')
+    let between: Simd[u8, 32] = simd.splat(delimiter)
+    let line: Simd[u8, 32] = simd.splat(10)
+    let ret: Simd[u8, 32] = simd.splat(13)
+    Marks(
+        quotes: simd.bitmask(simd.eq(lo, quote)) | (simd.bitmask(simd.eq(hi, quote)) << 32),
+        delimiters: simd.bitmask(simd.eq(lo, between)) | (simd.bitmask(simd.eq(hi, between)) << 32),
+        lines: simd.bitmask(simd.eq(lo, line)) | (simd.bitmask(simd.eq(hi, line)) << 32),
+        returns: simd.bitmask(simd.eq(lo, ret)) | (simd.bitmask(simd.eq(hi, ret)) << 32),
+    )
+}
+
+fn quoted_lanes(quotes: u64, inside: u64) -> u64 noalloc {
+    let mut x = quotes
+    x ^= x << 1
+    x ^= x << 2
+    x ^= x << 4
+    x ^= x << 8
+    x ^= x << 16
+    x ^= x << 32
+    x ^ inside
+}
+
+fn put_kept(mut out: Bytes, at: u64, v: Simd[u8, 32], kept: u64) -> u64 noalloc {
+    let up: Simd[u8, 16] = simd.splat(8)
+    let k0 = kept & 255
+    let k1 = (kept >> 8) & 255
+    let k2 = (kept >> 16) & 255
+    let k3 = (kept >> 24) & 255
+    let t1 = at + int.widen(int.count_ones(k0))
+    let t2 = t1 + int.widen(int.count_ones(k1))
+    let t3 = t2 + int.widen(int.count_ones(k2))
+    let p0: Simd[u8, 16] = inline.lanes(FLAT_PICK, k0 * 8)
+    let p1: Simd[u8, 16] = inline.lanes(FLAT_PICK, k1 * 8)
+    let p2: Simd[u8, 16] = inline.lanes(FLAT_PICK, k2 * 8)
+    let p3: Simd[u8, 16] = inline.lanes(FLAT_PICK, k3 * 8)
+    list.set_lanes(mut out, at, simd.swizzle(simd.low(v), p0))
+    list.set_lanes(mut out, t1, simd.swizzle(simd.low(v), p1 | up))
+    list.set_lanes(mut out, t2, simd.swizzle(simd.high(v), p2))
+    list.set_lanes(mut out, t3, simd.swizzle(simd.high(v), p3 | up))
+    t3 + int.widen(int.count_ones(k3))
+}
+
+/// Reads the next chunk of the text. Appends each field's bytes to `out` with its quotes
+/// removed and undoubled, the length of `out` after each field to `ends`, and the length of
+/// `ends` after each record to `rows`. A record that is still open at the end of the chunk
+/// has its bytes and finished fields in `out` and `ends` already, and the next call goes on.
+/// An empty line is a record without fields. Bytes are not checked as UTF-8.
+/// Fails: Invalid(i) at the same offset of the whole text as `record`, with every record that
+/// ended before it in place; the reader is then done. Raises Capacity.
+/// Alloc: GROWTH of the three lists, none once `out` has room for the chunk and 4160 bytes
+/// more, and `ends` and `rows` for the fields and records and 64 more. Cost: O(chunk).
+/// Ex: `csv.flat_feed(mut r, chunk, mut out, mut ends, mut rows)?`.
+pub fn flat_feed(
+    mut r: FlatReader,
+    chunk: Bytes,
+    mut out: Bytes,
+    mut ends: List[u64],
+    mut rows: List[u64],
+) -> Result[(), Error] {
+    if r.done {
+        fail("csv: flat reader used after its end")
+    }
+    let n = list.len(chunk)
+    let delimiter = r.delimiter
+    let mut inside = r.inside
+    let mut started = r.started
+    let mut fresh = r.fresh
+    let mut blank_cr = r.blank_cr
+    let mut closed_quote = r.closed_quote
+    let mut cr = r.cr
+    let mut at = 0u64
+    let mut to = list.len(out)
+    let mut tail: Inline[u8, 64] = [0; 64]
+    while at < n {
+        let stop = order.min(at + FLAT_STEP, n)
+        list.fill(mut out, stop - at + 64, 0)
+        while at < stop {
+            let left = stop - at
+            let mut lo: Simd[u8, 32] = simd.splat(0)
+            let mut hi: Simd[u8, 32] = simd.splat(0)
+            let mut valid = 0xffff_ffff_ffff_ffffu64
+            let mut last = 63u64
+            if left >= 64 {
+                lo = list.lanes(chunk, at)
+                hi = list.lanes(chunk, at + 32)
+            } else {
+                for i in 0u64 .. left {
+                    tail[i] = chunk[at + i]
+                }
+                lo = inline.lanes(tail, 0)
+                hi = inline.lanes(tail, 32)
+                valid = (1u64 << left) - 1
+                last = left - 1
+            }
+            let m = marks(lo, hi, delimiter)
+            let quotes = m.quotes & valid
+            let mut within = inside
+            if quotes != 0 {
+                within = quoted_lanes(quotes, inside)
+            }
+            let outside = valid & ~within
+            let lines = m.lines & outside
+            let returns = m.returns & outside
+            let breaks = (m.delimiters & outside) | lines
+            let mut splits = breaks
+            let opening = quotes & within
+            let closing = quotes & outside
+            let starts = (breaks << 1) | started
+            let after_quote = (closing << 1) | closed_quote
+            let after_cr = (returns << 1) | cr
+            let bad = (opening & ~(starts | after_quote))
+                | (after_quote & valid & ~(breaks | returns | opening))
+            let bad_cr = after_cr & valid & ~lines
+            let mut kept = valid & ~(breaks | returns | (quotes & ~(opening & after_quote)))
+            let mut failed: Option[u64] = None
+            if (bad | bad_cr) != 0 {
+                let mut offset = 0xffff_ffff_ffff_ffffu64
+                if bad != 0 {
+                    offset = r.offset + at + int.widen(int.trailing_zeros(bad))
+                }
+                if bad_cr != 0 {
+                    offset = order.min(
+                        offset,
+                        r.offset + at + int.widen(int.trailing_zeros(bad_cr)) - 1,
+                    )
+                }
+                failed = Some(offset)
+            }
+            let line_starts = (lines << 1) | fresh
+            let blank_returns = returns & line_starts
+            let blank = lines & (line_starts | (blank_returns << 1) | blank_cr)
+            let mut records = lines
+            if let Some(offset) = failed {
+                let base = r.offset + at
+                let before = if offset <= base {
+                    0
+                } else {
+                    (1u64 << (offset - base)) - 1
+                }
+                records &= before
+                splits &= before
+            }
+            splits &= ~blank
+            let first = list.len(ends)
+            let mut left_rows = records
+            while left_rows != 0 {
+                let line = left_rows & int.wrapping_neg(left_rows)
+                list.push(mut rows, first + int.widen(int.count_ones(splits & (line | (line - 1)))))
+                left_rows &= left_rows - 1
+            }
+            while splits != 0 {
+                let below = (splits & int.wrapping_neg(splits)) - 1
+                list.push(mut ends, to + int.widen(int.count_ones(kept & below)))
+                splits &= splits - 1
+            }
+            if kept == 0xffff_ffff_ffff_ffff {
+                list.set_lanes(mut out, to, lo)
+                list.set_lanes(mut out, to + 32, hi)
+                to += 64
+            } else {
+                to = put_kept(mut out, to, lo, kept & 0xffff_ffff)
+                to = put_kept(mut out, to, hi, kept >> 32)
+            }
+            if let Some(offset) = failed {
+                list.truncate(mut out, to)
+                r.done = true
+                return Error(Invalid(offset))
+            }
+            let fields = opening & starts
+            if fields != 0 {
+                r.opened = r.offset + at + 63 - int.widen(int.leading_zeros(fields))
+            }
+            inside = int.wrapping_neg((within >> last) & 1)
+            started = (breaks >> last) & 1
+            fresh = (lines >> last) & 1
+            blank_cr = (blank_returns >> last) & 1
+            closed_quote = (closing >> last) & 1
+            cr = (returns >> last) & 1
+            at += last + 1
+        }
+        list.truncate(mut out, to)
+    }
+    r.inside = inside
+    r.started = started
+    r.fresh = fresh
+    r.blank_cr = blank_cr
+    r.closed_quote = closed_quote
+    r.cr = cr
+    r.offset += n
+    Ok(())
+}
+
+/// Ends the text, and with it a last record that has no line end. Fails: Invalid as
+/// `flat_feed` does, for an open quote at that quote and for a final CR. Raises Capacity.
+/// Alloc: GROWTH of `ends` and `rows` by one. Cost: O(1).
+pub fn flat_finish(
+    mut r: FlatReader,
+    out: Bytes,
+    mut ends: List[u64],
+    mut rows: List[u64],
+) -> Result[(), Error] {
+    if r.done {
+        fail("csv: flat reader used after its end")
+    }
+    r.done = true
+    if r.inside != 0 {
+        return Error(Invalid(r.opened))
+    }
+    if r.cr != 0 {
+        return Error(Invalid(r.offset - 1))
+    }
+    if r.fresh == 0 {
+        list.push(mut ends, list.len(out))
+        list.push(mut rows, list.len(ends))
+    }
+    Ok(())
+}
+
+fn loose_lanes(text: Bytes, at: u64) -> Simd[u8, 32] noalloc {
+    let n = list.len(text)
+    if at + 32 <= n {
+        return list.lanes(text, at)
+    }
+    let mut part: Inline[u8, 32] = [0; 32]
+    for i in at .. n {
+        part[i - at] = text[i]
+    }
+    inline.lanes(part, 0)
+}
+
+fn low_bits(n: u64) -> u64 noalloc {
+    if n >= 32 {
+        0xffff_ffff
+    } else {
+        (1u64 << n) - 1
+    }
+}
+
+fn special_lanes(v: Simd[u8, 32], delimiter: Simd[u8, 32]) -> u64 noalloc {
+    simd.bitmask(
+        simd.eq(v, delimiter)
+            | simd.eq(v, simd.splat(b'"'))
+            | simd.eq(v, simd.splat(10))
+            | simd.eq(v, simd.splat(13)),
+    )
+}
+
+fn make_room(mut out: Bytes, to: u64) {
+    if list.len(out) - to < FLAT_ROOM {
+        list.fill(mut out, FLAT_STEP, 0)
+    }
+}
+
+fn write_long(mut out: Bytes, start: u64, text: Bytes, from: u64, end: u64, delimiter: u8) -> u64 {
+    let special: Simd[u8, 32] = simd.splat(delimiter)
+    let mut to = start
+    let mut at = from
+    while at < end {
+        make_room(mut out, to)
+        let v = loose_lanes(text, at)
+        let left = order.min(end - at, 32)
+        if special_lanes(v, special) & low_bits(left) != 0 {
+            return write_quoted(mut out, start, text, from, end)
+        }
+        list.set_lanes(mut out, to, v)
+        at += left
+        to += left
+    }
+    make_room(mut out, to)
+    to
+}
+
+fn write_quoted(mut out: Bytes, start: u64, text: Bytes, from: u64, end: u64) -> u64 {
+    let quote: Simd[u8, 32] = simd.splat(b'"')
+    make_room(mut out, start)
+    out[start] = b'"'
+    let mut to = start + 1
+    let mut at = from
+    while at < end {
+        if list.len(out) - to < FLAT_ROOM {
+            make_room(mut out, to)
+        }
+        let whole = at + 64 <= list.len(text)
+        let v: Simd[u8, 32] = if whole {
+            list.lanes(text, at)
+        } else {
+            loose_lanes(text, at)
+        }
+        list.set_lanes(mut out, to, v)
+        let left = order.min(end - at, 32)
+        let mut quotes = simd.bitmask(simd.eq(v, quote)) & low_bits(left)
+        // The bytes from each quote on move up by one, which leaves that quote twice.
+        while quotes != 0 {
+            let lane: u64 = int.widen(int.trailing_zeros(quotes))
+            to += 1
+            let rest: Simd[u8, 32] = if whole {
+                list.lanes(text, at + lane)
+            } else {
+                loose_lanes(text, at + lane)
+            }
+            list.set_lanes(mut out, to + lane, rest)
+            quotes &= quotes - 1
+        }
+        at += left
+        to += left
+    }
+    make_room(mut out, to)
+    out[to] = b'"'
+    make_room(mut out, to + 1)
+    to + 1
+}
+
+/// Appends the records of flat columns, laid out as `flat_feed` leaves them: a field's value
+/// ends at its entry in `ends` and starts where the one before it ended, and a record's
+/// fields end at its entry in `rows`. Writes the bytes `field` and `end` write for the same
+/// values. Fails: Fail for an invalid delimiter, and for ends that fall or pass the end of
+/// their list. Raises Capacity.
+/// Alloc: GROWTH of `out`, none once it has room for the records and 4224 bytes more.
+/// Cost: O(bytes written).
+/// Ex: `csv.flat_write(dialect, text, ends, rows, mut out)`.
+pub fn flat_write(d: Dialect, text: Bytes, ends: List[u64], rows: List[u64], mut out: Bytes) {
+    check_delimiter(d)
+    let special: Simd[u8, 32] = simd.splat(d.delimiter)
+    let mut to = list.len(out)
+    let mut at = 0u64
+    let mut i = 0u64
+    for row_end in rows {
+        let first = i
+        while i < row_end {
+            let end = ends[i]
+            let n = end - at
+            if list.len(out) - to < FLAT_ROOM {
+                make_room(mut out, to)
+            }
+            if n <= 32 && at + 32 <= list.len(text) {
+                let v: Simd[u8, 32] = list.lanes(text, at)
+                if special_lanes(v, special) & ((1u64 << n) - 1) == 0 {
+                    list.set_lanes(mut out, to, v)
+                    to += n
+                } else {
+                    to = write_quoted(mut out, to, text, at, end)
+                }
+            } else {
+                to = write_long(mut out, to, text, at, end, d.delimiter)
+            }
+            out[to] = d.delimiter
+            to += 1
+            at = end
+            i += 1
+        }
+        make_room(mut out, to)
+        if i - first == 1 && ends[first] == start_of(ends, first) {
+            out[to - 1] = b'"'
+            out[to] = b'"'
+            to += 2
+        }
+        if i != first {
+            to -= 1
+        }
+        if d.crlf {
+            out[to] = 13
+            to += 1
+        }
+        out[to] = 10
+        to += 1
+    }
+    list.truncate(mut out, to)
+}
+
+fn start_of(ends: List[u64], i: u64) -> u64 noalloc {
+    if i == 0 {
+        0
+    } else {
+        ends[i - 1]
+    }
+}
