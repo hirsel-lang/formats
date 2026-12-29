@@ -24,6 +24,10 @@ fn month_length(year: u16, month: u8) -> i64 {
     int.widen(MONTH_LENGTHS[month - 1])
 }
 
+fn has_month_day(rule: Rule, day: i64, length: i64) -> bool {
+    rule.month_days & (bit(day) | bit(day - length - 1)) != 0
+}
+
 fn matches_weekday(days: List[Day], weekday: i64, before: i64, after: i64) -> bool {
     for day in days {
         if week_offset(day.weekday) == weekday
@@ -37,7 +41,7 @@ fn matches_weekday(days: List[Day], weekday: i64, before: i64, after: i64) -> bo
 }
 
 fn in_month(rule: Rule, month: u8) -> bool {
-    std.set.is_empty(rule.months) || std.set.contains(rule.months, int.widen(month))
+    rule.months == 0 || rule.months & bit(int.widen(month)) != 0
 }
 
 fn collect_month(
@@ -50,10 +54,10 @@ fn collect_month(
     if !in_month(rule, month) {
         return
     }
-    let any_day = std.set.is_empty(rule.month_days)
+    let any_day = rule.month_days == 0
     let any_weekday = list.len(rule.weekdays) == 0
     if any_day && any_weekday {
-        if rule.freq == Yearly && std.set.is_empty(rule.months) && month != std.time.month(start) {
+        if rule.freq == Yearly && rule.months == 0 && month != std.time.month(start) {
             return
         }
         if let Some(date) = std.time.date(year, month, std.time.day(start)) {
@@ -68,14 +72,14 @@ fn collect_month(
     if !any_weekday {
         let first = option.unwrap(std.time.date(year, month, 1))
         weekday = week_offset(std.time.weekday(first))
-        if rule.freq == Yearly && std.set.is_empty(rule.months) {
+        if rule.freq == Yearly && rule.months == 0 {
             let base = std.time.days(first)
             before = base - std.time.days(option.unwrap(std.time.date(year, 1, 1)))
             after = std.time.days(option.unwrap(std.time.date(year, 12, 31))) - base
         }
     }
     for i in 0i64 .. length {
-        if (any_day || selected(rule.month_days, i + 1, length))
+        if (any_day || has_month_day(rule, i + 1, length))
             && (any_weekday || matches_weekday(rule.weekdays, weekday, before + i, after - i)) {
             list.push(mut out, option.unwrap(std.time.date(year, month, int.narrow(i + 1))))
         }
@@ -94,9 +98,9 @@ fn candidates(rule: Rule, index: i64, start: std.time.Date, mut out: List[std.ti
             if !in_month(rule, std.time.month(date)) {
                 return
             }
-            if !std.set.is_empty(rule.month_days) {
+            if rule.month_days != 0 {
                 let length = month_length(std.time.year(date), std.time.month(date))
-                if !selected(rule.month_days, int.widen(std.time.day(date)), length) {
+                if !has_month_day(rule, int.widen(std.time.day(date)), length) {
                     return
                 }
             }

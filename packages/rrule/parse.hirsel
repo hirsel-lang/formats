@@ -15,8 +15,9 @@ type Rule {
     count: u64,
     until: Option[std.time.Date],
     week_start: i64,
-    months: std.set.Set[i64],
-    month_days: std.set.Set[i64],
+    // Sets of `bit`s.
+    months: i64,
+    month_days: i64,
     weekdays: List[Day],
     positions: std.set.Set[i64],
 }
@@ -122,6 +123,24 @@ fn numbers(text: String, max: u64, signed: bool) -> Result[std.set.Set[i64], Err
     Ok(take values)
 }
 
+// The bit of a month, or of a day counted from either end of its month (-31 to 31).
+fn bit(position: i64) -> i64 {
+    let place = if position < 0 {
+        31 - position
+    } else {
+        position
+    }
+    1i64 << place
+}
+
+fn bits(values: std.set.Set[i64]) -> i64 {
+    let mut mask = 0i64
+    for (value, _) in std.set.entries(values) {
+        mask = mask | bit(value)
+    }
+    mask
+}
+
 fn by_day(text: String) -> Result[List[Day], Error] {
     let mut days: List[Day] = []
     let mut at: u64 = 0
@@ -160,8 +179,8 @@ fn parse(text: String) -> Result[Rule, Error] {
         count: 0,
         until: None,
         week_start: 0,
-        months: std.set.new(),
-        month_days: std.set.new(),
+        months: 0,
+        month_days: 0,
         weekdays: [],
         positions: std.set.new(),
     )
@@ -198,10 +217,10 @@ fn parse(text: String) -> Result[Rule, Error] {
                 rule.until = Some(date_value(value)?)
             },
             "BYMONTH" => {
-                rule.months = numbers(value, 12, false)?
+                rule.months = bits(numbers(value, 12, false)?)
             },
             "BYMONTHDAY" => {
-                rule.month_days = numbers(value, 31, true)?
+                rule.month_days = bits(numbers(value, 31, true)?)
             },
             "BYSETPOS" => {
                 rule.positions = numbers(value, 366, true)?
@@ -223,7 +242,7 @@ fn parse(text: String) -> Result[Rule, Error] {
     if rule.count == 0 && option.is_none(rule.until) {
         return Error(Unsupported)
     }
-    if rule.freq == Weekly && !std.set.is_empty(rule.month_days) {
+    if rule.freq == Weekly && rule.month_days != 0 {
         return Error(Invalid)
     }
     if rule.freq == Weekly || rule.freq == Daily {
@@ -234,8 +253,8 @@ fn parse(text: String) -> Result[Rule, Error] {
         }
     }
     if !std.set.is_empty(rule.positions)
-        && std.set.is_empty(rule.months)
-        && std.set.is_empty(rule.month_days)
+        && rule.months == 0
+        && rule.month_days == 0
         && list.len(rule.weekdays) == 0 {
         return Error(Invalid)
     }
