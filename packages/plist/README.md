@@ -18,5 +18,7 @@ Binary decoding also charges repeated references for each expanded object
 and the wire bytes of each expanded string or data value. It checks offset
 and reference widths, object boundaries and cycles on the active path.
 XML uses the [XML reader](../xml/) with its default step and name limits.
-The standard Apple plist 1.0 DOCTYPE is recognized in the UTF-8 prolog.
+The UTF-8 prolog may hold the Apple plist 1.0 DOCTYPE with either of its public
+names, `-//Apple//DTD PLIST 1.0//EN` or the older
+`-//Apple Computer//DTD PLIST 1.0//EN`. Any other DOCTYPE is refused.
 External resources are never loaded.

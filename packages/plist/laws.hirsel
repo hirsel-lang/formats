@@ -344,16 +344,26 @@ fn xml_structure_and_escaping() -> Result[(), ()] {
         (" plist PUBLIC \"ID\" \"URL\" []", false),
         (" plist PUBLIC \"ID\"", false),
     ] {
-        let mut named = string.new()
-        std.string.push_replaced(mut named, parts, "ID", "-//Apple//DTD PLIST 1.0//EN")
-        let mut full = string.new()
-        let url = "http://www.apple.com/DTDs/PropertyList-1.0.dtd"
-        std.string.push_replaced(mut full, named, "URL", url)
-        let read = plist.decode(
-            string.as_bytes("<!DOCTYPE\(full)><plist><true/></plist>"),
-            plist.defaults(),
-        )
-        assert(result.is_ok(read) == ok)
+        for (
+            name,
+            known,
+        ) in [
+            ("-//Apple//DTD PLIST 1.0//EN", true),
+            ("-//Apple Computer//DTD PLIST 1.0//EN", true),
+            ("-//Apple computer//DTD PLIST 1.0//EN", false),
+            ("-//Apple Computer//DTD PLIST 1.1//EN", false),
+        ] {
+            let mut named = string.new()
+            std.string.push_replaced(mut named, parts, "ID", name)
+            let mut full = string.new()
+            let url = "http://www.apple.com/DTDs/PropertyList-1.0.dtd"
+            std.string.push_replaced(mut full, named, "URL", url)
+            let read = plist.decode(
+                string.as_bytes("<!DOCTYPE\(full)><plist><true/></plist>"),
+                plist.defaults(),
+            )
+            assert(result.is_ok(read) == (ok && known))
+        }
     }
     let Integer(10) = decoded(b"<plist><integer>+10</integer></plist>") else {
         fail("signed integer")

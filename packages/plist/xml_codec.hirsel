@@ -1,7 +1,11 @@
 const DOCTYPE: String =
     "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">"
 
-const PUBLIC_ID: String = "-//Apple//DTD PLIST 1.0//EN"
+// Apple wrote the second name until it dropped "Computer" from its own.
+const PUBLIC_IDS: Inline[
+    String,
+    2,
+] = ["-//Apple//DTD PLIST 1.0//EN", "-//Apple Computer//DTD PLIST 1.0//EN"]
 
 const SYSTEM_ID: String = "http://www.apple.com/DTDs/PropertyList-1.0.dtd"
 
@@ -34,7 +38,7 @@ fn skip_space(input: Bytes, at: u64) -> u64 noalloc {
     end
 }
 
-// The end of the Apple declaration at `at`. Its parts may stand apart by any white space
+// The end of an Apple declaration at `start`. Its parts may stand apart by any white space
 // and its two names may use either quote.
 fn doctype_end(input: Bytes, start: u64) -> Option[u64] {
     let mut at = start
@@ -49,28 +53,35 @@ fn doctype_end(input: Bytes, start: u64) -> Option[u64] {
         }
         at = next
     }
-    for (name, last) in [(PUBLIC_ID, false), (SYSTEM_ID, true)] {
-        let size = string.byte_len(name)
-        if list.len(input) - at < size + 2 {
-            return None
+    for name in PUBLIC_IDS {
+        if let Some(end) = quoted_end(input, at, name) {
+            let next = skip_space(input, end)
+            if next == end {
+                return None
+            }
+            let close = skip_space(input, quoted_end(input, next, SYSTEM_ID)?)
+            return if close < list.len(input) && input[close] == b'>' {
+                Some(close + 1)
+            } else {
+                None
+            }
         }
-        let quote = input[at]
-        if quote != b'"' && quote != b'\''
-            || !begins(input, at + 1, string.as_bytes(name))
-            || input[at + 1 + size] != quote {
-            return None
-        }
-        let next = skip_space(input, at + size + 2)
-        if !last && next == at + size + 2 {
-            return None
-        }
-        at = next
     }
-    if at < list.len(input) && input[at] == b'>' {
-        Some(at + 1)
-    } else {
-        None
+    None
+}
+
+fn quoted_end(input: Bytes, at: u64, name: String) -> Option[u64] {
+    let size = string.byte_len(name)
+    if list.len(input) - at < size + 2 {
+        return None
     }
+    let quote = input[at]
+    if quote != b'"' && quote != b'\''
+        || !begins(input, at + 1, string.as_bytes(name))
+        || input[at + 1 + size] != quote {
+        return None
+    }
+    Some(at + size + 2)
 }
 
 // The XML reader forbids DTDs. Only remove the Apple declaration in the prolog.
