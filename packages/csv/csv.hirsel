@@ -256,16 +256,33 @@ pub fn field_text(text: Bytes, f: Field, mut out: String) -> Result[(), Error] {
         string.push(mut out, value)
         return Ok(())
     }
-    let n = list.len(b)
+    let _ = push_quoted(mut out, value, list.len(b))
+    Ok(())
+}
+
+/// Append the inside of a quoted field with each pair of quotes as one. Append
+/// nothing and return false when the text has more than `max` bytes.
+fn push_quoted(mut out: String, value: String, max: u64) -> bool {
+    let n = string.byte_len(value)
+    if list.find_byte(string.as_bytes(value), 0, n, b'"') == None {
+        if n > max {
+            return false
+        }
+        string.push(mut out, value)
+        return true
+    }
     let mut size = n
     let mut at = 0u64
     while let Some(quote) = string.find(value, at, "\"\"") {
         size -= 1
         at = quote + 2
     }
+    if size > max {
+        return false
+    }
     string.reserve(mut out, size)
     string.push_replaced(mut out, value, "\"\"", "\"")
-    Ok(())
+    true
 }
 
 /// Starts a writer at the beginning of a record. Fails: Fail for an invalid
@@ -622,17 +639,9 @@ fn checked_field_text(
         string.push(mut out, value)
         return Ok(())
     }
-    let mut size = n
-    let mut at = 0u64
-    while let Some(quote) = string.find(value, at, "\"\"") {
-        size -= 1
-        at = quote + 2
-    }
-    if size > max_field_bytes {
+    if !push_quoted(mut out, value, max_field_bytes) {
         return Error(FieldBytesLimit(max_field_bytes))
     }
-    string.reserve(mut out, size)
-    string.push_replaced(mut out, value, "\"\"", "\"")
     Ok(())
 }
 
