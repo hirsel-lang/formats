@@ -278,6 +278,8 @@ jobs:
         hirsel.ai/plist@1/laws/object_boundaries_follow_physical_order_for_every_table_width
         hirsel.ai/schema_codegen@1/laws/source_order_and_liveness_across_modules
         hirsel.ai/snappy@1/blocks/append_copy_boundaries_and_rollback
+        hirsel.ai/snappy@1/blocks/encode_into_appends_and_matches_reference
+        hirsel.ai/snappy@1/blocks/encode_roundtrip_and_ratio
         hirsel.ai/toml@1/conformance/root_projection_validates_skipped_tables
         hirsel.ai/toml@1/conformance/table_order_equality_and_duplicate_offsets
         hirsel.ai/xml@3/tests/deep_namespace_shadowing

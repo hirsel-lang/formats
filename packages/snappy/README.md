@@ -1,5 +1,9 @@
 # Raw Snappy
 
+`snappy.encode(data)` and `snappy.encode_into(data, mut out)` encode one raw
+Snappy block (up to 2^32 - 1 bytes). `snappy.max_encoded_len(input_len)` gives
+the upper bound on the encoded block size.
+
 `snappy.decode(data, max_output)` decodes exactly one raw block. It checks
 the unsigned 32-bit length against the caller's byte limit before reserving
 output. Pass the remaining budget when decoding multiple blocks. Handle

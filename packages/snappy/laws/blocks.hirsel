@@ -527,3 +527,87 @@ pub fn append_copy_boundaries_and_rollback() -> Result[(), String] {
     }
     Ok(())
 }
+
+@test
+pub fn encode_roundtrip_and_ratio() -> Result[(), String] {
+    let empty = snappy.encode(b"") ?=> |_| "empty encode"
+    if empty != [0u8] || snappy.decode(empty, 0) != Ok(b"") {
+        return Error("empty roundtrip")
+    }
+    let short_inputs: List[
+        Bytes,
+    ] = [b"a", b"ab", b"hello world", b"0123456789abcdef", b"aaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+    for src in short_inputs {
+        let enc = snappy.encode(src) ?=> |_| "short encode"
+        let Some(bound) = snappy.max_encoded_len(list.len(src)) else {
+            return Error("bound")
+        }
+        if list.len(enc) > bound {
+            return Error("encoded exceeded bound")
+        }
+        let dec = snappy.decode(enc, list.len(src)) ?=> |_| "short decode"
+        let ref_dec = ref_decode(enc, list.len(src)) ?=> |_| "short ref_decode"
+        if dec != src || ref_dec != src {
+            return Error("short roundtrip mismatch")
+        }
+    }
+    let mut rep: Bytes = list.with_capacity(200000)
+    let phrase = string.as_bytes("kafka-record-batch-snappy-payload-0123456789-")
+    while list.len(rep) < 200000 {
+        list.append(mut rep, phrase)
+    }
+    let enc_rep = snappy.encode(rep) ?=> |_| "rep encode"
+    if list.len(enc_rep) * 10 >= list.len(rep) {
+        return Error("repetitive data did not compress well")
+    }
+    let dec_rep = snappy.decode(enc_rep, list.len(rep)) ?=> |_| "rep decode"
+    let ref_rep = ref_decode(enc_rep, list.len(rep)) ?=> |_| "rep ref_decode"
+    if dec_rep != rep || ref_rep != rep {
+        return Error("repetitive roundtrip mismatch")
+    }
+    let mut prng = std.rand.new(0x5a4e3d2c1b0a9f8eu64, 7)
+    let mut noisy: Bytes = list.with_capacity(70000)
+    for _ in 0u64 .. 70000 {
+        list.push(mut noisy, int.truncate(std.rand.next(mut prng)))
+    }
+    let enc_noisy = snappy.encode(noisy) ?=> |_| "noisy encode"
+    let Some(noisy_bound) = snappy.max_encoded_len(list.len(noisy)) else {
+        return Error("noisy bound")
+    }
+    if list.len(enc_noisy) > noisy_bound {
+        return Error("noisy exceeded bound")
+    }
+    if snappy.decode(enc_noisy, list.len(noisy)) != Ok(clone(noisy))
+        || ref_decode(enc_noisy, list.len(noisy)) != Ok(take noisy) {
+        return Error("noisy roundtrip mismatch")
+    }
+    Ok(())
+}
+
+@test
+pub fn encode_into_appends_and_matches_reference() -> Result[(), String] {
+    let prefix: Bytes = [0x82, b'S', b'N', b'A', b'P', b'P', b'Y', 0]
+    let mut out = clone(prefix)
+    let mut payload: Bytes = list.with_capacity(70000)
+    for i in 0u64 .. 70000 {
+        let b: u8 = if (i / 64) % 3 == 0 {
+            int.truncate(i % 13)
+        } else {
+            int.truncate((i * 37) ^ (i >> 4))
+        }
+        list.push(mut payload, b)
+    }
+    snappy.encode_into(payload, mut out) ?=> |_| "encode_into"
+    if list.slice(out, 0, list.len(prefix)) != prefix {
+        return Error("encode_into corrupted prefix")
+    }
+    let encoded = clone(list.slice(out, list.len(prefix), list.len(out)))
+    if snappy.decode(encoded, list.len(payload)) != Ok(clone(payload))
+        || ref_decode(encoded, list.len(payload)) != Ok(take payload) {
+        return Error("encode_into slice did not decode to payload")
+    }
+    if snappy.max_encoded_len(0x100000000u64) != None {
+        return Error("max_encoded_len did not reject >u32::MAX")
+    }
+    Ok(())
+}

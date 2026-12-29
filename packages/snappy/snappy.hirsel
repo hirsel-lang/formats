@@ -1,6 +1,199 @@
-//! Bounded decoding of a single raw Snappy block.
+//! Bounded encoding and decoding of a single raw Snappy block.
 
 pub type Fault: key = Truncated | LengthOverflow | OutputLimit | InvalidOffset | LengthMismatch
+
+const MAX_BLOCK_LEN: u64 = 0xffffffff
+
+const ENCODE_BLOCK_SIZE: u64 = 65536
+
+const MAX_HASH_TABLE_BITS: u64 = 14
+
+const INPUT_MARGIN: u64 = 15
+
+/// Upper bound on the encoded byte length of a single raw Snappy block, or
+/// `None` when `input_len` exceeds the 32-bit Snappy block length limit.
+pub fn max_encoded_len(input_len: u64) -> Option[u64] noalloc {
+    if input_len > MAX_BLOCK_LEN {
+        return None
+    }
+    Some(32 + input_len + input_len / 6)
+}
+
+/// Encodes `data` as one raw Snappy block.
+pub fn encode(data: Bytes) -> Result[Bytes, Fault] {
+    let Some(bound) = max_encoded_len(list.len(data)) else {
+        return Error(LengthOverflow)
+    }
+    let mut out: Bytes = list.with_capacity(order.min(bound, list.len(data) + 64))
+    encode_into(data, mut out)?
+    Ok(take out)
+}
+
+/// Appends one raw Snappy block for `data` to `out`.
+pub fn encode_into(data: Bytes, mut out: Bytes) -> Result[(), Fault] {
+    let total = list.len(data)
+    if total > MAX_BLOCK_LEN {
+        return Error(LengthOverflow)
+    }
+    write_length(mut out, total)
+    if total == 0 {
+        return Ok(())
+    }
+    let mut block_start = 0u64
+    while block_start < total {
+        let block_end = order.min(block_start + ENCODE_BLOCK_SIZE, total)
+        encode_block(data, block_start, block_end, mut out)
+        block_start = block_end
+    }
+    Ok(())
+}
+
+fn write_length(mut out: Bytes, value: u64) {
+    let mut n = value
+    loop {
+        let low: u8 = int.truncate(n & 0x7f)
+        n >>= 7
+        if n == 0 {
+            list.push(mut out, low)
+            return
+        }
+        list.push(mut out, low | 0x80)
+    }
+}
+
+fn emit_literal(mut out: Bytes, data: Bytes, start: u64, len: u64) {
+    if len == 0 {
+        return
+    }
+    let m = len - 1
+    if m < 60 {
+        list.push(mut out, int.truncate(m << 2))
+    } else if m < 256 {
+        list.push(mut out, 60 << 2)
+        list.push(mut out, int.truncate(m))
+    } else if m < 65536 {
+        list.push(mut out, 61 << 2)
+        list.push(mut out, int.truncate(m))
+        list.push(mut out, int.truncate(m >> 8))
+    } else if m < 16777216 {
+        list.push(mut out, 62 << 2)
+        list.push(mut out, int.truncate(m))
+        list.push(mut out, int.truncate(m >> 8))
+        list.push(mut out, int.truncate(m >> 16))
+    } else {
+        list.push(mut out, 63 << 2)
+        list.push(mut out, int.truncate(m))
+        list.push(mut out, int.truncate(m >> 8))
+        list.push(mut out, int.truncate(m >> 16))
+        list.push(mut out, int.truncate(m >> 24))
+    }
+    list.append(mut out, list.slice(data, start, start + len))
+}
+
+fn emit_copy(mut out: Bytes, offset: u64, length: u64) {
+    let mut rem = length
+    while rem > 0 {
+        if offset < 2048 && rem >= 4 && rem <= 11 {
+            let tag: u8 = int.truncate(1 | ((rem - 4) << 2) | ((offset >> 8) << 5))
+            list.push(mut out, tag)
+            list.push(mut out, int.truncate(offset))
+            return
+        }
+        let chunk = if rem >= 68 {
+            64u64
+        } else if rem > 64 {
+            60u64
+        } else {
+            rem
+        }
+        list.push(mut out, int.truncate(2 | ((chunk - 1) << 2)))
+        list.push(mut out, int.truncate(offset))
+        list.push(mut out, int.truncate(offset >> 8))
+        rem -= chunk
+    }
+}
+
+fn hash4(data: Bytes, at: u64, shift: u64) -> u64 noalloc {
+    let v: u32 = list.word_le(data, at)
+    let h: u32 = int.wrapping_mul(v, 0x1e35a7bdu32)
+    int.widen(h) >> shift
+}
+
+fn encode_block(data: Bytes, start: u64, end: u64, mut out: Bytes) {
+    let block_len = end - start
+    if block_len < INPUT_MARGIN + 1 {
+        emit_literal(mut out, data, start, block_len)
+        return
+    }
+    let mut bits = 8u64
+    while bits < MAX_HASH_TABLE_BITS && (1u64 << bits) < block_len {
+        bits += 1
+    }
+    let table_size = 1u64 << bits
+    let shift = 32 - bits
+    let mut table: List[u16] = list.with_capacity(table_size)
+    list.fill(mut table, table_size, 0u16)
+    let limit = end - INPUT_MARGIN
+    let mut next_emit = start
+    let mut s = start + 1
+    let mut next_hash = hash4(data, s, shift)
+    loop {
+        let mut skip = 32u64
+        let mut next_s = s
+        let mut candidate = start
+        loop {
+            s = next_s
+            let bytes_between = skip >> 5
+            skip += 1
+            next_s = s + bytes_between
+            if next_s > limit {
+                emit_literal(mut out, data, next_emit, end - next_emit)
+                return
+            }
+            let h = next_hash
+            next_hash = hash4(data, next_s, shift)
+            candidate = start + int.widen(table[h])
+            table[h] = int.truncate(s - start)
+            if candidate < s {
+                let a: u32 = list.word_le(data, s)
+                let b: u32 = list.word_le(data, candidate)
+                if a == b {
+                    break
+                }
+            }
+        }
+        emit_literal(mut out, data, next_emit, s - next_emit)
+        loop {
+            let base = s
+            let mut matched = 4u64
+            while base + matched < end && data[candidate + matched] == data[base + matched] {
+                matched += 1
+            }
+            s = base + matched
+            emit_copy(mut out, base - candidate, matched)
+            next_emit = s
+            if s >= limit {
+                emit_literal(mut out, data, next_emit, end - next_emit)
+                return
+            }
+            let prev_hash = hash4(data, s - 1, shift)
+            table[prev_hash] = int.truncate(s - 1 - start)
+            let cur_hash = hash4(data, s, shift)
+            candidate = start + int.widen(table[cur_hash])
+            table[cur_hash] = int.truncate(s - start)
+            if candidate < s {
+                let a: u32 = list.word_le(data, s)
+                let b: u32 = list.word_le(data, candidate)
+                if a == b {
+                    continue
+                }
+            }
+            s += 1
+            next_hash = hash4(data, s, shift)
+            break
+        }
+    }
+}
 
 /// Reads only the unsigned 32-bit size prefix, without allocating output.
 pub fn declared_length(data: Bytes) -> Result[u64, Fault] {
