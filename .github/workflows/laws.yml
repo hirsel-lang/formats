@@ -114,6 +114,7 @@ jobs:
         hirsel.ai/csv@1/csv_laws/detect_reports_ties_and_undetermined
         hirsel.ai/csv@1/csv_laws/every_split
         hirsel.ai/csv@1/csv_laws/field_markers_cross_blocks
+        hirsel.ai/csv@1/csv_laws/flat_columns_agree_with_records_at_every_chunk_size
         hirsel.ai/csv@1/csv_laws/fuzz_random_tables_writer_roundtrip_and_limit_matrix
         hirsel.ai/csv@1/csv_laws/fuzz_record_reader_detect_and_chunk_invariance
         hirsel.ai/csv@1/csv_laws/go_reader
@@ -282,7 +283,7 @@ jobs:
         hirsel.ai/xml@3/tests/wide_attribute_order_and_charges
         hirsel.ai/xml@3/tests/wide_expanded_names_and_charges
         hirsel.ai/yaml@1/laws/quoted_character_ranges_and_byte_offsets
-      floors: '{"packages/brotli": 11, "packages/cbor": 14, "packages/csv": 25, "packages/dotenv": 9, "packages/fasta": 9, "packages/ids": 8, "packages/ini": 8, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 13, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 7, "packages/lz4": 5, "packages/plist": 9, "packages/rrule": 6, "packages/scan": 13, "packages/scan_files": 8, "packages/scan_regex": 5, "packages/schema_codegen": 5, "packages/snappy": 6, "packages/toml": 6, "packages/tz": 5, "packages/xml": 12, "packages/yaml": 6}'
+      floors: '{"packages/brotli": 11, "packages/cbor": 14, "packages/csv": 27, "packages/dotenv": 9, "packages/fasta": 9, "packages/ids": 8, "packages/ini": 8, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 13, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 7, "packages/lz4": 5, "packages/plist": 9, "packages/rrule": 6, "packages/scan": 13, "packages/scan_files": 8, "packages/scan_regex": 5, "packages/schema_codegen": 5, "packages/snappy": 6, "packages/toml": 6, "packages/tz": 5, "packages/xml": 12, "packages/yaml": 6}'
       # The W3C archive is not vendored, so only the corpus job downloads it.
       setup: |
         if [ "$GITHUB_JOB" = laws ]; then
