@@ -51,6 +51,23 @@ fn bw_write(mut out: Bytes, mut bw: BitWriter, nbits: u64, val: u64) {
     }
 }
 
+fn bw_room(mut out: Bytes, pos: u64, need: u64) {
+    if int.wrapping_add(pos, need) > list.len(out) {
+        bw_ensure(mut out, pos, need)
+    }
+}
+
+// Adds the n bits of v to a writer that holds held bits, n + held at most 63, and
+// leaves it with fewer than 8. There must be room for a word.
+fn put_bits(mut out: Bytes, mut bw: BitWriter, n: u64, v: u64) noalloc {
+    let acc = bw.acc | int.wrapping_shl(v, int.truncate(bw.bits))
+    let held = int.wrapping_add(bw.bits, n)
+    list.set_word_le(mut out, bw.pos, acc)
+    bw.pos = int.wrapping_add(bw.pos, held >> 3)
+    bw.acc = int.wrapping_shr(acc, int.truncate(held & 56))
+    bw.bits = held & 7
+}
+
 fn bw_bit_pos(bw: BitWriter) -> u64 noalloc {
     (bw.pos << 3) + bw.bits
 }
@@ -132,37 +149,60 @@ fn shannon_entropy(counts: List[u32], off: u64, len: u64) -> f64 noalloc {
 }
 
 fn bits_entropy(counts: List[u32], off: u64, len: u64) -> f64 noalloc {
-    let mut total: u64 = 0
-    let mut sum: f64 = 0.0
-    let mut nonzeros: u64 = 0
+    let mut e = Entropy(total: 0, sum: 0.0, symbols: 0, small: 0)
+    for i in off .. off + len {
+        add_count(mut e, int.widen(counts[i]))
+    }
+    entropy_bits(e)
+}
+
+// The entropy of what two places count together.
+fn merged_entropy(counts: List[u32], one: u64, other: u64, len: u64) -> f64 noalloc {
+    let mut e = Entropy(total: 0, sum: 0.0, symbols: 0, small: 0)
     for i in 0u64 .. len {
-        let c: u64 = int.widen(counts[off + i])
-        if c > 0 {
-            total += c
-            nonzeros += 1
-            sum += float.from_int(c) * fast_log2(c)
+        let a = counts[int.wrapping_add(one, i)]
+        let b = counts[int.wrapping_add(other, i)]
+        add_count(mut e, int.widen(int.wrapping_add(a, b)))
+    }
+    entropy_bits(e)
+}
+
+type Entropy: send {
+    total: u64,
+    sum: f64,
+    symbols: u64,
+    // Two for each symbol that occurs once, one for each that does two or three times.
+    small: u64
+}
+
+fn add_count(mut e: Entropy, c: u64) noalloc {
+    if c > 0 {
+        e.total = int.wrapping_add(e.total, c)
+        e.symbols = int.wrapping_add(e.symbols, 1)
+        e.sum += float.from_int(c) * fast_log2(c)
+        if c < 4 {
+            e.small = int.wrapping_add(
+                e.small,
+                if c == 1 {
+                    2
+                } else {
+                    1
+                },
+            )
         }
     }
-    if nonzeros <= 1 {
+}
+
+fn entropy_bits(e: Entropy) -> f64 noalloc {
+    if e.symbols <= 1 {
         return 0.0
     }
-    let mut bits = float.from_int(total) * fast_log2(total) - sum
+    let total: f64 = float.from_int(e.total)
     // Small-count correction matching BrotliBitsEntropy.
-    let mut mix: f64 = 0.0
-    for i in 0u64 .. len {
-        let c: u64 = int.widen(counts[off + i])
-        if c > 0 {
-            if c == 1 {
-                mix += 2.0
-            } else if c < 4 {
-                mix += 1.0
-            }
-        }
-    }
-    let min_bits: f64 = float.from_int(total)
-    bits += mix * 0.5
-    if bits < min_bits {
-        min_bits
+    let small: f64 = float.from_int(e.small)
+    let bits = total * fast_log2(e.total) - e.sum + small * 0.5
+    if bits < total {
+        total
     } else {
         bits
     }
@@ -178,39 +218,91 @@ fn reverse_bits_u16(nbits: u64, code: u64) -> u16 noalloc {
 
 const SHELL_GAPS: Inline[u64, 6] = [132, 57, 23, 10, 4, 1]
 
+const NO_CHILD: u64 = 0xffff
+
+const LAST_NODE: u64 = 0xffffffffffffffff
+
+// A node of a code's tree: how often it occurs above its left and right child. A leaf
+// has no left one, and its symbol for the right one. The right one is stored inverted,
+// so that of two leaves that occur as often, the one with the larger symbol is less.
+fn tree_node(count: u64, left: u64, right: u64) -> u64 noalloc {
+    (count << 32) | (left << 16) | (right ^ 0xffff)
+}
+
+fn sort_leaves(mut nodes: List[u64]) noalloc {
+    for g in 0u64 .. 6 {
+        let gap = SHELL_GAPS[g]
+        for k in order.min(gap, list.len(nodes)) .. list.len(nodes) {
+            let node = nodes[k]
+            let mut j = k
+            while j >= gap && node < nodes[j - gap] {
+                nodes[j] = nodes[j - gap]
+                j -= gap
+            }
+            nodes[j] = node
+        }
+    }
+}
+
+// Joins the n sorted leaves, always the two nodes that occur least, and a leaf before
+// a joined node that occurs as often. The root becomes the last node but one.
+fn join_nodes(mut nodes: List[u64], n: u64) {
+    list.push(mut nodes, LAST_NODE)
+    list.push(mut nodes, LAST_NODE)
+    let mut leaf: u64 = 0
+    let mut joined = n + 1
+    for at in n + 1 .. 2 * n {
+        let mut pair: Inline[u64, 2] = [0; 2]
+        for k in 0u64 .. 2 {
+            let takes_leaf = nodes[leaf] >> 32 <= nodes[joined] >> 32
+            pair[k] = if takes_leaf {
+                leaf
+            } else {
+                joined
+            }
+            let one: u64 = if takes_leaf {
+                1
+            } else {
+                0
+            }
+            leaf += one
+            joined += 1 - one
+        }
+        let count = (nodes[pair[0]] >> 32) + (nodes[pair[1]] >> 32)
+        nodes[at] = tree_node(count, pair[0], pair[1])
+        list.push(mut nodes, LAST_NODE)
+    }
+}
+
+// Gives each symbol its depth, unless one is more than max_depth. Children come before
+// their parent, so going down through the nodes sees each parent first.
 fn set_huff_depth(
+    mut nodes: List[u64],
     root: u64,
-    left: List[u32],
-    right: List[u32],
     max_depth: u64,
     mut depths: Bytes,
     depth_off: u64,
 ) -> bool noalloc {
-    let mut stack: Inline[u64, 17] = [0xffffffff; 17]
-    let mut level: u64 = 0
-    let mut p = root
-    while true {
-        let l: u64 = int.widen(left[p])
-        let r: u64 = int.widen(right[p])
-        if l != 0xffffffff {
-            level += 1
-            if level > max_depth {
+    nodes[root] = nodes[root] & 0xffffffff
+    let mut at = root + 1
+    while at > 0 {
+        at -= 1
+        let node = nodes[at]
+        if node == LAST_NODE {
+            continue
+        }
+        let depth = node >> 32
+        let left = (node >> 16) & 0xffff
+        let right = (node & 0xffff) ^ 0xffff
+        if left == NO_CHILD {
+            if depth > max_depth {
                 return false
             }
-            stack[level] = r
-            p = l
-            continue
+            depths[depth_off + right] = int.truncate(depth)
         } else {
-            depths[depth_off + r] = int.truncate(level)
+            nodes[left] = (nodes[left] & 0xffffffff) | ((depth + 1) << 32)
+            nodes[right] = (nodes[right] & 0xffffffff) | ((depth + 1) << 32)
         }
-        while level > 0 && stack[level] == 0xffffffff {
-            level -= 1
-        }
-        if stack[level] == 0xffffffff {
-            return true
-        }
-        p = stack[level]
-        stack[level] = 0xffffffff
     }
     true
 }
@@ -223,114 +315,30 @@ fn create_huffman_tree(
     mut depths: Bytes,
     depth_off: u64,
 ) {
-    for i in 0u64 .. length {
-        depths[depth_off + i] = 0u8
-    }
-    let cap = 2 * length + 4
-    let mut t_cnt: List[u32] = list.with_capacity(cap)
-    let mut t_left: List[u32] = list.with_capacity(cap)
-    let mut t_right: List[u32] = list.with_capacity(cap)
-    list.fill(mut t_cnt, cap, 0u32)
-    list.fill(mut t_left, cap, 0xffffffffu32)
-    list.fill(mut t_right, cap, 0xffffffffu32)
-
-    let mut count_limit: u32 = 1
+    list.fill_slice(mut depths, depth_off, length, 0u8)
+    let mut nodes: List[u64] = list.with_capacity(2 * length + 2)
+    let mut count_limit: u64 = 1
     while true {
-        let mut n: u64 = 0
+        list.clear(mut nodes)
         let mut i = length
         while i > 0 {
             i -= 1
-            let c = counts[count_off + i]
+            let c: u64 = int.widen(counts[count_off + i])
             if c > 0 {
-                t_cnt[n] = if c >= count_limit {
-                    c
-                } else {
-                    count_limit
-                }
-                t_left[n] = 0xffffffffu32
-                t_right[n] = int.truncate(i)
-                n += 1
+                list.push(mut nodes, tree_node(order.max(c, count_limit), NO_CHILD, i))
             }
         }
+        let n = list.len(nodes)
         if n == 0 {
             return
         }
         if n == 1 {
-            let sym: u64 = int.widen(t_right[0])
-            depths[depth_off + sym] = 1u8
+            depths[depth_off + ((nodes[0] & 0xffff) ^ 0xffff)] = 1u8
             return
         }
-        // Shell sort by (total_count ASC, symbol DESC) matching google/brotli.
-        for g in 0u64 .. 6 {
-            let gap = SHELL_GAPS[g]
-            if gap >= n {
-                continue
-            }
-            let mut k = gap
-            while k < n {
-                let vc = t_cnt[k]
-                let vr = t_right[k]
-                let mut j = k
-                while j >= gap {
-                    let pc = t_cnt[j - gap]
-                    let pr = t_right[j - gap]
-                    let less = vc < pc || (vc == pc && vr > pr)
-                    if !less {
-                        break
-                    }
-                    t_cnt[j] = pc
-                    t_right[j] = pr
-                    j -= gap
-                }
-                t_cnt[j] = vc
-                t_right[j] = vr
-                k += 1
-            }
-        }
-        t_cnt[n] = 0xffffffffu32
-        t_left[n] = 0xffffffffu32
-        t_right[n] = 0xffffffffu32
-        t_cnt[n + 1] = 0xffffffffu32
-        t_left[n + 1] = 0xffffffffu32
-        t_right[n + 1] = 0xffffffffu32
-
-        let mut li: u64 = 0
-        let mut ji: u64 = n + 1
-        let mut rem = n - 1
-        while rem > 0 {
-            let left_idx = if t_cnt[li] <= t_cnt[ji] {
-                let r = li
-                li += 1
-                r
-            } else {
-                let r = ji
-                ji += 1
-                r
-            }
-            let right_idx = if t_cnt[li] <= t_cnt[ji] {
-                let r = li
-                li += 1
-                r
-            } else {
-                let r = ji
-                ji += 1
-                r
-            }
-            let j_end = 2 * n - rem
-            let sum = int.wrapping_add(t_cnt[left_idx], t_cnt[right_idx])
-            t_cnt[j_end] = if sum < t_cnt[left_idx] {
-                0xfffffffeu32
-            } else {
-                sum
-            }
-            t_left[j_end] = int.truncate(left_idx)
-            t_right[j_end] = int.truncate(right_idx)
-            t_cnt[j_end + 1] = 0xffffffffu32
-            t_left[j_end + 1] = 0xffffffffu32
-            t_right[j_end + 1] = 0xffffffffu32
-            rem -= 1
-        }
-        if set_huff_depth(2 * n - 1, t_left, t_right, max_depth, mut depths, depth_off) {
+        sort_leaves(mut nodes)
+        join_nodes(mut nodes, n)
+        if set_huff_depth(mut nodes, 2 * n - 1, max_depth, mut depths, depth_off) {
             return
         }
         count_limit = count_limit << 1

@@ -149,58 +149,107 @@ fn distance_word(dist: u64) -> u32 noalloc {
     int.truncate(code | (low_bits(d, nbits) << 8))
 }
 
-// The table for inputs of about size_hint bytes.
-fn fragment_table(quality: u8, size_hint: u64) -> List[u32] {
-    let bits: u64 = if size_hint <= 512 {
-        9
-    } else if size_hint <= 4096 {
-        12
-    } else if size_hint <= 32768 || quality == 0 {
-        15
-    } else {
-        17
-    }
-    let mut table: List[u32] = list.with_capacity(1u64 << bits)
-    list.fill(mut table, 1u64 << bits, 0u32)
-    table
+// Where the words were last seen, 4 bytes each: the low 24 bits of the position
+// above 8 more bits of the word's hash.
+type Seen[T: byte_array]: send {
+    at: T
 }
 
-// Below, bytes[P] is the binary logarithm of the number of places in the table.
-// Large tables find matches of at least 6 bytes, smaller ones also shorter ones.
-fn least_match(table_bits: u64) -> u64 noalloc {
-    if table_bits <= 15 {
+type FragmentTable: send =
+    Seen9(Box[Seen[Inline[u8, 2048]]])
+    | Seen12(Box[Seen[Inline[u8, 16384]]])
+    | Seen15(Box[Seen[Inline[u8, 131072]]])
+    | Seen17(Box[Seen[Inline[u8, 524288]]])
+
+// The table for inputs of about size_hint bytes.
+fn fragment_table(quality: u8, size_hint: u64) -> FragmentTable {
+    if size_hint <= 512 {
+        Seen9(box.new(Seen(at: [0; 2048])))
+    } else if size_hint <= 4096 {
+        Seen12(box.new(Seen(at: [0; 16384])))
+    } else if size_hint <= 32768 || quality == 0 {
+        Seen15(box.new(Seen(at: [0; 131072])))
+    } else {
+        Seen17(box.new(Seen(at: [0; 524288])))
+    }
+}
+
+fn clear_table(mut table: FragmentTable) {
+    match table {
+        Seen9(mut t) => {
+            t.at = [0; 2048]
+        },
+        Seen12(mut t) => {
+            t.at = [0; 16384]
+        },
+        Seen15(mut t) => {
+            t.at = [0; 131072]
+        },
+        Seen17(mut t) => {
+            t.at = [0; 524288]
+        },
+    }
+}
+
+// The table of the largest size finds matches of at least 6 bytes, smaller ones
+// also shorter ones.
+fn least_match(table_bytes: u64) -> u64 noalloc {
+    if table_bytes <= 131072 {
         4
     } else {
         6
     }
 }
 
-// The place in the table of a word's first bytes.
-fn fragment_place[P: byte_array](plan: P, word: u64) -> u64 noalloc {
-    int.wrapping_mul(word << (64 - 8 * least_match(bytes[P])), HASH_MUL32) >> (64 - bytes[P])
+// The hash of a word's first bytes. The top bits tell its place in the table.
+fn fragment_hash[T: byte_array](table: T, word: u64) -> u64 noalloc {
+    int.wrapping_mul(word << (64 - 8 * least_match(bytes[T])), HASH_MUL32)
 }
 
-// How far back from ip a place's entry is, or last if that is out of reach: the
-// bytes there are at hand, and known to differ.
-fn fragment_back(ip: u64, seen: u32, last: u64) -> u64 noalloc {
-    let at: u32 = int.truncate(ip)
-    let back: u64 = int.widen(int.wrapping_sub(at, seen))
-    if back <= FRAGMENT_REACH {
-        back
+fn fragment_place[T: byte_array](table: T, hash: u64) -> u64 noalloc {
+    if bytes[T] == 2048 {
+        hash >> 55 << 2
+    } else if bytes[T] == 16384 {
+        hash >> 52 << 2
+    } else if bytes[T] == 131072 {
+        hash >> 49 << 2
     } else {
-        last
+        hash >> 47 << 2
     }
 }
 
+// The entry of position at.
+fn fragment_mark[T: byte_array](table: T, hash: u64, at: u64) -> u32 noalloc {
+    let tag: u64 = if bytes[T] == 2048 {
+        (hash >> 47) & 255
+    } else if bytes[T] == 16384 {
+        (hash >> 44) & 255
+    } else if bytes[T] == 131072 {
+        (hash >> 41) & 255
+    } else {
+        (hash >> 39) & 255
+    }
+    int.truncate((at << 8) | tag)
+}
+
+fn fragment_enter[T: byte_array](mut table: T, word: u64, at: u64) noalloc {
+    let hash = fragment_hash(table, word)
+    inline.set_word_le(mut table, fragment_place(table, hash), fragment_mark(table, hash, at))
+}
+
+fn fragment_agrees[T: byte_array](table: T, a: u64, b: u64) -> bool noalloc {
+    (a ^ b) << (64 - 8 * least_match(bytes[T])) == 0
+}
+
 // How far the least match of from and at goes on, up to limit.
-fn fragment_match[P: byte_array](
-    plan: P,
+fn fragment_match[T: byte_array](
+    table: T,
     data: Bytes,
     from: u64,
     at: u64,
     limit: u64,
 ) -> u64 noalloc {
-    let least = least_match(bytes[P])
+    let least = least_match(bytes[T])
     let x: u64 = list.word_le(data, int.wrapping_add(from, least))
     let y: u64 = list.word_le(data, int.wrapping_add(at, least))
     if x != y {
@@ -215,22 +264,20 @@ fn fragment_match[P: byte_array](
 
 // Enters the positions from first on until one has a match, and returns how far
 // that one is above its distance, or 0 if there is none before limit.
-fn fragment_scan[P: byte_array](
-    plan: P,
+fn fragment_scan[T: byte_array](
     data: Bytes,
     first: u64,
     limit: u64,
     last: u64,
-    mut table: List[u32],
+    mut table: T,
 ) -> u64 noalloc {
-    assert((1u64 << bytes[P]) <= list.len(table))
     assert(list.len(data) >= 16 && limit <= list.len(data) - 8)
     let mut skip: u64 = 32
     let mut next_ip = first
     let mut next_word: u64 = list.word_le(data, first)
-    let mut next_place = fragment_place(plan, next_word)
+    let mut next_hash = fragment_hash(table, next_word)
     while true {
-        let place = next_place
+        let hash = next_hash
         let word = next_word
         let ip = next_ip
         next_ip = int.wrapping_add(ip, skip >> 5)
@@ -239,36 +286,39 @@ fn fragment_scan[P: byte_array](
         }
         skip = int.wrapping_add(skip, 1)
         next_word = list.word_le(data, next_ip)
-        next_place = fragment_place(plan, next_word)
-        let seen = table[place]
-        let entry: u32 = int.truncate(ip)
-        table[place] = entry
+        next_hash = fragment_hash(table, next_word)
+        let place = fragment_place(table, hash)
+        let mark = fragment_mark(table, hash, ip)
+        let seen: u32 = inline.word_le(table, place)
+        inline.set_word_le(mut table, place, mark)
         let near: u64 = list.word_le(data, int.wrapping_sub(ip, last))
-        if (near ^ word) << (64 - 8 * least_match(bytes[P])) == 0 && last <= FRAGMENT_REACH {
+        if fragment_agrees(table, near, word) && last <= FRAGMENT_REACH {
             return (int.wrapping_sub(ip, first) << 20) | last
         }
-        let back = fragment_back(ip, seen, last)
-        let far: u64 = list.word_le(data, int.wrapping_sub(ip, back))
-        if (far ^ word) << (64 - 8 * least_match(bytes[P])) == 0 && back <= FRAGMENT_REACH {
-            return (int.wrapping_sub(ip, first) << 20) | back
+        if (seen ^ mark) & 255 == 0 {
+            let back: u64 = int.widen(int.wrapping_sub(mark, seen) >> 8)
+            if int.wrapping_sub(back, 1) < FRAGMENT_REACH {
+                let far: u64 = list.word_le(data, int.wrapping_sub(ip, back))
+                if fragment_agrees(table, far, word) {
+                    return (int.wrapping_sub(ip, first) << 20) | back
+                }
+            }
         }
     }
     0
 }
 
 // The first pass over the size bytes from start on, of which data holds left.
-// The table holds the low halves of positions.
-fn fragment_commands[P: byte_array](
-    plan: P,
+fn fragment_commands[T: byte_array](
     data: Bytes,
     start: u64,
     size: u64,
     left: u64,
-    mut table: List[u32],
+    mut table: T,
     mut made: Fragment,
 ) -> Made noalloc {
     let end = int.wrapping_add(start, size)
-    let least = least_match(bytes[P])
+    let least = least_match(bytes[T])
     if size < 16 {
         return Made(lits: 0, words: 0, rest: start)
     }
@@ -277,7 +327,6 @@ fn fragment_commands[P: byte_array](
         start,
         smaller(int.wrapping_sub(size, least), int.wrapping_sub(left, 16)),
     )
-    assert((1u64 << bytes[P]) <= list.len(table))
     assert(list.len(data) >= 16)
     let mut n_words: u64 = 0
     let mut n_lits: u64 = 0
@@ -286,14 +335,14 @@ fn fragment_commands[P: byte_array](
     let mut last: u64 = 0xffffffffffffffff
     let mut ip = int.wrapping_add(start, 1)
     while true {
-        let hit = fragment_scan(plan, data, ip, ip_limit, last, mut table)
+        let hit = fragment_scan(data, ip, ip_limit, last, mut table)
         let mut dist = hit & 0xfffff
         ip = int.wrapping_add(ip, hit >> 20)
         if dist == 0 {
             return Made(lits: n_lits, words: n_words, rest: rest)
         }
         let mut len = fragment_match(
-            plan,
+            table,
             data,
             int.wrapping_sub(ip, dist),
             ip,
@@ -329,42 +378,41 @@ fn fragment_commands[P: byte_array](
             if ip >= ip_limit {
                 return Made(lits: n_lits, words: n_words, rest: rest)
             }
-            let place: u32 = int.truncate(ip)
             let mut word: u64 = 0
             if least == 4 {
                 let w: u64 = list.word_le(data, int.wrapping_sub(ip, 3))
-                let h0 = fragment_place(plan, w)
-                table[h0] = int.wrapping_sub(place, 3u32)
-                let h1 = fragment_place(plan, w >> 8)
-                table[h1] = int.wrapping_sub(place, 2u32)
-                let h2 = fragment_place(plan, w >> 16)
-                table[h2] = int.wrapping_sub(place, 1u32)
+                fragment_enter(mut table, w, int.wrapping_sub(ip, 3))
+                fragment_enter(mut table, w >> 8, int.wrapping_sub(ip, 2))
+                fragment_enter(mut table, w >> 16, int.wrapping_sub(ip, 1))
                 word = w >> 24
             } else {
                 let v: u64 = list.word_le(data, int.wrapping_sub(ip, 5))
-                let h0 = fragment_place(plan, v)
-                table[h0] = int.wrapping_sub(place, 5u32)
-                let h1 = fragment_place(plan, v >> 8)
-                table[h1] = int.wrapping_sub(place, 4u32)
-                let h2 = fragment_place(plan, v >> 16)
-                table[h2] = int.wrapping_sub(place, 3u32)
+                fragment_enter(mut table, v, int.wrapping_sub(ip, 5))
+                fragment_enter(mut table, v >> 8, int.wrapping_sub(ip, 4))
+                fragment_enter(mut table, v >> 16, int.wrapping_sub(ip, 3))
                 let w: u64 = list.word_le(data, int.wrapping_sub(ip, 2))
-                let h3 = fragment_place(plan, w)
-                table[h3] = int.wrapping_sub(place, 2u32)
-                let h4 = fragment_place(plan, w >> 8)
-                table[h4] = int.wrapping_sub(place, 1u32)
+                fragment_enter(mut table, w, int.wrapping_sub(ip, 2))
+                fragment_enter(mut table, w >> 8, int.wrapping_sub(ip, 1))
                 word = w >> 16
             }
-            let hash = fragment_place(plan, word)
-            let seen = table[hash]
-            table[hash] = place
-            dist = fragment_back(ip, seen, last)
-            let from = int.wrapping_sub(ip, dist)
-            let far: u64 = list.word_le(data, from)
-            if (far ^ word) << (64 - 8 * least_match(bytes[P])) != 0 {
+            let hash = fragment_hash(table, word)
+            let place = fragment_place(table, hash)
+            let mark = fragment_mark(table, hash, ip)
+            let seen: u32 = inline.word_le(table, place)
+            inline.set_word_le(mut table, place, mark)
+            if (seen ^ mark) & 255 != 0 {
                 break
             }
-            len = fragment_match(plan, data, from, ip, int.wrapping_sub(end, ip))
+            dist = int.widen(int.wrapping_sub(mark, seen) >> 8)
+            if int.wrapping_sub(dist, 1) >= FRAGMENT_REACH {
+                break
+            }
+            let from = int.wrapping_sub(ip, dist)
+            let far: u64 = list.word_le(data, from)
+            if !fragment_agrees(table, far, word) {
+                break
+            }
+            len = fragment_match(table, data, from, ip, int.wrapping_sub(end, ip))
             put_words(mut made.words, n_words, NO_WORD, copy_word(len), distance_word(dist))
             n_words = int.wrapping_add(n_words, 12)
             last = dist
@@ -650,7 +698,7 @@ fn encode_fragment(
     base: u64,
     total: u64,
     is_last: bool,
-    mut table: List[u32],
+    mut table: FragmentTable,
     mut out: Bytes,
     mut bw: BitWriter,
 ) {
@@ -663,24 +711,16 @@ fn encode_fragment(
     let room = order.min(total, FRAGMENT_BLOCK) + 16
     let mut made = Fragment(lits: zeroed(room), words: zeroed(room * 4))
 
-    let places = list.len(table)
     let end = base + total
     let mut start = base
     while start < end {
         let size = order.min(end - start, FRAGMENT_BLOCK)
         let left = end - start
-        let ends = if places == 1u64 << 17 {
-            let plan: Inline[u8, 17] = [0; 17]
-            fragment_commands(plan, data, start, size, left, mut table, mut made)
-        } else if places == 1u64 << 15 {
-            let plan: Inline[u8, 15] = [0; 15]
-            fragment_commands(plan, data, start, size, left, mut table, mut made)
-        } else if places == 1u64 << 12 {
-            let plan: Inline[u8, 12] = [0; 12]
-            fragment_commands(plan, data, start, size, left, mut table, mut made)
-        } else {
-            let plan: Inline[u8, 9] = [0; 9]
-            fragment_commands(plan, data, start, size, left, mut table, mut made)
+        let ends = match table {
+            Seen9(mut t) => fragment_commands(data, start, size, left, mut t.at, mut made),
+            Seen12(mut t) => fragment_commands(data, start, size, left, mut t.at, mut made),
+            Seen15(mut t) => fragment_commands(data, start, size, left, mut t.at, mut made),
+            Seen17(mut t) => fragment_commands(data, start, size, left, mut t.at, mut made),
         }
         let mut n_words = ends.words
         let mut n_lits = ends.lits

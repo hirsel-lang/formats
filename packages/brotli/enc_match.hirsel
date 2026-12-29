@@ -111,9 +111,7 @@ fn finder_for(quality: u8, size_hint: u64) -> AnyFinder {
 
 // Of the positions inside a match, one in this many is entered.
 fn interior_step(plan: u64) -> u64 noalloc {
-    if plan == 3 {
-        4
-    } else if plan < 3 {
+    if plan < 16 {
         2
     } else {
         1
@@ -528,6 +526,59 @@ fn chain_checked(plan: u64) -> u64 noalloc {
     }
 }
 
+// The first of the last distances from place i on whose match may be longer than len, or
+// 0. Then i is the place after it.
+fn next_near(
+    data: Bytes,
+    pos: u64,
+    reach: u64,
+    len: u64,
+    dc: Distances,
+    checked: u64,
+    mut i: u64,
+) -> u64 noalloc {
+    let ending = int.wrapping_add(pos, len)
+    let wanted = data[ending]
+    while i < checked {
+        let dist = dc[i & 15]
+        i = int.wrapping_add(i, 1)
+        if int.wrapping_sub(dist, 1) < reach && data[int.wrapping_sub(ending, dist)] == wanted {
+            return dist
+        }
+    }
+    0
+}
+
+// The distance to the nearest of the places in same that is out of reach or has the
+// wanted bytes where pos has them at ending, or 0. Takes the places up to it from same.
+fn next_far[P: byte_array](
+    f: Finder[P],
+    data: Bytes,
+    bucket: u64,
+    origin: u64,
+    entry: u32,
+    reach: u64,
+    ending: u64,
+    wanted: u32,
+    mut same: u64,
+) -> u64 noalloc {
+    while same != 0 {
+        let step: u64 = int.widen(int.trailing_zeros(same))
+        same &= int.wrapping_sub(same, 1)
+        let place = int.wrapping_add(bucket, int.wrapping_add(origin, step) & (bytes[P] - 1))
+        let held: u32 = list.word_le(f.places, place << 2)
+        let dist: u64 = int.widen(int.wrapping_sub(entry, held))
+        if int.wrapping_sub(dist, 1) >= reach {
+            return dist
+        }
+        let there: u32 = list.word_le(data, int.wrapping_sub(ending, dist))
+        if there == wanted {
+            return dist
+        }
+    }
+    0
+}
+
 fn chain_search[P: byte_array](
     mut f: Finder[P],
     data: Bytes,
@@ -547,19 +598,16 @@ fn chain_search[P: byte_array](
         prefetch_bucket(f, data, int.wrapping_add(pos, 1))
     }
     let mut best_score = best.score
-    let mut best_len: u64 = 0
+    // No match of this length or less can be better.
+    let mut best_len = int.wrapping_sub(best_score, near_score(0)) / LITERAL_BYTE_SCORE
     let mut i: u64 = 0
-    while i < chain_checked(bytes[P]) {
-        let near = i
-        let dist = dc[i & 15]
-        i = int.wrapping_add(i, 1)
-        if int.wrapping_sub(dist, 1) >= reach {
-            continue
+    while best_len < limit {
+        let dist = next_near(data, pos, reach, best_len, dc, chain_checked(bytes[P]), mut i)
+        if dist == 0 {
+            break
         }
+        let near = int.wrapping_sub(i, 1)
         let from = int.wrapping_sub(pos, dist)
-        if data[int.wrapping_add(from, best_len)] != data[int.wrapping_add(pos, best_len)] {
-            continue
-        }
         let n = match_length(data, from, pos, limit)
         if n >= 3 || (n == 2 && near < 2) {
             let score = int.wrapping_sub(near_score(n), NEAR_PENALTIES[near & 15])
@@ -569,9 +617,6 @@ fn chain_search[P: byte_array](
                 best.len = n
                 best.dist = dist
                 best.score = score
-                if n >= limit {
-                    break
-                }
             }
         }
     }
@@ -618,21 +663,44 @@ fn chain_search[P: byte_array](
             }
         }
         lot = int.wrapping_add(lot, 1)
-        while same != 0 {
+        if same != 0 && lot == 1 {
+            // Every place left is as far as the first or farther.
             let step: u64 = int.widen(int.trailing_zeros(same))
-            same &= int.wrapping_sub(same, 1)
             let place = int.wrapping_add(bucket, int.wrapping_add(origin, step) & (bytes[P] - 1))
             let held: u32 = list.word_le(f.places, place << 2)
             let dist: u64 = int.widen(int.wrapping_sub(entry, held))
-            if int.wrapping_sub(dist, 1) >= reach {
+            let owed = int.wrapping_mul(log2_of(dist | 1), DISTANCE_BIT_PENALTY)
+            let least = int.wrapping_sub(int.wrapping_add(best_score, owed), SCORE_BASE)
+                / LITERAL_BYTE_SCORE
+            if least > best_len {
+                best_len = least
+                if best_len >= limit {
+                    break
+                }
+                tail = int.wrapping_sub(best_len, 3)
+                wanted = list.word_le(data, int.wrapping_add(pos, tail))
+            }
+        }
+        while same != 0 {
+            let dist = next_far(
+                f,
+                data,
+                bucket,
+                origin,
+                entry,
+                reach,
+                int.wrapping_add(pos, tail),
+                wanted,
+                mut same,
+            )
+            if dist == 0 {
+                break
+            }
+            if dist > reach {
                 lot = chain_lots(bytes[P])
                 break
             }
             let from = int.wrapping_sub(pos, dist)
-            let ending: u32 = list.word_le(data, int.wrapping_add(from, tail))
-            if ending != wanted {
-                continue
-            }
             let n = match_length(data, from, pos, limit)
             let score = far_score(n, dist)
             if score > best_score {
@@ -760,12 +828,11 @@ fn references[P: byte_array](
         // A match one byte later may be worth more.
         let mut delays: u64 = 0
         while delays < 4 && int.wrapping_add(pos, SEARCH_ROOM) < end {
-            let least = if bytes[P] < 16 {
-                int.wrapping_sub(found.len, 1)
+            next = if bytes[P] < 16 {
+                Found(len: int.wrapping_sub(found.len, 1), dist: 0, score: LEAST_SCORE, delta: 0)
             } else {
-                0
+                Found(len: 0, dist: 0, score: int.wrapping_add(found.score, 174), delta: 0)
             }
-            next = Found(len: least, dist: 0, score: LEAST_SCORE, delta: 0)
             search(mut f, data, int.wrapping_add(pos, 1), end, base, dc, mut next)
             if next.score < int.wrapping_add(found.score, 175) {
                 break

@@ -76,34 +76,18 @@ fn enc_oneshot(mut out: Bytes, data: Bytes, quality: u8) {
                 num_lits += last_ins
                 last_ins = 0
             }
-            let p1 = if flush_pos >= 1 {
-                data[flush_pos - 1]
-            } else {
-                0u8
-            }
-            let p2 = if flush_pos >= 2 {
-                data[flush_pos - 2]
-            } else {
-                0u8
-            }
-            let kept = if quality < 4 {
-                store_metablock_trivial(data, flush_pos, meta_len, is_last, cmds, mut out, mut bw)
-            } else {
-                store_metablock_greedy(
-                    data,
-                    flush_pos,
-                    meta_len,
-                    p1,
-                    p2,
-                    is_last,
-                    quality,
-                    n,
-                    cmds,
-                    num_lits,
-                    mut out,
-                    mut bw,
-                )
-            }
+            let kept = store_metablock(
+                data,
+                flush_pos,
+                meta_len,
+                is_last,
+                quality,
+                n,
+                cmds,
+                num_lits,
+                mut out,
+                mut bw,
+            )
             if !kept {
                 dc = saved_dc
             } else {
@@ -136,7 +120,7 @@ type EncState: send {
     dc: Distances,
     saved_dc: Distances,
     // Qualities 0 and 1 use table, and the others finder.
-    table: List[u32],
+    table: Option[FragmentTable],
     finder: Option[AnyFinder],
     ring: Bytes,
     cmds: List[u64],
@@ -158,9 +142,9 @@ fn enc_state_new(quality: u8) -> EncState {
         dc: FIRST_DISTANCES,
         saved_dc: FIRST_DISTANCES,
         table: if quality <= 1 {
-            fragment_table(quality, 1u64 << 17)
+            Some(fragment_table(quality, 1u64 << 17))
         } else {
-            list.new()
+            None
         },
         finder: if quality <= 1 {
             None
@@ -223,16 +207,18 @@ fn enc_emit_pending(mut st: EncState, is_last: bool, sync_flush: bool) {
 
     if st.quality <= 1 {
         if pending > 0 {
-            list.fill_slice(mut st.table, 0, list.len(st.table), 0u32)
-            encode_fragment(
-                st.ring,
-                st.flush_local,
-                pending,
-                is_last,
-                mut st.table,
-                mut st.out_buf,
-                mut st.bw,
-            )
+            if let Some(mut table) = st.table {
+                clear_table(mut table)
+                encode_fragment(
+                    st.ring,
+                    st.flush_local,
+                    pending,
+                    is_last,
+                    mut table,
+                    mut st.out_buf,
+                    mut st.bw,
+                )
+            }
             st.flush_local = ring_len
             st.proc_local = ring_len
         } else if is_last {
@@ -290,42 +276,18 @@ fn enc_emit_pending(mut st: EncState, is_last: bool, sync_flush: bool) {
         st.num_lits += st.last_ins
         st.last_ins = 0
     }
-    let p1 = if st.flush_local >= 1 {
-        st.ring[st.flush_local - 1]
-    } else {
-        0u8
-    }
-    let p2 = if st.flush_local >= 2 {
-        st.ring[st.flush_local - 2]
-    } else {
-        0u8
-    }
-    let kept = if st.quality < 4 {
-        store_metablock_trivial(
-            st.ring,
-            st.flush_local,
-            meta_len,
-            is_last,
-            st.cmds,
-            mut st.out_buf,
-            mut st.bw,
-        )
-    } else {
-        store_metablock_greedy(
-            st.ring,
-            st.flush_local,
-            meta_len,
-            p1,
-            p2,
-            is_last,
-            st.quality,
-            1u64 << 20,
-            st.cmds,
-            st.num_lits,
-            mut st.out_buf,
-            mut st.bw,
-        )
-    }
+    let kept = store_metablock(
+        st.ring,
+        st.flush_local,
+        meta_len,
+        is_last,
+        st.quality,
+        1u64 << 20,
+        st.cmds,
+        st.num_lits,
+        mut st.out_buf,
+        mut st.bw,
+    )
     if !kept {
         st.dc = st.saved_dc
     } else {

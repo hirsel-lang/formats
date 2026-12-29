@@ -1,5 +1,5 @@
-// Command representation, two-pass q0/q1 encoder, greedy block splitter,
-// and RFC 7932 metablock bitstream writer.
+// Command representation, greedy block splitter, and RFC 7932 metablock
+// bitstream writer.
 
 const MAX_BACKWARD_LIMIT_22: u64 = (1u64 << 22) - 16
 
@@ -178,16 +178,6 @@ fn store_uncompressed_metablock(
         bw_write(mut out, mut bw, 2, 3)
         bw_align(mut out, mut bw)
     }
-}
-
-fn store_command_extra(insert_len: u64, copy_len_code: u64, mut out: Bytes, mut bw: BitWriter) {
-    let inscode = get_insert_len_code(insert_len)
-    let copycode = get_copy_len_code(copy_len_code)
-    let ins_nb = INS_EXTRA[inscode]
-    let copy_nb = COPY_EXTRA[copycode]
-    let ins_ex = insert_len - INS_BASE[inscode]
-    let copy_ex = copy_len_code - COPY_BASE[copycode]
-    bw_write(mut out, mut bw, ins_nb + copy_nb, (copy_ex << ins_nb) | ins_ex)
 }
 
 fn block_length_prefix_code(len: u64) -> u64 noalloc {
@@ -377,9 +367,7 @@ type GreedySplitter: send {
     lengths: List[u32],
     histos: List[u32],
     last_ent0: List[f64],
-    last_ent1: List[f64],
-    tmp0: List[u32],
-    tmp1: List[u32]
+    last_ent1: List[f64]
 }
 
 fn gs_new(
@@ -387,11 +375,16 @@ fn gs_new(
     num_ctx: u64,
     min_block: u64,
     threshold: f64,
+    splits: bool,
     num_symbols: u64,
 ) -> GreedySplitter {
     let max_blocks = num_symbols / min_block + 2
     let max_types = 256 / num_ctx
-    let max_alloc_types = order.min(max_blocks, max_types + 1)
+    let max_alloc_types = if splits {
+        order.min(max_blocks, max_types + 1)
+    } else {
+        2
+    }
     let histo_slots = max_alloc_types * num_ctx * alpha
     let mut histos: List[u32] = list.with_capacity(histo_slots)
     list.fill(mut histos, histo_slots, 0u32)
@@ -399,17 +392,17 @@ fn gs_new(
     list.fill(mut last_ent0, num_ctx, 0.0)
     let mut last_ent1: List[f64] = list.with_capacity(num_ctx)
     list.fill(mut last_ent1, num_ctx, 0.0)
-    let mut tmp0: List[u32] = list.with_capacity(num_ctx * alpha)
-    list.fill(mut tmp0, num_ctx * alpha, 0u32)
-    let mut tmp1: List[u32] = list.with_capacity(num_ctx * alpha)
-    list.fill(mut tmp1, num_ctx * alpha, 0u32)
     GreedySplitter(
         alpha: alpha,
         num_ctx: num_ctx,
         max_types: max_types,
         min_block: min_block,
         threshold: threshold,
-        target_block: min_block,
+        target_block: if splits {
+            min_block
+        } else {
+            0xffffffffffffffffu64
+        },
         block_size: 0,
         num_blocks: 0,
         num_types: 0,
@@ -422,22 +415,45 @@ fn gs_new(
         histos: take histos,
         last_ent0: take last_ent0,
         last_ent1: take last_ent1,
-        tmp0: take tmp0,
-        tmp1: take tmp1,
     )
 }
 
-fn gs_clear_slot(mut gs: GreedySplitter, slot: u64) noalloc {
-    let off = slot * gs.alpha
+// Clears the counts for the next block, unless no further block type may come.
+fn gs_clear_slot(mut gs: GreedySplitter) noalloc {
+    let off = gs.curr_ix * gs.alpha
     let n = gs.num_ctx * gs.alpha
     if off + n <= list.len(gs.histos) {
-        for i in 0u64 .. n {
-            gs.histos[off + i] = 0u32
+        list.fill_slice(mut gs.histos, off, n, 0u32)
+    }
+}
+
+fn counts_nothing(counts: List[u32], off: u64, len: u64) -> bool noalloc {
+    let mut any: Simd[u32, 8] = simd.splat(0u32)
+    let mut i: u64 = 0
+    while i < len {
+        any = any | list.lanes(counts, int.wrapping_add(off, i))
+        i = int.wrapping_add(i, 8)
+    }
+    simd.bitmask(simd.eq(any, simd.splat(0u32))) == 255
+}
+
+// Adds the block's counts to those of the block type at place to.
+fn gs_merge(mut gs: GreedySplitter, to: u64, counted: u64) noalloc {
+    for c in 0u64 .. gs.num_ctx {
+        if (counted >> c) & 1 != 0 {
+            add_counts(mut gs.histos, (to + c) * gs.alpha, (gs.curr_ix + c) * gs.alpha, gs.alpha)
         }
     }
 }
 
-fn gs_finish_block(mut gs: GreedySplitter, is_final: bool) {
+fn add_counts(mut counts: List[u32], to: u64, from: u64, len: u64) noalloc {
+    for i in 0u64 .. len {
+        let more = counts[int.wrapping_add(from, i)]
+        counts[int.wrapping_add(to, i)] += more
+    }
+}
+
+fn gs_finish_block(mut gs: GreedySplitter) {
     if gs.block_size < gs.min_block {
         gs.block_size = gs.min_block
     }
@@ -454,7 +470,7 @@ fn gs_finish_block(mut gs: GreedySplitter, is_final: bool) {
         gs.num_blocks = 1
         gs.num_types = 1
         gs.curr_ix = nc
-        gs_clear_slot(mut gs, gs.curr_ix)
+        gs_clear_slot(mut gs)
         gs.block_size = 0
         return
     }
@@ -466,20 +482,20 @@ fn gs_finish_block(mut gs: GreedySplitter, is_final: bool) {
     let mut cur_ents: Inline[f64, 16] = [0.0; 16]
     let mut comb_ent0: Inline[f64, 16] = [0.0; 16]
     let mut comb_ent1: Inline[f64, 16] = [0.0; 16]
+    // The contexts the block has literals in; the others stay as they are.
+    let mut counted: u64 = 0
     for c in 0u64 .. nc {
         let cur_off = (gs.curr_ix + c) * a
-        let l0_off = (gs.last_ix0 + c) * a
-        let l1_off = (gs.last_ix1 + c) * a
-        let t_off = c * a
-        let ce = bits_entropy(gs.histos, cur_off, a)
-        cur_ents[c] = ce
-        for k in 0u64 .. a {
-            let cv = gs.histos[cur_off + k]
-            gs.tmp0[t_off + k] = cv + gs.histos[l0_off + k]
-            gs.tmp1[t_off + k] = cv + gs.histos[l1_off + k]
+        comb_ent0[c] = gs.last_ent0[c]
+        comb_ent1[c] = gs.last_ent1[c]
+        if counts_nothing(gs.histos, cur_off, a) {
+            continue
         }
-        let e0 = bits_entropy(gs.tmp0, t_off, a)
-        let e1 = bits_entropy(gs.tmp1, t_off, a)
+        counted |= 1u64 << c
+        let ce = bits_entropy(gs.histos, cur_off, a)
+        let e0 = merged_entropy(gs.histos, cur_off, (gs.last_ix0 + c) * a, a)
+        let e1 = merged_entropy(gs.histos, cur_off, (gs.last_ix1 + c) * a, a)
+        cur_ents[c] = ce
         comb_ent0[c] = e0
         comb_ent1[c] = e1
         diff0 += e0 - ce - gs.last_ent0[c]
@@ -499,7 +515,7 @@ fn gs_finish_block(mut gs: GreedySplitter, is_final: bool) {
         gs.num_blocks += 1
         gs.num_types += 1
         gs.curr_ix += nc
-        gs_clear_slot(mut gs, gs.curr_ix)
+        gs_clear_slot(mut gs)
         gs.block_size = 0
         gs.merge_last = 0
         gs.target_block = gs.min_block
@@ -511,51 +527,178 @@ fn gs_finish_block(mut gs: GreedySplitter, is_final: bool) {
         let old0 = gs.last_ix0
         gs.last_ix0 = gs.last_ix1
         gs.last_ix1 = old0
+        gs_merge(mut gs, gs.last_ix0, counted)
         for c in 0u64 .. nc {
-            let dst_off = (gs.last_ix0 + c) * a
-            let t_off = c * a
-            for k in 0u64 .. a {
-                gs.histos[dst_off + k] = gs.tmp1[t_off + k]
-            }
             gs.last_ent1[c] = gs.last_ent0[c]
             gs.last_ent0[c] = comb_ent1[c]
         }
         gs.num_blocks += 1
         gs.block_size = 0
-        gs_clear_slot(mut gs, gs.curr_ix)
+        gs_clear_slot(mut gs)
         gs.merge_last = 0
         gs.target_block = gs.min_block
     } else {
         // Merge with last block type.
         gs.lengths[gs.num_blocks - 1] += int.truncate(gs.block_size)
+        gs_merge(mut gs, gs.last_ix0, counted)
         for c in 0u64 .. nc {
-            let dst_off = (gs.last_ix0 + c) * a
-            let t_off = c * a
-            for k in 0u64 .. a {
-                gs.histos[dst_off + k] = gs.tmp0[t_off + k]
-            }
             gs.last_ent0[c] = comb_ent0[c]
             if gs.num_types == 1 {
                 gs.last_ent1[c] = comb_ent0[c]
             }
         }
         gs.block_size = 0
-        gs_clear_slot(mut gs, gs.curr_ix)
+        gs_clear_slot(mut gs)
         gs.merge_last += 1
         if gs.merge_last > 1 {
             gs.target_block += gs.min_block
         }
     }
-    let _ = is_final
 }
 
-fn gs_add(mut gs: GreedySplitter, sym: u64, ctx: u64) {
-    let idx = (gs.curr_ix + ctx) * gs.alpha + sym
-    gs.histos[idx] += 1u32
-    gs.block_size += 1
+// Counts n more symbols of the block, which must not hold more than its target.
+fn gs_counted(mut gs: GreedySplitter, n: u64) {
+    gs.block_size = int.wrapping_add(gs.block_size, n)
     if gs.block_size == gs.target_block {
-        gs_finish_block(mut gs, false)
+        gs_finish_block(mut gs)
     }
+}
+
+fn split_commands(mut gs: GreedySplitter, cmds: List[u64]) {
+    let mut at: u64 = 0
+    while at < list.len(cmds) {
+        let n = order.min((list.len(cmds) - at) >> 1, gs.target_block - gs.block_size)
+        count_commands(mut gs.histos, gs.curr_ix * 704, cmds, at, at + (n << 1))
+        gs_counted(mut gs, n)
+        at += n << 1
+    }
+}
+
+fn count_commands(mut histos: List[u32], base: u64, cmds: List[u64], first: u64, end: u64) noalloc {
+    let mut at = first
+    while at < end {
+        histos[int.wrapping_add(base, command_of(cmds[at + 1]))] += 1u32
+        at = int.wrapping_add(at, 2)
+    }
+}
+
+fn split_distances(mut gs: GreedySplitter, cmds: List[u64]) {
+    let mut at: u64 = 0
+    while at < list.len(cmds) {
+        let (
+            next,
+            n,
+        ) = count_distances(
+            mut gs.histos,
+            gs.curr_ix << 6,
+            cmds,
+            at,
+            gs.target_block - gs.block_size,
+        )
+        gs_counted(mut gs, n)
+        at = next
+    }
+}
+
+// Counts the distances from the command at first on, at most most of them, and gives
+// the place after the last command read and how many there were.
+fn count_distances(
+    mut histos: List[u32],
+    base: u64,
+    cmds: List[u64],
+    first: u64,
+    most: u64,
+) -> (u64, u64) noalloc {
+    let mut at = first
+    let mut n: u64 = 0
+    while at < list.len(cmds) && n < most {
+        let w1 = cmds[at + 1]
+        if has_distance(cmds[at], w1) {
+            histos[int.wrapping_add(base, (w1 >> 48) & 0x3ff)] += 1u32
+            n = int.wrapping_add(n, 1)
+        }
+        at = int.wrapping_add(at, 2)
+    }
+    (at, n)
+}
+
+fn split_literals(
+    mut gs: GreedySplitter,
+    data: Bytes,
+    start: u64,
+    cmds: List[u64],
+    kinds: Inline[u64, 64],
+) {
+    let mut pos = start
+    let mut at: u64 = 0
+    while at < list.len(cmds) {
+        let w0 = cmds[at]
+        let stop = pos + (w0 & 0xffffffff)
+        while pos < stop {
+            let end = pos + order.min(stop - pos, gs.target_block - gs.block_size)
+            let base = gs.curr_ix << 8
+            if gs.num_ctx == 1 {
+                count_literals(mut gs.histos, base, data, pos, end)
+            } else {
+                count_literals_by_context(mut gs.histos, base, data, pos, end, kinds)
+            }
+            gs_counted(mut gs, end - pos)
+            pos = end
+        }
+        pos += w0 >> 32
+        at += 2
+    }
+}
+
+fn count_literals(mut histos: List[u32], base: u64, data: Bytes, first: u64, end: u64) noalloc {
+    for at in first .. end {
+        histos[int.wrapping_add(base, int.widen(data[at]))] += 1u32
+    }
+}
+
+fn count_literals_by_context(
+    mut histos: List[u32],
+    base: u64,
+    data: Bytes,
+    first: u64,
+    end: u64,
+    kinds: Inline[u64, 64],
+) noalloc {
+    let (mut near, mut far) = contexts_before(data, first)
+    for at in first .. end {
+        let b: u64 = int.widen(data[at])
+        let kind = kinds[((near >> 24) | (far >> 16)) & 63]
+        histos[int.wrapping_add(int.wrapping_add(base, kind), b)] += 1u32
+        far = near
+        near = literal_contexts(b)
+    }
+}
+
+// What the bytes one and two before a place give its context.
+fn contexts_before(data: Bytes, at: u64) -> (u64, u64) noalloc {
+    let near: u64 = if at >= 1 {
+        int.widen(data[at - 1])
+    } else {
+        0
+    }
+    let far: u64 = if at >= 2 {
+        int.widen(data[at - 2])
+    } else {
+        0
+    }
+    (literal_contexts(near), literal_contexts(far))
+}
+
+fn literal_contexts(b: u64) -> u64 noalloc {
+    int.widen(CONTEXTS[512 | (b & 255)])
+}
+
+fn command_of(w1: u64) -> u64 noalloc {
+    (w1 >> 32) & 0x3ff
+}
+
+fn has_distance(w0: u64, w1: u64) -> bool noalloc {
+    w0 >> 32 != 0 && command_of(w1) >= 128
 }
 
 type BlockEncState: send {
@@ -570,8 +713,7 @@ type BlockEncState: send {
     len_depths: Bytes,
     len_bits: List[u16],
     block_ix: u64,
-    block_len: u64,
-    entropy_ix: u64
+    block_len: u64
 }
 
 fn block_enc_init_and_store(
@@ -592,8 +734,6 @@ fn block_enc_init_and_store(
     list.fill(mut len_bits, 26, 0u16)
 
     store_var_len_uint8(num_types - 1, mut out, mut bw)
-    let mut last_t: u64 = 1
-    let mut second_t: u64 = 0
     if num_types > 1 {
         let mut type_histo: List[u32] = list.with_capacity(num_types + 2)
         list.fill(mut type_histo, num_types + 2, 0u32)
@@ -644,10 +784,7 @@ fn block_enc_init_and_store(
             mut out,
             mut bw,
         )
-        // Store first block length; advance type calculator for block 0.
-        let t0: u64 = int.widen(types[0])
-        second_t = last_t
-        last_t = t0
+        // The first block's length; its type is known.
         let l0: u64 = int.widen(lengths[0])
         let lc0 = block_length_prefix_code(l0)
         bw_write(mut out, mut bw, int.widen(len_depths[lc0]), int.widen(len_bits[lc0]))
@@ -663,19 +800,20 @@ fn block_enc_init_and_store(
         num_blocks: num_blocks,
         types: types,
         lengths: lengths,
-        last_type: last_t,
-        second_last_type: second_t,
+        last_type: 0,
+        second_last_type: 1,
         type_depths: take type_depths,
         type_bits: take type_bits,
         len_depths: take len_depths,
         len_bits: take len_bits,
         block_ix: 0,
         block_len: init_len,
-        entropy_ix: 0,
     )
 }
 
-fn block_enc_switch(mut be: BlockEncState, shift_bits: u64, mut out: Bytes, mut bw: BitWriter) {
+// Writes the change to the next block. The writer holds fewer than 8 bits.
+fn block_enc_switch(mut be: BlockEncState, mut out: Bytes, mut bw: BitWriter) {
+    bw_room(mut out, bw.pos, 32)
     be.block_ix += 1
     let t: u64 = int.widen(be.types[be.block_ix])
     let l: u64 = int.widen(be.lengths[be.block_ix])
@@ -688,159 +826,125 @@ fn block_enc_switch(mut be: BlockEncState, shift_bits: u64, mut out: Bytes, mut 
     }
     be.second_last_type = be.last_type
     be.last_type = t
-    bw_write(mut out, mut bw, int.widen(be.type_depths[tc]), int.widen(be.type_bits[tc]))
+    put_bits(mut out, mut bw, int.widen(be.type_depths[tc]), int.widen(be.type_bits[tc]))
     let lc = block_length_prefix_code(l)
-    bw_write(mut out, mut bw, int.widen(be.len_depths[lc]), int.widen(be.len_bits[lc]))
-    bw_write(mut out, mut bw, BLOCK_LEN_NBITS[lc], l - BLOCK_LEN_OFFSET[lc])
+    put_bits(mut out, mut bw, int.widen(be.len_depths[lc]), int.widen(be.len_bits[lc]))
+    put_bits(mut out, mut bw, BLOCK_LEN_NBITS[lc], l - BLOCK_LEN_OFFSET[lc])
     be.block_len = l
-    be.entropy_ix = t << shift_bits
 }
 
-fn store_metablock_trivial(
-    data: Bytes,
-    start: u64,
-    length: u64,
-    is_last: bool,
-    cmds: List[u64],
+// Writes the code of each of n alphabets, and gives for each symbol its code above 16
+// bits for the code's length.
+fn store_codes(
+    counts: List[u32],
+    alphabet: u64,
+    n: u64,
     mut out: Bytes,
     mut bw: BitWriter,
-) -> bool {
-    let saved_pos = bw.pos
-    let saved_acc = bw.acc
-    let saved_bits = bw.bits
-    let start_bit_pos = bw_bit_pos(bw)
-    let n_cmds = list.len(cmds) >> 1
-
-    let mut lit_histo: List[u32] = list.with_capacity(256)
-    list.fill(mut lit_histo, 256, 0u32)
-    let mut cmd_histo: List[u32] = list.with_capacity(704)
-    list.fill(mut cmd_histo, 704, 0u32)
-    let mut dist_histo: List[u32] = list.with_capacity(64)
-    list.fill(mut dist_histo, 64, 0u32)
-
-    let mut pos = start
-    for ci in 0u64 .. n_cmds {
-        let w0 = cmds[ci << 1]
-        let w1 = cmds[(ci << 1) + 1]
-        let ins = w0 & 0xffffffff
-        let cpy = w0 >> 32
-        let cp = (w1 >> 32) & 0x3ff
-        cmd_histo[cp] += 1u32
-        for _ in 0u64 .. ins {
-            let b: u64 = int.widen(data[pos])
-            lit_histo[b] += 1u32
-            pos += 1
-        }
-        pos += cpy
-        if cpy > 0 && cp >= 128 {
-            let dc = (w1 >> 48) & 0x3ff
-            dist_histo[dc] += 1u32
+) -> List[u32] {
+    let mut depths: Bytes = list.with_capacity(alphabet)
+    list.fill(mut depths, alphabet, 0u8)
+    let mut bits: List[u16] = list.with_capacity(alphabet)
+    list.fill(mut bits, alphabet, 0u16)
+    let mut codes: List[u32] = list.with_capacity(n * alphabet)
+    for i in 0u64 .. n {
+        list.fill_slice(mut depths, 0, alphabet, 0u8)
+        build_and_store_huffman_tree(
+            counts,
+            i * alphabet,
+            alphabet,
+            alphabet,
+            15,
+            mut depths,
+            0,
+            mut bits,
+            0,
+            mut out,
+            mut bw,
+        )
+        for k in 0u64 .. alphabet {
+            let code: u32 = int.widen(bits[k])
+            list.push(mut codes, (code << 16) | int.widen(depths[k]))
         }
     }
-
-    store_compressed_metablock_header(is_last, length, mut out, mut bw)
-    // NBLTYPES = 1 for L, I, D (3 bits), NPOSTFIX = 0 (2 bits), NDIRECT = 0 (4 bits),
-    // literal ctx mode = UTF8 (2 bits: 2), NTREESL = 1 (1 bit), NTREESD = 1 (1 bit).
-    bw_write(mut out, mut bw, 13, 2u64 << 9)
-
-    let mut lit_d: Bytes = list.with_capacity(256)
-    list.fill(mut lit_d, 256, 0u8)
-    let mut lit_b: List[u16] = list.with_capacity(256)
-    list.fill(mut lit_b, 256, 0u16)
-    let mut cmd_d: Bytes = list.with_capacity(704)
-    list.fill(mut cmd_d, 704, 0u8)
-    let mut cmd_b: List[u16] = list.with_capacity(704)
-    list.fill(mut cmd_b, 704, 0u16)
-    let mut dist_d: Bytes = list.with_capacity(64)
-    list.fill(mut dist_d, 64, 0u8)
-    let mut dist_b: List[u16] = list.with_capacity(64)
-    list.fill(mut dist_b, 64, 0u16)
-
-    build_and_store_huffman_tree(
-        lit_histo,
-        0,
-        256,
-        256,
-        15,
-        mut lit_d,
-        0,
-        mut lit_b,
-        0,
-        mut out,
-        mut bw,
-    )
-    build_and_store_huffman_tree(
-        cmd_histo,
-        0,
-        704,
-        704,
-        15,
-        mut cmd_d,
-        0,
-        mut cmd_b,
-        0,
-        mut out,
-        mut bw,
-    )
-    build_and_store_huffman_tree(
-        dist_histo,
-        0,
-        64,
-        64,
-        15,
-        mut dist_d,
-        0,
-        mut dist_b,
-        0,
-        mut out,
-        mut bw,
-    )
-
-    pos = start
-    for ci in 0u64 .. n_cmds {
-        let w0 = cmds[ci << 1]
-        let w1 = cmds[(ci << 1) + 1]
-        let ins = w0 & 0xffffffff
-        let cpy = w0 >> 32
-        let cp = (w1 >> 32) & 0x3ff
-        let clc = cmd_copy_len_code_of(w0, w1)
-        bw_write(mut out, mut bw, int.widen(cmd_d[cp]), int.widen(cmd_b[cp]))
-        store_command_extra(ins, clc, mut out, mut bw)
-        for _ in 0u64 .. ins {
-            let b: u64 = int.widen(data[pos])
-            bw_write(mut out, mut bw, int.widen(lit_d[b]), int.widen(lit_b[b]))
-            pos += 1
-        }
-        pos += cpy
-        if cpy > 0 && cp >= 128 {
-            let dp = w1 >> 48
-            let dc = dp & 0x3ff
-            let neb = dp >> 10
-            let ex = w1 & 0xffffffff
-            bw_write(mut out, mut bw, int.widen(dist_d[dc]), int.widen(dist_b[dc]))
-            bw_write(mut out, mut bw, neb, ex)
-        }
-    }
-    if is_last {
-        bw_align(mut out, mut bw)
-    }
-
-    if (bw_bit_pos(bw) - start_bit_pos) >> 3 > length + 4 {
-        bw.pos = saved_pos
-        bw.acc = saved_acc
-        bw.bits = saved_bits
-        store_uncompressed_metablock(is_last, data, start, length, mut out, mut bw)
-        return false
-    }
-    true
+    codes
 }
 
-fn store_metablock_greedy(
+// Writes the literals from first to end. There must be room for two bytes each and a
+// word.
+fn put_literals(
+    codes: List[u32],
+    base: u64,
+    data: Bytes,
+    first: u64,
+    end: u64,
+    mut out: Bytes,
+    mut bw: BitWriter,
+) noalloc {
+    let mut pos = bw.pos
+    let mut acc = bw.acc
+    let mut held = bw.bits
+    let mut at = first
+    while at < end {
+        // Three codes and what is left of the last byte fit a word.
+        let stop = smaller(end, int.wrapping_add(at, 3))
+        while at < stop {
+            let e: u64 = int.widen(codes[int.wrapping_add(base, int.widen(data[at]))])
+            acc |= int.wrapping_shl(e >> 16, int.truncate(held))
+            held = int.wrapping_add(held, e & 0xffff)
+            at = int.wrapping_add(at, 1)
+        }
+        list.set_word_le(mut out, pos, acc)
+        pos = int.wrapping_add(pos, held >> 3)
+        acc = int.wrapping_shr(acc, int.truncate(held & 56))
+        held &= 7
+    }
+    bw.pos = pos
+    bw.acc = acc
+    bw.bits = held
+}
+
+fn put_literals_by_context(
+    codes: List[u32],
+    base: u64,
+    data: Bytes,
+    first: u64,
+    end: u64,
+    kinds: Inline[u64, 64],
+    mut out: Bytes,
+    mut bw: BitWriter,
+) noalloc {
+    let mut pos = bw.pos
+    let mut acc = bw.acc
+    let mut held = bw.bits
+    let (mut near, mut far) = contexts_before(data, first)
+    let mut at = first
+    while at < end {
+        let stop = smaller(end, int.wrapping_add(at, 3))
+        while at < stop {
+            let b: u64 = int.widen(data[at])
+            let kind = kinds[((near >> 24) | (far >> 16)) & 63]
+            let e: u64 = int.widen(codes[int.wrapping_add(int.wrapping_add(base, kind), b)])
+            acc |= int.wrapping_shl(e >> 16, int.truncate(held))
+            held = int.wrapping_add(held, e & 0xffff)
+            far = near
+            near = literal_contexts(b)
+            at = int.wrapping_add(at, 1)
+        }
+        list.set_word_le(mut out, pos, acc)
+        pos = int.wrapping_add(pos, held >> 3)
+        acc = int.wrapping_shr(acc, int.truncate(held & 56))
+        held &= 7
+    }
+    bw.pos = pos
+    bw.acc = acc
+    bw.bits = held
+}
+
+fn store_metablock(
     data: Bytes,
     start: u64,
     length: u64,
-    prev1_in: u8,
-    prev2_in: u8,
     is_last: bool,
     quality: u8,
     size_hint: u64,
@@ -850,7 +954,8 @@ fn store_metablock_greedy(
     mut bw: BitWriter,
 ) -> bool {
     let n_cmds = list.len(cmds) >> 1
-    if !should_compress_general(data, start, length, num_literals, n_cmds) {
+    let splits = quality >= 4
+    if splits && !should_compress_general(data, start, length, num_literals, n_cmds) {
         store_uncompressed_metablock(is_last, data, start, length, mut out, mut bw)
         return false
     }
@@ -861,60 +966,23 @@ fn store_metablock_greedy(
     let start_bit_pos = bw_bit_pos(bw)
 
     let (num_ctx, map_kind) = decide_literal_context_map(data, start, length, quality, size_hint)
-
-    let mut lit_sp = gs_new(256, num_ctx, 512, 400.0, num_literals)
-    let mut cmd_sp = gs_new(704, 1, 1024, 500.0, n_cmds)
-    let mut dist_sp = gs_new(64, 1, 512, 100.0, n_cmds)
-
-    let ctx_lut = bytebuf.as_bytes(CONTEXT_LUT)
-    let mut pos = start
-    let mut prev1: u64 = int.widen(prev1_in)
-    let mut prev2: u64 = int.widen(prev2_in)
-    for ci in 0u64 .. n_cmds {
-        let w0 = cmds[ci << 1]
-        let w1 = cmds[(ci << 1) + 1]
-        let ins = w0 & 0xffffffff
-        let cpy = w0 >> 32
-        let cp = (w1 >> 32) & 0x3ff
-        gs_add(mut cmd_sp, cp, 0)
-        if num_ctx == 1 {
-            for _ in 0u64 .. ins {
-                let b: u64 = int.widen(data[pos])
-                gs_add(mut lit_sp, b, 0)
-                prev2 = prev1
-                prev1 = b
-                pos += 1
-            }
-        } else {
-            for _ in 0u64 .. ins {
-                let b: u64 = int.widen(data[pos])
-                let c1: u64 = int.widen(ctx_lut[1024 + prev1])
-                let c2: u64 = int.widen(ctx_lut[1280 + prev2])
-                let ctx6 = (c1 | c2) & 63
-                let c = static_ctx_lookup(map_kind, ctx6)
-                gs_add(mut lit_sp, b, c)
-                prev2 = prev1
-                prev1 = b
-                pos += 1
-            }
-        }
-        pos += cpy
-        if cpy > 0 {
-            prev1 = int.widen(data[pos - 1])
-            prev2 = if pos >= 2 {
-                int.widen(data[pos - 2])
-            } else {
-                0u64
-            }
-            if cp >= 128 {
-                let dc = (w1 >> 48) & 0x3ff
-                gs_add(mut dist_sp, dc, 0)
-            }
+    // Where the counts and codes of each context's literals start in their block type's.
+    let mut kinds: Inline[u64, 64] = [0; 64]
+    if num_ctx > 1 {
+        for k in 0u64 .. 64 {
+            kinds[k] = static_ctx_lookup(map_kind, k) << 8
         }
     }
-    gs_finish_block(mut lit_sp, true)
-    gs_finish_block(mut cmd_sp, true)
-    gs_finish_block(mut dist_sp, true)
+
+    let mut lit_sp = gs_new(256, num_ctx, 512, 400.0, splits, num_literals)
+    let mut cmd_sp = gs_new(704, 1, 1024, 500.0, splits, n_cmds)
+    let mut dist_sp = gs_new(64, 1, 512, 100.0, splits, n_cmds)
+    split_literals(mut lit_sp, data, start, cmds, kinds)
+    split_commands(mut cmd_sp, cmds)
+    split_distances(mut dist_sp, cmds)
+    gs_finish_block(mut lit_sp)
+    gs_finish_block(mut cmd_sp)
+    gs_finish_block(mut dist_sp)
 
     let GreedySplitter(
         num_types: lit_nt,
@@ -939,18 +1007,18 @@ fn store_metablock_greedy(
     ) = take dist_sp
 
     let lit_ntrees = lit_nt * num_ctx
-    let cmd_ntrees = cmd_nt
-    let dist_ntrees = dist_nt
 
     // Optimize histograms for RLE Huffman tree headers (quality >= 4).
-    for i in 0u64 .. lit_ntrees {
-        optimize_huffman_counts_for_rle(mut lit_histos, i * 256, 256)
-    }
-    for i in 0u64 .. cmd_ntrees {
-        optimize_huffman_counts_for_rle(mut cmd_histos, i * 704, 704)
-    }
-    for i in 0u64 .. dist_ntrees {
-        optimize_huffman_counts_for_rle(mut dist_histos, i * 64, 64)
+    if splits {
+        for i in 0u64 .. lit_ntrees {
+            optimize_huffman_counts_for_rle(mut lit_histos, i * 256, 256)
+        }
+        for i in 0u64 .. cmd_nt {
+            optimize_huffman_counts_for_rle(mut cmd_histos, i * 704, 704)
+        }
+        for i in 0u64 .. dist_nt {
+            optimize_huffman_counts_for_rle(mut dist_histos, i * 64, 64)
+        }
     }
 
     // Write metablock header + block split tables.
@@ -985,159 +1053,87 @@ fn store_metablock_greedy(
     }
 
     // Literal context map.
-    let mut lit_ctx_map: Bytes = list.new()
     if num_ctx == 1 {
         store_trivial_context_map(lit_nt, 6, mut out, mut bw)
     } else {
         let map_size = lit_nt << 6
         let mut cm: Bytes = list.with_capacity(map_size)
         for t in 0u64 .. lit_nt {
-            let base = t * num_ctx
             for k in 0u64 .. 64 {
-                list.push(mut cm, int.truncate(base + static_ctx_lookup(map_kind, k)))
+                list.push(mut cm, int.truncate(t * num_ctx + (kinds[k] >> 8)))
             }
         }
         encode_context_map(cm, map_size, lit_ntrees, mut out, mut bw)
-        lit_ctx_map = take cm
     }
 
     // Distance context map (trivial: 1 histogram per distance block type).
     store_trivial_context_map(dist_nt, 2, mut out, mut bw)
 
-    // Build and store Huffman trees for literals, commands, and distances.
-    let mut lit_d: Bytes = list.with_capacity(lit_ntrees * 256)
-    list.fill(mut lit_d, lit_ntrees * 256, 0u8)
-    let mut lit_b: List[u16] = list.with_capacity(lit_ntrees * 256)
-    list.fill(mut lit_b, lit_ntrees * 256, 0u16)
-    for i in 0u64 .. lit_ntrees {
-        build_and_store_huffman_tree(
-            lit_histos,
-            i * 256,
-            256,
-            256,
-            15,
-            mut lit_d,
-            i * 256,
-            mut lit_b,
-            i * 256,
-            mut out,
-            mut bw,
-        )
-    }
+    let lit_codes = store_codes(lit_histos, 256, lit_ntrees, mut out, mut bw)
+    let cmd_codes = store_codes(cmd_histos, 704, cmd_nt, mut out, mut bw)
+    let dist_codes = store_codes(dist_histos, 64, dist_nt, mut out, mut bw)
 
-    let mut cmd_d: Bytes = list.with_capacity(cmd_ntrees * 704)
-    list.fill(mut cmd_d, cmd_ntrees * 704, 0u8)
-    let mut cmd_b: List[u16] = list.with_capacity(cmd_ntrees * 704)
-    list.fill(mut cmd_b, cmd_ntrees * 704, 0u16)
-    for i in 0u64 .. cmd_ntrees {
-        build_and_store_huffman_tree(
-            cmd_histos,
-            i * 704,
-            704,
-            704,
-            15,
-            mut cmd_d,
-            i * 704,
-            mut cmd_b,
-            i * 704,
-            mut out,
-            mut bw,
-        )
-    }
-
-    let mut dist_d: Bytes = list.with_capacity(dist_ntrees * 64)
-    list.fill(mut dist_d, dist_ntrees * 64, 0u8)
-    let mut dist_b: List[u16] = list.with_capacity(dist_ntrees * 64)
-    list.fill(mut dist_b, dist_ntrees * 64, 0u16)
-    for i in 0u64 .. dist_ntrees {
-        build_and_store_huffman_tree(
-            dist_histos,
-            i * 64,
-            64,
-            64,
-            15,
-            mut dist_d,
-            i * 64,
-            mut dist_b,
-            i * 64,
-            mut out,
-            mut bw,
-        )
-    }
-
-    // Emit command stream!
-    pos = start
-    prev1 = int.widen(prev1_in)
-    prev2 = int.widen(prev2_in)
-    for ci in 0u64 .. n_cmds {
-        let w0 = cmds[ci << 1]
-        let w1 = cmds[(ci << 1) + 1]
-        let ins = w0 & 0xffffffff
-        let cpy = w0 >> 32
-        let cp = (w1 >> 32) & 0x3ff
-        let clc = cmd_copy_len_code_of(w0, w1)
-
+    // The writer may hold up to 63 bits; from here on it holds fewer than 8.
+    bw_room(mut out, bw.pos, 16)
+    put_bits(mut out, mut bw, 0, 0)
+    let mut pos = start
+    let mut at: u64 = 0
+    while at < list.len(cmds) {
+        let w0 = cmds[at]
+        let w1 = cmds[at + 1]
+        at += 2
+        let insert_len = w0 & 0xffffffff
+        let cmd = command_of(w1)
         if cmd_enc.block_len == 0 {
-            block_enc_switch(mut cmd_enc, 0, mut out, mut bw)
+            block_enc_switch(mut cmd_enc, mut out, mut bw)
         }
         cmd_enc.block_len -= 1
-        let c_idx = cmd_enc.entropy_ix * 704 + cp
-        bw_write(mut out, mut bw, int.widen(cmd_d[c_idx]), int.widen(cmd_b[c_idx]))
-        store_command_extra(ins, clc, mut out, mut bw)
-
-        if num_ctx == 1 {
-            for _ in 0u64 .. ins {
-                if lit_enc.block_len == 0 {
-                    block_enc_switch(mut lit_enc, 0, mut out, mut bw)
-                }
-                lit_enc.block_len -= 1
-                let b: u64 = int.widen(data[pos])
-                let l_idx = (lit_enc.entropy_ix << 8) + b
-                bw_write(mut out, mut bw, int.widen(lit_d[l_idx]), int.widen(lit_b[l_idx]))
-                pos += 1
-            }
+        // For the command, its literals at 15 bits each, its distance, and a word.
+        bw_room(mut out, bw.pos, (insert_len << 1) + 32)
+        let parts = COMMANDS[cmd]
+        let code: u64 = int.widen(cmd_codes[cmd_enc.last_type * 704 + cmd])
+        let depth = code & 0xffff
+        let insert_extra = insert_len - ((parts >> 32) & 0xffff)
+        let copy_extra = cmd_copy_len_code_of(w0, w1) - (parts >> 48)
+        let extra = insert_extra | int.wrapping_shl(copy_extra, int.truncate(parts & 63))
+        let extra_bits = (parts >> 16) & 63
+        if depth + extra_bits <= 56 {
+            let all = (code >> 16) | int.wrapping_shl(extra, int.truncate(depth))
+            put_bits(mut out, mut bw, depth + extra_bits, all)
         } else {
-            for _ in 0u64 .. ins {
-                if lit_enc.block_len == 0 {
-                    block_enc_switch(mut lit_enc, 6, mut out, mut bw)
-                }
-                lit_enc.block_len -= 1
-                let b: u64 = int.widen(data[pos])
-                let c1: u64 = int.widen(ctx_lut[1024 + prev1])
-                let c2: u64 = int.widen(ctx_lut[1280 + prev2])
-                let ctx6 = (c1 | c2) & 63
-                let h_ix: u64 = int.widen(lit_ctx_map[lit_enc.entropy_ix + ctx6])
-                let l_idx = (h_ix << 8) + b
-                bw_write(mut out, mut bw, int.widen(lit_d[l_idx]), int.widen(lit_b[l_idx]))
-                prev2 = prev1
-                prev1 = b
-                pos += 1
-            }
+            put_bits(mut out, mut bw, depth, code >> 16)
+            put_bits(mut out, mut bw, extra_bits, extra)
         }
 
-        pos += cpy
-        if cpy > 0 {
-            if num_ctx > 1 {
-                prev1 = int.widen(data[pos - 1])
-                prev2 = if pos >= 2 {
-                    int.widen(data[pos - 2])
-                } else {
-                    0u64
-                }
+        let stop = pos + insert_len
+        while pos < stop {
+            if lit_enc.block_len == 0 {
+                block_enc_switch(mut lit_enc, mut out, mut bw)
+                bw_room(mut out, bw.pos, ((stop - pos) << 1) + 32)
             }
-            if cp >= 128 {
-                if dist_enc.block_len == 0 {
-                    block_enc_switch(mut dist_enc, 0, mut out, mut bw)
-                }
-                dist_enc.block_len -= 1
-                let dp = w1 >> 48
-                let dc = dp & 0x3ff
-                let neb = dp >> 10
-                let ex = w1 & 0xffffffff
-                let d_idx = (dist_enc.entropy_ix << 6) + dc
-                bw_write(mut out, mut bw, int.widen(dist_d[d_idx]), int.widen(dist_b[d_idx]))
-                bw_write(mut out, mut bw, neb, ex)
+            let end = pos + order.min(stop - pos, lit_enc.block_len)
+            lit_enc.block_len -= end - pos
+            let base = (lit_enc.last_type * num_ctx) << 8
+            if num_ctx == 1 {
+                put_literals(lit_codes, base, data, pos, end, mut out, mut bw)
+            } else {
+                put_literals_by_context(lit_codes, base, data, pos, end, kinds, mut out, mut bw)
             }
+            pos = end
+        }
+        pos += w0 >> 32
+
+        if has_distance(w0, w1) {
+            if dist_enc.block_len == 0 {
+                block_enc_switch(mut dist_enc, mut out, mut bw)
+                bw_room(mut out, bw.pos, 16)
+            }
+            dist_enc.block_len -= 1
+            let prefix = w1 >> 48
+            let code: u64 = int.widen(dist_codes[(dist_enc.last_type << 6) + (prefix & 0x3ff)])
+            let depth = code & 0xffff
+            let all = (code >> 16) | int.wrapping_shl(w1 & 0xffffffff, int.truncate(depth))
+            put_bits(mut out, mut bw, depth + (prefix >> 10), all)
         }
     }
 
