@@ -1060,10 +1060,16 @@ fn decode_wide(
     let size_last = size - 32
     let far = end - 64
     let size_far = size - 64
-    while at <= in_last && pos <= size_last && pos <= last {
+    if last > size_last || far > size_far {
+        return Cursor(at: at, pos: pos)
+    }
+    while at <= in_last {
         let token: u64 = int.widen(src[at])
         let mut next = int.wrapping_add(at, 1)
         let mut to = int.wrapping_add(pos, token >> 4)
+        if to > last {
+            break
+        }
         if token < 0xf0 {
             let v: Simd[u8, 16] = list.lanes(src, next)
             list.set_lanes(mut out, pos, v)
@@ -1087,7 +1093,7 @@ fn decode_wide(
             }
             to = int.wrapping_add(pos, literals)
             let tail = int.wrapping_add(next, literals)
-            if tail > in_far || to > size_far || to > far || literals > LONG {
+            if tail > in_far || to > far || literals > LONG {
                 break
             }
             let v: Simd[u8, 16] = list.lanes(src, next)
@@ -1110,7 +1116,7 @@ fn decode_wide(
         let distance: u64 = int.widen(word)
         next = int.wrapping_add(next, 2)
         let from = int.wrapping_sub(to, distance)
-        if from < low || from > size_last {
+        if from < low || from > last {
             break
         }
         let mut length = int.wrapping_add(token & 15, 4)
@@ -1126,7 +1132,7 @@ fn decode_wide(
                 at = next
                 continue
             }
-            if to > size_far || to > far {
+            if to > far {
                 break
             }
         } else {
@@ -1142,7 +1148,7 @@ fn decode_wide(
                 }
             }
             let after = int.wrapping_add(to, length)
-            if after > size_far || after > far || length > LONG {
+            if after > far || length > LONG {
                 break
             }
             if distance >= 16 {
