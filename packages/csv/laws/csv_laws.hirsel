@@ -285,6 +285,20 @@ fn writer_round_trip_holds() -> bool {
         && round_trip(tab_rows(), dialect(9, true))
 }
 
+@test
+fn writer_quotes_only_field_bytes_and_doubles_each_quote_once() {
+    let d = dialect(0, false)
+    let mut plain = string.new()
+    for _ in 0u64 .. 65 {
+        string.push_char(mut plain, 'x')
+        let row: List[String] = [clone(plain), "\(plain)\0", "\(plain)\"\"é\"", "\n\(plain)"]
+        let table: List[List[String]] = [take row]
+        let expected = "\(plain)\0\"\(plain)\0\"\0\"\(plain)\"\"\"\"é\"\"\"\0\"\n\(plain)\"\n"
+        assert(write_is(table, d, expected))
+        check_flat_write(table, d, string.as_bytes(expected))
+    }
+}
+
 // C2. CPython v3.12.3 Modules/_csv.c:672-865, parse_process_char and parse_reset.
 // Recorded from CPython 3.12 `csv.reader(..., strict=True)`.
 // Mutants: skip empty lines or normalize CRLF in a quoted field.

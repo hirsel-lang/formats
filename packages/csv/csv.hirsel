@@ -77,8 +77,8 @@ type CandidateScore {
 pub opaque type Writer {
     d: Dialect,
     mark: char,
-    fields: u64,
-    empty_first: bool
+    started: bool,
+    single_empty: bool
 }
 
 fn check_delimiter(d: Dialect) {
@@ -291,35 +291,7 @@ fn push_quoted(mut out: String, value: String, max: u64) -> bool {
 pub fn writer(d: Dialect) -> Writer {
     check_delimiter(d)
     let code: u32 = int.widen(d.delimiter)
-    Writer(d, mark: option.unwrap(char.from_u32(code)), fields: 0, empty_first: false)
-}
-
-// Whether a value of 1 to 16 bytes holds a delimiter, quote, CR or LF.
-fn short_special(b: Bytes, delimiter: u8) -> bool noalloc {
-    let n = list.len(b)
-    let mut head = 0u64
-    let mut tail = 0u64
-    if n >= 8 {
-        head = list.word_le(b, 0)
-        tail = list.word_le(b, n - 8)
-    } else if n >= 4 {
-        let first: u32 = list.word_le(b, 0)
-        let last: u32 = list.word_le(b, n - 4)
-        head = int.widen(first)
-        tail = int.widen(last)
-    } else {
-        head = int.widen(b[0])
-        tail = int.widen(b[n / 2]) | (int.widen(b[n - 1]) << 8)
-    }
-    // Lanes no byte reaches are zero, which is none of the four.
-    let pair: Simd[u64, 2] = simd.from([head, tail])
-    let v: Simd[u8, 16] = simd.cast(pair)
-    simd.any(
-        simd.eq(v, simd.splat(delimiter))
-            | simd.eq(v, simd.splat(b'"'))
-            | simd.eq(v, simd.splat(13))
-            | simd.eq(v, simd.splat(10)),
-    )
+    Writer(d, mark: option.unwrap(char.from_u32(code)), started: false, single_empty: false)
 }
 
 /// Appends a delimiter after the first field, then value. Quotes fields
@@ -329,37 +301,116 @@ fn short_special(b: Bytes, delimiter: u8) -> bool noalloc {
 pub fn field(mut w: Writer, mut out: String, value: String) {
     let b = string.as_bytes(value)
     let n = list.len(b)
-    if w.fields == 0 {
-        w.empty_first = n == 0
-    } else {
+    if w.started {
         string.push_char(mut out, w.mark)
-    }
-    // The writer only distinguishes zero, one and multiple fields.
-    if w.fields < 2 {
-        w.fields += 1
+        w.single_empty = false
+    } else {
+        w.started = true
+        w.single_empty = n == 0
     }
     if n == 0 {
         return
     }
-    let quoted = if n <= 16 {
-        short_special(b, w.d.delimiter)
-    } else {
-        list.find_byte4(b, 0, n, w.d.delimiter, b'"', 13, 10) != None
-    }
-    if !quoted {
-        string.push(mut out, value)
+    if n >= 16 {
+        long_field(mut out, value, w.d.delimiter)
         return
     }
-    string.push_char(mut out, '"')
-    // Each run ends with a quote and the next starts with that same quote.
-    let mut at = 0u64
-    let mut from = 0u64
-    while let Some(quote) = list.find_byte(b, from, n, b'"') {
-        string.push(mut out, string.slice(value, at, quote + 1))
-        at = quote
-        from = quote + 1
+    let mut head = 0u64
+    let mut tail = 0u64
+    // Count only loaded bytes. Padding would match a NUL delimiter.
+    let mut active = 0xffffu64
+    let mut offset = 0u64
+    if n >= 8 {
+        offset = n - 8
+        head = list.word_le(b, 0)
+        tail = list.word_le(b, offset)
+    } else if n >= 4 {
+        offset = n - 4
+        let first: u32 = list.word_le(b, 0)
+        let last: u32 = list.word_le(b, offset)
+        active = 0x0f0f
+        head = int.widen(first)
+        tail = int.widen(last)
+    } else {
+        offset = n - 1
+        active = if n == 1 {
+            0x0101
+        } else {
+            0x0103
+        }
+        head = int.widen(b[0]) | (int.widen(b[n / 2]) << 8)
+        tail = int.widen(b[offset])
     }
-    string.push(mut out, string.slice(value, at, n))
+    let pair: Simd[u64, 2] = simd.from([head, tail])
+    let v: Simd[u8, 16] = simd.cast(pair)
+    let quotes = simd.eq(v, simd.splat(b'"'))
+    let special = simd.bitmask(
+        simd.eq(v, simd.splat(w.d.delimiter))
+            | quotes
+            | simd.eq(v, simd.splat(13))
+            | simd.eq(v, simd.splat(10)),
+    )
+    if special & active == 0 {
+        string.push(mut out, value)
+    } else {
+        // The two words may overlap. Merge quote positions before doubling.
+        let mask = simd.bitmask(quotes) & active
+        quoted_field(mut out, value, 0, (mask & 0xff) | ((mask >> 8) << offset))
+    }
+}
+
+fn long_field(mut out: String, value: String, delimiter: u8) {
+    let b = string.as_bytes(value)
+    let n = list.len(b)
+    let mut at = 0u64
+    loop {
+        let v: Simd[u8, 32] = if n >= 32 {
+            list.lanes(b, at)
+        } else {
+            simd.join(list.lanes(b, 0), list.lanes(b, n - 16))
+        }
+        if special_lanes(v, simd.splat(delimiter)) != 0 {
+            let quotes = simd.bitmask(simd.eq(v, simd.splat(b'"')))
+            let mask = if n >= 32 {
+                quotes
+            } else {
+                (quotes & 0xffff) | ((quotes >> 16) << (n - 16))
+            }
+            quoted_field(mut out, value, at, mask)
+            return
+        }
+        if n - at <= 32 {
+            string.push(mut out, value)
+            return
+        }
+        at = order.min(at + 32, n - 32)
+    }
+}
+
+fn quoted_field(mut out: String, value: String, block: u64, quotes: u64) {
+    string.push_char(mut out, '"')
+    let b = string.as_bytes(value)
+    let n = list.len(b)
+    let mut start = 0u64
+    let mut at = block
+    let mut mask = quotes
+    loop {
+        // Overlap consecutive runs at the quote to write it twice.
+        while mask != 0 {
+            let quote = at + int.widen(int.trailing_zeros(mask))
+            string.push(mut out, string.slice(value, start, quote + 1))
+            start = quote
+            mask &= mask - 1
+        }
+        if n - at <= 32 {
+            break
+        }
+        at += 32
+        let base = order.min(at, n - 32)
+        let v: Simd[u8, 32] = list.lanes(b, base)
+        mask = simd.bitmask(simd.eq(v, simd.splat(b'"'))) >> (at - base)
+    }
+    string.push(mut out, string.slice(value, start, n))
     string.push_char(mut out, '"')
 }
 
@@ -369,7 +420,7 @@ pub fn field(mut w: Writer, mut out: String, value: String) {
 /// Alloc: GROWTH of out. Cost: O(1) excluding growth.
 /// Ex: `csv.end(mut w, mut out)`.
 pub fn end(mut w: Writer, mut out: String) {
-    let single_empty = w.fields == 1 && w.empty_first
+    let single_empty = w.single_empty
     if w.d.crlf {
         string.push(
             mut out,
@@ -389,8 +440,8 @@ pub fn end(mut w: Writer, mut out: String) {
             },
         )
     }
-    w.fields = 0
-    w.empty_first = false
+    w.started = false
+    w.single_empty = false
 }
 
 type ColFreq {
