@@ -156,11 +156,11 @@ fn put_last(src: Bytes, anchor: u64, mut out: Bytes, first: u64) -> Result[u64, 
 fn slot[K: integer](_kind: K, word: u64) -> u64 noalloc {
     if bytes[K] == 4 {
         // The prime 889523592379 times 2 to the 24 drops the upper three bytes.
-        (int.wrapping_mul(word, 14923729446438436864) >> 50) & 0x3ffc
+        (int.wrapping_mul(word, 14923729446438436864) >> 52) << 2
     } else {
         let low: u32 = int.truncate(word)
-        let h: u64 = int.widen(int.wrapping_mul(low, PRIME) >> 18)
-        h & 0x3ffe
+        let h: u64 = int.widen(int.wrapping_mul(low, PRIME) >> 19)
+        h << 1
     }
 }
 
@@ -187,6 +187,62 @@ type Scan {
     op: u64,
 }
 
+// The next match from first.at on, for buffers too small for whole lanes.
+fn seek[K: integer](
+    src: Bytes,
+    base: u64,
+    kind: K,
+    mut table: Inline[u8, 16384],
+    first: Scan,
+) -> Scan noalloc {
+    let mut at = first.at
+    let anchor = first.anchor
+    let op = first.op
+    let n = list.len(src)
+    if n < 13 || at >= n - 11 {
+        return Scan(at: at, from: at, anchor: anchor, op: op)
+    }
+    let stop = n - 11
+    let mut tries: u64 = 64
+    let mut ahead = int.wrapping_add(at, 1)
+    let mut from: u64 = 0
+    let mut word: u64 = list.word_le(src, at)
+    loop {
+        if ahead > stop {
+            return Scan(at: at, from: at, anchor: anchor, op: op)
+        }
+        let here = if bytes[K] == 4 {
+            int.wrapping_add(at, base)
+        } else {
+            at
+        }
+        let stored = swap(kind, mut table, slot(kind, word), here)
+        let following: u64 = list.word_le(src, ahead)
+        if bytes[K] != 4 || int.wrapping_sub(here, stored) <= MAX_DISTANCE {
+            from = if bytes[K] == 4 {
+                int.wrapping_sub(stored, base)
+            } else {
+                stored
+            }
+            let old: u32 = list.word_le(src, from)
+            if old == int.truncate(word) {
+                break
+            }
+        }
+        word = following
+        at = ahead
+        ahead = int.wrapping_add(ahead, tries >> 6)
+        tries = int.wrapping_add(tries, 1)
+    }
+    while at > anchor
+        && from > 0
+        && src[int.wrapping_sub(at, 1)] == src[int.wrapping_sub(from, 1)] {
+        at = int.wrapping_sub(at, 1)
+        from = int.wrapping_sub(from, 1)
+    }
+    Scan(at: at, from: from, anchor: anchor, op: op)
+}
+
 // Searches from first.at and writes sequences in whole lanes. It stops at a
 // sequence that is long or near the end of either buffer. Without a call the
 // length of out stays known, so few checks remain.
@@ -203,9 +259,11 @@ fn scan[K: integer](
     let mut op = first.op
     let n = list.len(src)
     let size = list.len(out)
-    if n < 13 {
-        return first
+    if n < 21 || size < 64 {
+        return seek(src, base, kind, mut table, first)
     }
+    let size_last = size - 64
+    let lane_last = n - 21
     let stop = n - 11
     let limit = n - 5
     while at < stop {
@@ -246,25 +304,51 @@ fn scan[K: integer](
             at = int.wrapping_sub(at, 1)
             from = int.wrapping_sub(from, 1)
         }
+        let literals = int.wrapping_sub(at, anchor)
+        if literals > LONG || op > size_last || at > lane_last {
+            return Scan(at: at, from: from, anchor: anchor, op: op)
+        }
+        let mut to = int.wrapping_add(op, 1)
+        let mut token: u64 = 0xf0
+        let v: Simd[u8, 16] = list.lanes(src, anchor)
+        if literals < 15 {
+            list.set_lanes(mut out, to, v)
+            token = literals << 4
+        } else {
+            if int.wrapping_add(op, literals) > size_last {
+                return Scan(at: at, from: from, anchor: anchor, op: op)
+            }
+            let mut rest = int.wrapping_sub(literals, 15)
+            while rest >= 255 {
+                out[to] = 255
+                to = int.wrapping_add(to, 1)
+                rest = int.wrapping_sub(rest, 255)
+            }
+            out[to] = int.truncate(rest)
+            to = int.wrapping_add(to, 1)
+            list.set_lanes(mut out, to, v)
+            let mut i: u64 = 16
+            while i < literals {
+                let w: Simd[u8, 16] = list.lanes(src, int.wrapping_add(anchor, i))
+                list.set_lanes(mut out, int.wrapping_add(to, i), w)
+                i = int.wrapping_add(i, 16)
+            }
+        }
+        to = int.wrapping_add(to, literals)
+        // Matches that follow each other directly have no literals between.
         loop {
-            let literals = int.wrapping_sub(at, anchor)
-            if size < 64 || n < 21 || literals > LONG {
-                return Scan(at: at, from: from, anchor: anchor, op: op)
-            }
-            let size_last = size - 64
-            let lane_last = n - 21
-            if op > size_last || at > lane_last {
-                return Scan(at: at, from: from, anchor: anchor, op: op)
-            }
-            let d: u16 = int.truncate(int.wrapping_sub(at, from))
-            let mut code: u64 = 0
+            // From here on only a and b say where the match is: b - a is its
+            // distance, so the exits below need no further live position.
             let mut a = int.wrapping_add(from, 4)
+            let d: u16 = int.truncate(int.wrapping_sub(at, from))
+            list.set_word_le(mut out, to, d)
+            to = int.wrapping_add(to, 2)
             let mut b = int.wrapping_add(at, 4)
             let x: u64 = list.word_le(src, a)
             let y: u64 = list.word_le(src, b)
             let diff = x ^ y
             if diff != 0 {
-                code = int.widen(int.trailing_zeros(diff)) >> 3
+                b = int.wrapping_add(b, int.widen(int.trailing_zeros(diff)) >> 3)
             } else {
                 let mut same: u32 = 0xffff
                 a = int.wrapping_add(a, 8)
@@ -281,61 +365,42 @@ fn scan[K: integer](
                     b = int.wrapping_add(b, 16)
                 }
                 if same != 0xffff {
-                    b = int.wrapping_add(b, int.widen(int.trailing_zeros(same ^ 0xffff)))
+                    let run: u64 = int.widen(int.trailing_zeros(same ^ 0xffff))
+                    a = int.wrapping_add(a, run)
+                    b = int.wrapping_add(b, run)
                 } else if b <= lane_last {
-                    return Scan(at: at, from: from, anchor: anchor, op: op)
+                    return Scan(
+                        at: at,
+                        from: int.wrapping_sub(at, int.wrapping_sub(b, a)),
+                        anchor: anchor,
+                        op: op,
+                    )
                 } else {
                     while b < limit && src[a] == src[b] {
                         a = int.wrapping_add(a, 1)
                         b = int.wrapping_add(b, 1)
                     }
                 }
-                code = int.wrapping_sub(int.wrapping_sub(b, at), 4)
-                if code >= 270 {
-                    return Scan(at: at, from: from, anchor: anchor, op: op)
+                if int.wrapping_sub(b, at) >= 274 {
+                    return Scan(
+                        at: at,
+                        from: int.wrapping_sub(at, int.wrapping_sub(b, a)),
+                        anchor: anchor,
+                        op: op,
+                    )
                 }
             }
-            let mut to = int.wrapping_add(op, 1)
-            let v: Simd[u8, 16] = list.lanes(src, anchor)
-            if literals < 15 {
-                list.set_lanes(mut out, to, v)
-                let low = if code < 15 {
-                    code
-                } else {
-                    15
-                }
-                out[op] = int.truncate((literals << 4) | low)
+            let code = int.wrapping_sub(int.wrapping_sub(b, at), 4)
+            if code < 15 {
+                out[op] = int.truncate(token | code)
+                op = to
             } else {
-                let last = int.wrapping_add(op, literals)
-                if last > size_last {
-                    return Scan(at: at, from: from, anchor: anchor, op: op)
-                }
-                out[op] = int.truncate(0xf0 | order.min(code, 15))
-                let mut rest = int.wrapping_sub(literals, 15)
-                while rest >= 255 {
-                    out[to] = 255
-                    to = int.wrapping_add(to, 1)
-                    rest = int.wrapping_sub(rest, 255)
-                }
-                out[to] = int.truncate(rest)
-                to = int.wrapping_add(to, 1)
-                list.set_lanes(mut out, to, v)
-                let mut i: u64 = 16
-                while i < literals {
-                    let w: Simd[u8, 16] = list.lanes(src, int.wrapping_add(anchor, i))
-                    list.set_lanes(mut out, int.wrapping_add(to, i), w)
-                    i = int.wrapping_add(i, 16)
-                }
+                out[op] = int.truncate(token | 15)
+                out[to] = int.truncate(int.wrapping_sub(code, 15))
+                op = int.wrapping_add(to, 1)
             }
-            to = int.wrapping_add(to, literals)
-            list.set_word_le(mut out, to, d)
-            op = int.wrapping_add(to, 2)
-            if code >= 15 {
-                out[op] = int.truncate(int.wrapping_sub(code, 15))
-                op = int.wrapping_add(op, 1)
-            }
-            at = int.wrapping_add(at, int.wrapping_add(code, 4))
-            anchor = at
+            at = b
+            anchor = b
             if at >= stop {
                 return Scan(at: at, from: at, anchor: anchor, op: op)
             }
@@ -360,6 +425,11 @@ fn scan[K: integer](
             if old != int.truncate(word) {
                 break
             }
+            if op > size_last || at > lane_last {
+                return Scan(at: at, from: from, anchor: anchor, op: op)
+            }
+            to = int.wrapping_add(op, 1)
+            token = 0
         }
         at = int.wrapping_add(at, 1)
     }
