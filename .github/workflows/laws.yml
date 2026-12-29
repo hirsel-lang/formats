@@ -34,6 +34,7 @@ jobs:
         packages/ini
         packages/json_value
         packages/jsonl
+        packages/lz4
         packages/plist
         packages/rrule
         packages/scan
@@ -62,6 +63,7 @@ jobs:
         packages/ini
         packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite
         packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite
+        packages/lz4
         packages/plist
         packages/rrule
         packages/scan
@@ -178,6 +180,11 @@ jobs:
         hirsel.ai/jsonl@1/laws/json_test_suite_at_every_split
         hirsel.ai/jsonl@1/laws/json_test_suite_records_share_a_stream
         hirsel.ai/jsonl@1/laws/physical_lines_and_blank_policy
+        hirsel.ai/lz4@1/blocks/a_refused_block_ends_the_stream
+        hirsel.ai/lz4@1/blocks/damaged_blocks_get_the_reference_verdict
+        hirsel.ai/lz4@1/blocks/dependent_blocks_match_the_reference
+        hirsel.ai/lz4@1/blocks/encoders_emit_the_reference_bytes
+        hirsel.ai/lz4@1/blocks/refusals_name_the_fault
         hirsel.ai/plist@1/laws/adversarial_bombs_cycles_depth_and_edge_scalars
         hirsel.ai/plist@1/laws/archive_and_unicode
         hirsel.ai/plist@1/laws/corrupt_tables_and_payloads
@@ -275,7 +282,7 @@ jobs:
         hirsel.ai/xml@2/tests/wide_attribute_order_and_charges
         hirsel.ai/xml@2/tests/wide_expanded_names_and_charges
         hirsel.ai/yaml@1/laws/quoted_character_ranges_and_byte_offsets
-      floors: '{"packages/brotli": 11, "packages/cbor": 14, "packages/csv": 25, "packages/dotenv": 9, "packages/fasta": 9, "packages/ids": 8, "packages/ini": 8, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 13, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 7, "packages/plist": 9, "packages/rrule": 6, "packages/scan": 13, "packages/scan_files": 8, "packages/scan_regex": 5, "packages/schema_codegen": 5, "packages/snappy": 6, "packages/toml": 6, "packages/tz": 5, "packages/xml": 12, "packages/yaml": 6}'
+      floors: '{"packages/brotli": 11, "packages/cbor": 14, "packages/csv": 25, "packages/dotenv": 9, "packages/fasta": 9, "packages/ids": 8, "packages/ini": 8, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 13, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 7, "packages/lz4": 5, "packages/plist": 9, "packages/rrule": 6, "packages/scan": 13, "packages/scan_files": 8, "packages/scan_regex": 5, "packages/schema_codegen": 5, "packages/snappy": 6, "packages/toml": 6, "packages/tz": 5, "packages/xml": 12, "packages/yaml": 6}'
       # The W3C archive is not vendored, so only the corpus job downloads it.
       setup: |
         if [ "$GITHUB_JOB" = laws ]; then
