@@ -543,23 +543,39 @@ fn quick_cells_again(
     }
     for i in 0 .. count {
         let id = p.shapes[place].serials[i + 1]
-        let from = froms[i + 1] - first
-        let to = ends[i + 1] - first
-        if i < list.len(p.held.cells) && p.held.cells[i].id == id {
-            p.held.cells[i].from = from
-            p.held.cells[i].to = to
-            continue
-        }
-        let Some(known) = p.names[p.shapes[place].slots[i + 1]] else {
+        let slot = p.shapes[place].slots[i + 1]
+        if !quick_cell(mut p, i, id, slot, froms[i + 1] - first, ends[i + 1] - first) {
             return false
         }
-        let next = Cell(name: rc.share(known.name), id: id, from: from, to: to)
-        if i < list.len(p.held.cells) {
-            p.held.cells[i] = take next
-        } else {
-            list.push(mut p.held.cells, take next)
+    }
+    true
+}
+
+/// Hold an attribute in a cell. One that an earlier tag left with the same name
+/// keeps it.
+fn quick_cell(mut p: Parser, i: u64, id: u64, slot: u64, from: u64, to: u64) -> bool {
+    if i < list.len(p.held.cells) && p.held.cells[i].id == id {
+        p.held.cells[i].from = from
+        p.held.cells[i].to = to
+        return true
+    }
+    let Some(known) = p.names[slot] else {
+        return false
+    }
+    if known.serial != id {
+        return false
+    }
+    let next = Cell(name: rc.share(known.name), id: id, from: from, to: to)
+    if i < list.len(p.held.cells) {
+        p.held.cells[i] = take next
+        return true
+    }
+    if list.len(p.held.cells) == list.capacity(p.held.cells) {
+        if let Error(_) = list.try_reserve(mut p.held.cells, 1) {
+            return false
         }
     }
+    list.push(mut p.held.cells, take next)
     true
 }
 

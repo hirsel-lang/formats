@@ -13,7 +13,8 @@ type Cell {
 /// the stack of open elements. It has the first `count` cells. The others are
 /// left from an earlier tag, for one like it. `ended` keeps the last element
 /// that ended at each depth, whose name the next one there can take. Without a
-/// `name`, a Closed token has the one ended last.
+/// `name`, a Closed token has the one ended last. `from` and `to` bound the text
+/// of an element that `record` read.
 type Held {
     name: Option[Rc[Name]],
     ended: List[Option[Frame]],
@@ -22,7 +23,9 @@ type Held {
     cells: List[Cell],
     count: u64,
     text: String,
-    room: u64
+    room: u64,
+    from: u64,
+    to: u64
 }
 
 /// Give a stream another part of the document, to be read with `step`.
@@ -108,7 +111,10 @@ pub fn name_id(parser: Stream) -> u64 {
 
 /// The number of an attribute's name, from the same count as `name_id`.
 pub fn attribute_id(parser: Stream, at: u64) -> u64 {
-    cell(parser, at).id
+    if at >= parser.core.held.count {
+        fail("the token has no such attribute")
+    }
+    parser.core.held.cells[at].id
 }
 
 /// The text of a Characters or Commented token, or an instruction's data.
@@ -127,8 +133,14 @@ pub fn attribute_name(parser: Stream, at: u64) -> View[Name] in parser {
 }
 
 pub fn attribute_value(parser: Stream, at: u64) -> View[String] in parser {
-    let found = cell(parser, at)
-    string.slice(parser.core.held.text, found.from, found.to)
+    if at >= parser.core.held.count {
+        fail("the token has no such attribute")
+    }
+    string.slice(
+        parser.core.held.text,
+        parser.core.held.cells[at].from,
+        parser.core.held.cells[at].to,
+    )
 }
 
 fn cell(parser: Stream, at: u64) -> View[Cell] in parser {

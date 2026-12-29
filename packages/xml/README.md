@@ -48,6 +48,14 @@ holds only text, when all of it is there. It returns true with the stream on the
 Closed token and the text in `token_text`. When it returns false, go on with
 `step`. The attributes are gone in both cases, so read them first.
 
+Many files repeat one small element, such as a cell of a sheet, with attributes
+and a single child that holds only text. Before a `step`, `xml.record(mut parser, name, child)`
+reads the next such element at once, by the `name_id` of the element and of its
+child. The parser then stands on its Closed token, with the attributes still
+there and the child's text in `record_text`. False reads nothing: the element is
+not all there, or not spelled like an earlier one, and `step` reads it. Both cost
+the same steps and refuse the same input.
+
 `xml.parse` returns a document whose nodes are numbered in document order.
 `xml.root` gives the document element. Walk with `node_child`, `node_next` and
 `node_parent`:

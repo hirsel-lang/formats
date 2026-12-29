@@ -152,7 +152,7 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/xml@3", LockRow(
             kind: Member(
-                version: "3.1.0",
+                version: "3.2.0",
                 dir: "packages/xml",
             ),
             edges: ["std@1"],

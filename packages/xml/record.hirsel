@@ -1,0 +1,287 @@
+/// An element like one read before: a start tag of plain attributes, one child
+/// without any that holds only text, and both end tags. `rows` has the bytes
+/// before each value, before the text and after it, with a bit in `masks` for
+/// each. While the stamp is the parser's, the same names cost the same.
+type Record {
+    stamp: u64,
+    name: u64,
+    child: u64,
+    cost: u64,
+    count: u64,
+    rows: Inline[Simd[u8, 32], 8],
+    masks: Inline[u64, 8],
+    sizes: Inline[u64, 8],
+    quotes: Inline[u8, 8],
+    slots: Inline[u64, 8],
+    ids: Inline[u64, 8]
+}
+
+/// Elements of one name often differ in one attribute, so a few take turns.
+const RECORDS: u64 = 4
+
+/// Read the next element whole when `step` would open one with the name
+/// numbered `name`, then its only child, numbered `child`, then the child's
+/// text, if any, and then close both. The stream stands on the element's Closed
+/// token, with its attributes still there and the text in `record_text`. False
+/// reads nothing, and the next step does: only an element that is all there,
+/// and spelled in the plainest way like an earlier one, is read here. Either
+/// way the attributes from before are gone.
+pub fn record(mut parser: Stream, name: u64, child: u64) -> bool {
+    if parser.cursor != 0 || parser.core.empty_end {
+        return false
+    }
+    let InRoot = parser.core.phase else {
+        return false
+    }
+    parser.core.held.count = 0
+    let recent = parser.core.recent
+    if recent < list.len(parser.core.records) && record_like(mut parser.core, recent, name, child) {
+        return true
+    }
+    for place in 0 .. list.len(parser.core.records) {
+        if place != recent && record_like(mut parser.core, place, name, child) {
+            parser.core.recent = place
+            return true
+        }
+    }
+    record_learn(mut parser.core, name, child)
+        && record_like(mut parser.core, parser.core.recent, name, child)
+}
+
+/// The text of the element that `record` read.
+pub fn record_text(parser: Stream) -> View[String] in parser {
+    string.slice(parser.core.held.text, parser.core.held.from, parser.core.held.to)
+}
+
+/// Read the element at the parser's place if it is like the record.
+fn record_like(mut p: Parser, place: u64, name: u64, child: u64) -> bool {
+    let like = view p.records[place]
+    if like.name != name || like.child != child || like.stamp != p.stamp {
+        return false
+    }
+    let total = list.len(p.input)
+    let count = like.count
+    let open_row: Simd[u8, 32] = simd.splat(b'<')
+    let reference_row: Simd[u8, 32] = simd.splat(b'&')
+    let control_row: Simd[u8, 32] = simd.splat(32)
+    let mut froms: Inline[u64, 7] = [0; 7]
+    let mut ends: Inline[u64, 7] = [0; 7]
+    let mut at = p.at
+    for i in 0 .. count {
+        if total - at < 64 {
+            return false
+        }
+        let before: Simd[u8, 32] = list.lanes(p.input, at)
+        if ~simd.bitmask(simd.eq(before, like.rows[i])) & like.masks[i] != 0 {
+            return false
+        }
+        at += like.sizes[i]
+        let row: Simd[u8, 32] = list.lanes(p.input, at)
+        let quote_row: Simd[u8, 32] = simd.splat(like.quotes[i])
+        let stops = simd.bitmask(simd.eq(row, quote_row))
+        let odd = simd.bitmask(row)
+            | simd.bitmask(
+                simd.eq(row, open_row) | simd.eq(row, reference_row) | simd.lt(row, control_row),
+            )
+        // The value ends in this row, and nothing odd comes before that.
+        if stops == 0 || odd & (stops ^ (stops - 1)) != 0 {
+            return false
+        }
+        froms[i + 1] = at
+        at += int.widen(int.trailing_zeros(stops))
+        ends[i + 1] = at
+    }
+    if total - at < 64 {
+        return false
+    }
+    let before: Simd[u8, 32] = list.lanes(p.input, at)
+    if ~simd.bitmask(simd.eq(before, like.rows[count])) & like.masks[count] != 0 {
+        return false
+    }
+    at += like.sizes[count]
+    let from = at
+    loop {
+        if total - at < 64 {
+            return false
+        }
+        let row: Simd[u8, 32] = list.lanes(p.input, at)
+        let stops = text_stops(row) | simd.bitmask(simd.eq(row, open_row))
+        if stops != 0 {
+            at += int.widen(int.trailing_zeros(stops))
+            break
+        }
+        at += 32
+    }
+    let to = at
+    let after: Simd[u8, 32] = list.lanes(p.input, at)
+    if ~simd.bitmask(simd.eq(after, like.rows[count + 1])) & like.masks[count + 1] != 0 {
+        return false
+    }
+    at += like.sizes[count + 1]
+    let depth = list.len(p.stack)
+    let cost = like.cost + (at - p.at)
+    if cost > p.steps || p.limits.max_depth < 2 || depth > p.limits.max_depth - 2 {
+        return false
+    }
+    // The name of a Closed token is that of the element last ended there.
+    if depth >= list.len(p.held.ended) {
+        return false
+    }
+    let Some(ended) = p.held.ended[depth] else {
+        return false
+    }
+    if ended.id != name {
+        return false
+    }
+    let first = if count == 0 {
+        from
+    } else {
+        froms[1]
+    }
+    if let Error(_) = room(mut p.held, to - first) {
+        return false
+    }
+    if !string.try_append_utf8(mut p.held.text, list.slice(p.input, first, to)) {
+        return false
+    }
+    for i in 0 .. count {
+        let id = p.records[place].ids[i]
+        let slot = p.records[place].slots[i]
+        if !quick_cell(mut p, i, id, slot, froms[i + 1] - first, ends[i + 1] - first) {
+            return false
+        }
+    }
+    p.held.from = from - first
+    p.held.to = to - first
+    p.held.count = count
+    p.held.id = name
+    p.held.open = false
+    if let Some(_) = p.held.name {
+        p.held.name = None
+    }
+    p.steps -= cost
+    p.at = at
+    true
+}
+
+/// Remember the element at the parser's place, if its two start tags are like
+/// remembered ones and it is all there.
+fn record_learn(mut p: Parser, name: u64, child: u64) -> bool {
+    let from = p.at + 1
+    if list.len(p.shapes) == 0 || list.len(p.input) - p.at < 33 || p.input[p.at] != b'<' {
+        return false
+    }
+    let home = shape_home(p.input, from)
+    for place in home .. home + 2 {
+        if let Some(made) = record_of(p, place, name, child) {
+            if list.len(p.records) < RECORDS {
+                if let Error(_) = list.try_reserve(mut p.records, RECORDS) {
+                    return false
+                }
+                p.recent = list.len(p.records)
+                list.push(mut p.records, made)
+            } else {
+                p.recent = (p.recent + 1) % RECORDS
+                p.records[p.recent] = made
+            }
+            return true
+        }
+    }
+    false
+}
+
+fn record_of(p: Parser, place: u64, name: u64, child: u64) -> Option[Record] {
+    let shape = view p.shapes[place]
+    if shape.stamp != p.stamp || shape.serials[0] != name {
+        return None
+    }
+    let count = shape.count
+    let none: Simd[u8, 32] = simd.splat(0)
+    let mut made = Record(
+        stamp: p.stamp,
+        name: name,
+        child: child,
+        cost: shape.cost,
+        count: count,
+        rows: [none; 8],
+        masks: [0; 8],
+        sizes: [0; 8],
+        quotes: [0; 8],
+        slots: [0; 8],
+        ids: [0; 8],
+    )
+    let total = list.len(p.input)
+    let mut begin = p.at
+    let mut at = quick_name_again(p, shape.slots[0], name, begin + 1)?
+    for i in 0 .. count {
+        if total - at < 40 || p.input[at] != b' ' {
+            return None
+        }
+        let (slot, id) = (shape.slots[i + 1], shape.serials[i + 1])
+        let end = quick_name_again(p, slot, id, at + 1)?
+        let mark = p.input[end + 1]
+        if p.input[end] != b'=' || (mark != b'"' && mark != b'\'') {
+            return None
+        }
+        record_part(mut made, p.input, i, begin, end + 2)?
+        made.quotes[i] = mark
+        made.slots[i] = slot
+        made.ids[i] = id
+        let (close, _, _) = quick_value(p.input, end + 2, mark)?
+        begin = close
+        at = close + 1
+    }
+    if total - at < 40 || p.input[at] != b'>' || p.input[at + 1] != b'<' {
+        return None
+    }
+    at += 2
+    let home = shape_home(p.input, at)
+    let inner = if p.shapes[home].serials[0] == child && p.shapes[home].count == 0 {
+        view p.shapes[home]
+    } else {
+        view p.shapes[home + 1]
+    }
+    if inner.stamp != p.stamp || inner.serials[0] != child || inner.count != 0 {
+        return None
+    }
+    let end = quick_name_again(p, inner.slots[0], child, at)?
+    if p.input[end] != b'>' {
+        return None
+    }
+    record_part(mut made, p.input, count, begin, end + 1)?
+    let outer_size = quick_size(p, shape.slots[0])?
+    let inner_size = end - at
+    let close = list.find_byte(p.input, end + 1, total, b'<')?
+    let last = close + inner_size + 3
+    if total - close < inner_size + outer_size + 6
+        || list.slice(p.input, close, close + 2) != b"</"
+        || list.slice(p.input, close + 2, last - 1) != list.slice(p.input, at, end)
+        || list.slice(p.input, last - 1, last + 2) != b"></"
+        || list.slice(p.input, last + 2, last + 2 + outer_size)
+            != list.slice(p.input, p.at + 1, p.at + 1 + outer_size)
+        || p.input[last + 2 + outer_size] != b'>' {
+        return None
+    }
+    record_part(mut made, p.input, count + 1, close, last + outer_size + 3)?
+    // An end tag costs its name twice.
+    made.cost += inner.cost + inner_size + outer_size + 2
+    Some(made)
+}
+
+fn quick_size(p: Parser, slot: u64) -> Option[u64] {
+    let Some(held) = p.names[slot] else {
+        return None
+    }
+    Some(string.byte_len(held.name.qualified))
+}
+
+/// Keep the bytes between two positions, if they fit in a row.
+fn record_part(mut made: Record, input: Bytes, i: u64, from: u64, to: u64) -> Option[()] {
+    if to - from > 32 || list.len(input) - from < 32 {
+        return None
+    }
+    made.rows[i] = list.lanes(input, from)
+    made.masks[i] = (1u64 << (to - from)) - 1
+    made.sizes[i] = to - from
+    Some(())
+}

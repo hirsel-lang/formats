@@ -339,11 +339,11 @@ fn streamed(data: Bytes, caps: xml.Limits) -> Result[String, xml.Error] {
 }
 
 /// The transcript of feed, after checking that the tokens of step have the same
-/// one, or stop at the same refusal, with and without reading leaves at once.
+/// one, or stop at the same refusal, also when leaves or whole elements are read at once.
 fn in_pieces(data: Bytes, piece: u64, caps: xml.Limits) -> Result[String, xml.Error] {
     let fed = fed_pieces(data, piece, caps)
-    for leaves in [false, true] {
-        let stepped = stepped_pieces(data, piece, caps, leaves)
+    for how in [Steps, Leaves, Records] {
+        let stepped = stepped_pieces(data, piece, caps, how)
         match (view fed, view stepped) {
             (Ok(a), Ok(b)) => assert(a == b),
             (Error(a), Error(b)) => assert(class(a) == class(b)),
@@ -351,6 +351,45 @@ fn in_pieces(data: Bytes, piece: u64, caps: xml.Limits) -> Result[String, xml.Er
         }
     }
     take fed
+}
+
+type Reading = Steps | Leaves | Records
+
+/// The names met so far by number, the open elements, and each element with a child of its own.
+type Met {
+    names: Map[u64, String],
+    open: List[u64],
+    pairs: List[(u64, u64)]
+}
+
+/// Write the next element if it can be read at once by the names of an earlier one.
+fn whole(mut out: String, mut met: Met, mut s: xml.Stream) -> bool {
+    for i in 0 .. list.len(met.pairs) {
+        let (outer, child) = met.pairs[i]
+        if xml.record(mut s, outer, child) {
+            assert(xml.name_id(s) == outer)
+            let name = xml.token_name(s)
+            numbered(mut met.names, outer, name)
+            string.push(mut out, "<{\(name.namespace_uri)}\(name.qualified)")
+            attributes(mut out, mut met, s)
+            let inner = option.unwrap(map.get(met.names, child))
+            let end = option.unwrap(string.find(inner, 0, "}")) + 1
+            string.push(mut out, "<\(inner)>\(xml.record_text(s))</")
+            string.push(mut out, string.slice(inner, end, string.byte_len(inner)))
+            string.push(mut out, "></\(name.qualified)>")
+            return true
+        }
+    }
+    false
+}
+
+fn attributes(mut out: String, mut met: Met, s: xml.Stream) {
+    for i in 0u64 .. xml.attribute_count(s) {
+        let key = xml.attribute_name(s, i)
+        numbered(mut met.names, xml.attribute_id(s, i), key)
+        string.push(mut out, " {\(key.namespace_uri)}\(key.local)=\(xml.attribute_value(s, i))")
+    }
+    string.push(mut out, ">")
 }
 
 // One number never stands for two names.
@@ -366,31 +405,41 @@ fn numbered(mut names: Map[u64, String], id: u64, name: xml.Name) {
     }
 }
 
-fn note(
-    mut out: String,
-    mut names: Map[u64, String],
-    mut s: xml.Stream,
-    leaves: bool,
-) -> Result[(), xml.Error] {
-    while let Some(token) = xml.step(mut s)? {
+fn note(mut out: String, mut met: Met, mut s: xml.Stream, how: Reading) -> Result[(), xml.Error] {
+    loop {
+        if let Records = how {
+            while whole(mut out, mut met, mut s) {}
+        }
+        let Some(token) = xml.step(mut s)? else {
+            return Ok(())
+        }
         match token {
             Opened => {
                 let name = xml.token_name(s)
-                numbered(mut names, xml.name_id(s), name)
+                let id = xml.name_id(s)
+                numbered(mut met.names, id, name)
                 string.push(mut out, "<{\(name.namespace_uri)}\(name.qualified)")
-                for i in 0u64 .. xml.attribute_count(s) {
-                    let key = xml.attribute_name(s, i)
-                    numbered(mut names, xml.attribute_id(s, i), key)
-                    string.push(
-                        mut out, " {\(key.namespace_uri)}\(key.local)=\(xml.attribute_value(s, i))",
-                    )
+                attributes(mut out, mut met, s)
+                if let Leaves = how {
+                    if xml.leaf(mut s) {
+                        string.push(
+                            mut out, "\(xml.token_text(s))</\(xml.token_name(s).qualified)>",
+                        )
+                    }
                 }
-                string.push(mut out, ">")
-                if leaves && xml.leaf(mut s) {
-                    string.push(mut out, "\(xml.token_text(s))</\(xml.token_name(s).qualified)>")
+                if let Records = how {
+                    if let Some(outer) = list.last(met.open) {
+                        if !list.contains(met.pairs, (outer, id)) {
+                            list.push(mut met.pairs, (outer, id))
+                        }
+                    }
+                    list.push(mut met.open, id)
                 }
             },
-            Closed => string.push(mut out, "</\(xml.token_name(s).qualified)>"),
+            Closed => {
+                let _ = list.pop(mut met.open)
+                string.push(mut out, "</\(xml.token_name(s).qualified)>")
+            },
             Characters => string.push(mut out, xml.token_text(s)),
             Commented => string.push(mut out, "<!--\(xml.token_text(s))-->"),
             Instructed => string.push(
@@ -398,18 +447,17 @@ fn note(
             ),
         }
     }
-    Ok(())
 }
 
 fn stepped_pieces(
     data: Bytes,
     piece: u64,
     caps: xml.Limits,
-    leaves: bool,
+    how: Reading,
 ) -> Result[String, xml.Error] {
     let mut s = xml.stream(caps)
     let mut out = ""
-    let read = step_all(data, piece, mut s, mut out, leaves)
+    let read = step_all(data, piece, mut s, mut out, how)
     if let Error(ParserFailed) = xml.step(mut s) {} else {
         fail("stepped past the end")
     }
@@ -428,18 +476,18 @@ fn step_all(
     piece: u64,
     mut s: xml.Stream,
     mut out: String,
-    leaves: bool,
+    how: Reading,
 ) -> Result[(), xml.Error] {
     let mut at = 0u64
-    let mut names: Map[u64, String] = map.new()
+    let mut met = Met(names: map.new(), open: [], pairs: [])
     while at < list.len(data) {
         let end = order.min(list.len(data) - at, piece) + at
         xml.give(mut s, list.slice(data, at, end))?
-        note(mut out, mut names, mut s, leaves)?
+        note(mut out, mut met, mut s, how)?
         at = end
     }
     xml.last(mut s)?
-    note(mut out, mut names, mut s, leaves)
+    note(mut out, mut met, mut s, how)
 }
 
 fn fed_pieces(data: Bytes, piece: u64, caps: xml.Limits) -> Result[String, xml.Error] {
@@ -647,6 +695,8 @@ fn stream_tags_do_not_depend_on_pieces() {
             b"<p:xx p:k='16' q:k='17'/>",
             b"<p:x/><p:x/><p:x/><x/><x/><x/><k k='18'/><k k='19'/><k k='20'/>",
             b"<m n='21'/><m n='22'/><m n='23'/><k k='24'/><m n='25'/><k k='26'/>",
+            b"<c r='27'><v>28</v></c><c r='29'><v>30</v></c><c r='31'><v/></c><c r='32'><v>33</v></c>",
+            b"<c><v>34</v></c><c r='35'><v>36</v></c><c><v>37</v></c><c><v>38</v></c><p:c><v>39</v></p:c>",
         ] {
             list.append(mut like, tag)
         }
@@ -668,6 +718,21 @@ fn stream_tags_do_not_depend_on_pieces() {
     assert(result.unwrap(in_pieces(like, list.len(like), tight)) == split)
     tight.max_steps = under
     assert(refusal(like, list.len(like), tight) == "steps")
+    // An element read at once is refused at the same depth as in steps.
+    for depth in 0u64 .. 6 {
+        let mut shallow = caps
+        shallow.max_depth = depth
+        let deep = string.into_bytes(
+            "<r>\(CELL)\(CELL)\(CELL)<s><c r='A1' t='n'></c>\(CELL)\(CELL)</s>text that follows the elements for more than one row of the reader</r>",
+        )
+        let expected = if depth < 4 {
+            "depth"
+        } else {
+            "accepted"
+        }
+        assert(refusal(deep, 1, shallow) == expected)
+        assert(refusal(deep, list.len(deep), shallow) == expected)
+    }
     // The same spelling means another name when a scope opens or ends.
     let scopes =
         b"<r xmlns:p='u'><p:x/><s xmlns:p='v' xmlns='d'><p:x/><x p:x='1' x='2'/></s><p:x/><x/>text that follows the tags for a whole row</r>"
@@ -675,6 +740,146 @@ fn stream_tags_do_not_depend_on_pieces() {
         "<{}r {http://www.w3.org/2000/xmlns/}p=u><{u}p:x></p:x><{d}s {http://www.w3.org/2000/xmlns/}p=v {http://www.w3.org/2000/xmlns/}xmlns=d><{v}p:x></p:x><{d}x {v}x=1 {}x=2></x></s><{u}p:x></p:x><{}x></x>text that follows the tags for a whole row</r>"
     assert(result.unwrap(in_pieces(scopes, 1, caps)) == names)
     assert(result.unwrap(in_pieces(scopes, list.len(scopes), caps)) == names)
+}
+
+const CELL: String = "<c r='A1' t='n'><v>7</v></c>"
+
+// An element read at once by an earlier one's names is what single steps make of it.
+@test
+fn whole_elements_read_as_their_steps() {
+    let caps = xml.defaults()
+    let row = "0123456789abcdef0123456789abcdef"
+    let mut rows: List[
+        (String, String),
+    ] = [
+        (string.from(CELL), "accepted"),
+        ("<c r='' t=''><v></v></c>", "accepted"),
+        ("<c r=\"A'1\" t='n'><v>7</v></c>", "accepted"),
+        ("<c r='A>1' t='\"'><v>a>b'\"</v></c>", "accepted"),
+        ("<c r='A&amp;1' t='n'><v>7</v></c>", "accepted"),
+        ("<c r='A1' t='é'><v>7</v></c>", "accepted"),
+        ("<c r='A\n1' t='\t'><v>7</v></c>", "accepted"),
+        ("<c r='A1' t='n'><v>é\t\n🍀</v></c>", "accepted"),
+        ("<c r='A1' t='n'><v>a\r\nb\rc</v></c>", "accepted"),
+        ("<c r='A1' t='n'><v>a&lt;b</v></c>", "accepted"),
+        ("<c r='A1' t='n'><v><![CDATA[7]]></v></c>", "accepted"),
+        ("<c r='A1' t='n'><v>7<!--x--></v></c>", "accepted"),
+        ("<c r='A1' t='n'><v>7]]</v></c>", "accepted"),
+        ("<c r='A1' t='n'><v>7</v> </c>", "accepted"),
+        ("<c r='A1' t='n'><v>7</v><v>8</v></c>", "accepted"),
+        ("<c r='A1' t='n'><v>7<w/></v></c>", "accepted"),
+        ("<c r='A1' t='n'><v>7</v ></c>", "accepted"),
+        ("<c r='A1' t='n'><v>7</v></c >", "accepted"),
+        ("<c r='A1' t='n'><v/></c>", "accepted"),
+        ("<c r='A1' t='n'/>", "accepted"),
+        ("<c r='A1' t='n'><w>7</w></c>", "accepted"),
+        ("<c r='A1' t='n'><p:v>7</p:v></c>", "accepted"),
+        ("<c r='A1' s='n'><v>7</v></c>", "accepted"),
+        ("<c t='n' r='A1'><v>7</v></c>", "accepted"),
+        ("<c r='A1'><v>7</v></c>", "accepted"),
+        ("<c r='A1' t='n' s='1'><v>7</v></c>", "accepted"),
+        ("<d r='A1' t='n'><v>7</v></d>", "accepted"),
+        ("<c r='A1' t='n'  ><v>7</v></c>", "accepted"),
+        ("<c r='A1' t='n'><v>7</v>abc></c>", "accepted"),
+        ("<?go on?>", "accepted"),
+        ("<s>\(CELL)\(CELL)</s><s/>", "accepted"),
+        ("<s>\(CELL)\(CELL)</s><s>\(CELL)</s>", "accepted"),
+        ("<c r='A1' t='n'><v>7</w></c>", "syntax"),
+        ("<c r='A1' t='n'><v>7</v></d>", "syntax"),
+        ("<c r='A1' t='n'><v>7</c></v>", "syntax"),
+        ("<c r='A1' t='n'><v>7]]></v></c>", "syntax"),
+        ("<c r='A<1' t='n'><v>7</v></c>", "syntax"),
+        ("<c r='A1' r='n'><v>7</v></c>", "syntax"),
+        ("<c r='A1't='n'><v>7</v></c>", "syntax"),
+        ("<c r='A1' t='n\"><v>7</v></c>", "syntax"),
+        ("<c r='A1' t='n'><v>&none;</v></c>", "entity"),
+        ("<c r='&none;' t='n'><v>7</v></c>", "entity"),
+        ("<c r='A1' t='n'><v>\u{1}</v></c>", "character"),
+        ("<c r='\u{1f}' t='n'><v>7</v></c>", "character"),
+        ("<c r='A1' t='n'><v>\u{ffff}</v></c>", "character"),
+        ("<c r='\u{ffff}' t='n'><v>7</v></c>", "character"),
+    ]
+    // Values and texts that end around the end of a row.
+    for size in [30u64, 31u64, 32u64] {
+        let part = string.slice(row, 0, size)
+        list.push(mut rows, ("<c r='\(part)' t='\(part)'><v>\(part)</v></c>", "accepted"))
+        list.push(mut rows, ("<c r='A1' t='n'><v>\(row)\(part)</v></c>", "accepted"))
+        list.push(mut rows, ("<c r='A1' t='n'><v>\(row)\(part)\u{ffff}</v></c>", "character"))
+        list.push(mut rows, ("<c r='A1' t='n'><v>\(row)\(part)&none;</v></c>", "entity"))
+    }
+    for (cell, expected) in rows {
+        // After the first of these, the element itself is the first of its kind to be read at once.
+        for before in ["<c><v>1</v></c><c r='A1' t='n'></c>", "\(CELL)\(CELL)\(CELL)"] {
+            let mut text = "<r xmlns='d' xmlns:p='u'>\(before)"
+            string.push(mut text, cell)
+            string.push(mut text, CELL)
+            string.push_repeat(mut text, " ", 80)
+            string.push(mut text, "</r>")
+            let input = string.as_bytes(text)
+            // One byte short of all of it, the end of an element may be missing.
+            for piece in [1u64, 41u64, list.len(input)] {
+                let found = refusal(input, piece, caps)
+                if found != expected {
+                    fail("\(cell) in pieces of \(piece): \(found)")
+                }
+            }
+        }
+    }
+    for bad in [b"\xed\xa0\x80", b"\xc0\xaf", b"\xe2\x82", b"\x80"] {
+        let mut input = string.into_bytes("<r>\(CELL)\(CELL)\(CELL)<c r='A1' t='n'><v>")
+        list.append(mut input, bad)
+        list.append(mut input, string.as_bytes("</v></c>\(CELL)\(CELL)\(CELL)\(CELL)</r>"))
+        assert(refusal(input, list.len(input), caps) == "encoding")
+    }
+    // The budget may run out within any element, also in a scope with more prefixes to look at.
+    let charged = string.into_bytes(
+        "<r xmlns='d'>\(CELL)\(CELL)\(CELL)<s xmlns:p='p' xmlns:q='q'><c r='A1' t='n'/>\(CELL)\(CELL)</s>text that follows the elements for more than one row of the reader</r>",
+    )
+    for steps in 0u64 .. 900 {
+        let mut tight = caps
+        tight.max_steps = steps
+        assert(refusal(charged, list.len(charged), tight) == refusal(charged, 1, tight))
+    }
+    assert(refusal(charged, 1, caps) == "accepted")
+}
+
+// The third of equal elements is read at once, and only by its own names.
+@test
+fn whole_elements_answer_to_their_names() {
+    let mut text = "<r xmlns='d'>"
+    string.push_repeat(mut text, CELL, 3)
+    string.push(mut text, "<c r='B22' t='str'><v>a longer text than any before it here</v></c>")
+    string.push(mut text, "<s xmlns='e'>\(CELL)\(CELL)</s>\(CELL)")
+    string.push_repeat(mut text, " ", 80)
+    string.push(mut text, "</r>")
+    let mut s = xml.stream(xml.defaults())
+    result.unwrap(xml.give(mut s, string.as_bytes(text)))
+    let mut ids: List[u64] = []
+    // The root, and all of the first two cells.
+    for _ in 0u64 .. 11 {
+        if let Some(Opened) = result.unwrap(xml.step(mut s)) {
+            list.push(mut ids, xml.name_id(s))
+        }
+    }
+    let (outer, child) = (ids[1], ids[2])
+    assert(xml.record(mut s, outer, child))
+    assert(xml.record_text(s) == "7" && xml.name_id(s) == outer)
+    assert(!xml.record(mut s, child, outer) && !xml.record(mut s, outer, outer))
+    assert(!xml.record(mut s, ids[0], child))
+    assert(xml.record(mut s, outer, child))
+    assert(xml.attribute_count(s) == 2 && xml.attribute_name(s, 1).local == "t")
+    assert(xml.attribute_value(s, 0) == "B22" && xml.attribute_value(s, 1) == "str")
+    assert(xml.record_text(s) == "a longer text than any before it here")
+    assert(xml.token_name(s).qualified == "c" && xml.token_name(s).namespace_uri == "d")
+    // The same spelling in another namespace is another element.
+    let Some(Opened) = result.unwrap(xml.step(mut s)) else {
+        fail("a scope")
+    }
+    for _ in 0u64 .. 10 {
+        assert(!xml.record(mut s, outer, child) && xml.attribute_count(s) == 0)
+        let _ = result.unwrap(xml.step(mut s))
+    }
+    assert(xml.token_name(s).qualified == "c" && xml.token_name(s).namespace_uri == "e")
 }
 
 fn pairs(n: u64) -> u64 {
