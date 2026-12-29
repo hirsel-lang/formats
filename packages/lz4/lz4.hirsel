@@ -203,6 +203,8 @@ fn seek[K: integer](
         return Scan(at: at, from: at, anchor: anchor, op: op)
     }
     let stop = n - 11
+    // Candidates from before the history that the caller kept wrap above this.
+    let word_last = n - 4
     let mut tries: u64 = 64
     let mut ahead = int.wrapping_add(at, 1)
     let mut from: u64 = 0
@@ -218,12 +220,12 @@ fn seek[K: integer](
         }
         let stored = swap(kind, mut table, slot(kind, word), here)
         let following: u64 = list.word_le(src, ahead)
-        if bytes[K] != 4 || int.wrapping_sub(here, stored) <= MAX_DISTANCE {
-            from = if bytes[K] == 4 {
-                int.wrapping_sub(stored, base)
-            } else {
-                stored
-            }
+        from = if bytes[K] == 4 {
+            int.wrapping_sub(stored, base)
+        } else {
+            stored
+        }
+        if (bytes[K] != 4 || int.wrapping_sub(here, stored) <= MAX_DISTANCE) && from <= word_last {
             let old: u32 = list.word_le(src, from)
             if old == int.truncate(word) {
                 break
@@ -266,6 +268,8 @@ fn scan[K: integer](
     let lane_last = n - 21
     let stop = n - 11
     let limit = n - 5
+    // Candidates from before the history that the caller kept wrap above this.
+    let word_last = n - 4
     while at < stop {
         let mut tries: u64 = 64
         let mut ahead = int.wrapping_add(at, 1)
@@ -282,12 +286,13 @@ fn scan[K: integer](
             }
             let stored = swap(kind, mut table, slot(kind, word), here)
             let following: u64 = list.word_le(src, ahead)
-            if bytes[K] != 4 || int.wrapping_sub(here, stored) <= MAX_DISTANCE {
-                from = if bytes[K] == 4 {
-                    int.wrapping_sub(stored, base)
-                } else {
-                    stored
-                }
+            from = if bytes[K] == 4 {
+                int.wrapping_sub(stored, base)
+            } else {
+                stored
+            }
+            if (bytes[K] != 4 || int.wrapping_sub(here, stored) <= MAX_DISTANCE)
+                && from <= word_last {
                 let old: u32 = list.word_le(src, from)
                 if old == int.truncate(word) {
                     break
@@ -421,6 +426,9 @@ fn scan[K: integer](
             } else {
                 stored
             }
+            if from > word_last {
+                break
+            }
             let old: u32 = list.word_le(src, from)
             if old != int.truncate(word) {
                 break
@@ -452,7 +460,7 @@ fn encode_fast[K: integer](
     }
     let stop = n - 11
     let head: u64 = list.word_le(src, first)
-    swap(kind, mut table, slot(kind, head), first + base)
+    swap(kind, mut table, slot(kind, head), int.wrapping_add(first, base))
     let mut s = Scan(at: first + 1, from: 0, anchor: first, op: 0)
     loop {
         s = scan(src, base, kind, mut table, mut out, s)
@@ -472,13 +480,11 @@ fn encode_fast[K: integer](
             if at >= stop {
                 break
             }
+            let here = int.wrapping_add(at, base)
             let behind: u64 = list.word_le(src, at - 2)
-            swap(kind, mut table, slot(kind, behind), at + base - 2)
+            swap(kind, mut table, slot(kind, behind), int.wrapping_sub(here, 2))
             let word: u64 = list.word_le(src, at)
-            let distance = int.wrapping_sub(
-                at + base,
-                swap(kind, mut table, slot(kind, word), at + base),
-            )
+            let distance = int.wrapping_sub(here, swap(kind, mut table, slot(kind, word), here))
             if distance > MAX_DISTANCE || distance > at {
                 break
             }
@@ -1387,37 +1393,55 @@ pub fn decompress_into(data: Bytes, max_output: u64, mut out: Bytes) -> Result[(
     }
 }
 
-/// Encodes dependent blocks: each may refer to the 64 KiB before it.
+/// The table of an encoder for dependent blocks and its place in the stream.
 pub opaque type StreamEncode: send {
-    window: Bytes,
     table: List[Inline[u8, 16384]],
-    base: u64,
+    next: u64,
 }
 
 pub fn stream_encoder() -> StreamEncode {
     let empty: Inline[u8, 16384] = [0; 16384]
-    StreamEncode(window: list.new(), table: [empty], base: 0)
+    StreamEncode(table: [empty], next: 0)
 }
 
-/// Encodes the next block into a caller-sized buffer and returns its length.
+/// Encodes data[start ..] as the next block into a caller-sized buffer and
+/// returns its length. Matches reach back into data[.. start], which holds the
+/// end of the stream so far: keep 64 KiB of it, or all of a shorter stream.
 /// After a refusal the stream can no longer be decoded: start a new one.
-pub fn stream_encode(mut s: StreamEncode, input: Bytes, mut out: Bytes) -> Result[u64, Fault] {
-    if list.len(input) > MAX_INPUT {
+pub fn stream_encode(
+    mut s: StreamEncode,
+    data: Bytes,
+    start: u64,
+    mut out: Bytes,
+) -> Result[u64, Fault] noalloc {
+    let n = list.len(data)
+    if n > MAX_INPUT || start > n {
         return Error(InputLimit)
     }
-    let held = list.len(s.window)
-    if held > 4 * WINDOW {
-        list.copy_within(mut s.window, held - WINDOW, 0, WINDOW)
-        list.truncate(mut s.window, WINDOW)
-        s.base += held - WINDOW
-    }
-    if s.base + list.len(s.window) + list.len(input) > 0xffffffff {
+    if s.next + n > 0xffffffff {
         s.table[0] = [0; 16384]
-        s.base = WINDOW
+        s.next = WINDOW
     }
-    let first = list.len(s.window)
-    list.append(mut s.window, input)
-    encode_fast(s.window, first, s.base, 0u32, mut s.table[0], mut out)
+    let base = int.wrapping_sub(s.next, start)
+    s.next += n - start
+    encode_fast(data, start, base, 0u32, mut s.table[0], mut out)
+}
+
+/// Decodes the next dependent block of at most max_output bytes in place, into
+/// out[start ..], and returns its length. Matches reach back into
+/// out[.. start], the end of the output so far. The bytes after the block, and
+/// all bytes from start on after a refusal, are unspecified.
+pub fn decompress_next_to(
+    data: Bytes,
+    mut out: Bytes,
+    start: u64,
+    max_output: u64,
+) -> Result[u64, Fault] noalloc {
+    let size = list.len(out)
+    if start > size {
+        return Error(OutputLimit)
+    }
+    decode(data, mut out, 0, start, start + order.min(size - start, max_output))
 }
 
 /// Decodes dependent blocks against the last 64 KiB of output.

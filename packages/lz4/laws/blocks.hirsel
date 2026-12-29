@@ -127,7 +127,9 @@ fn encoders_emit_the_reference_bytes() -> Result[(), String] {
     Ok(())
 }
 
-// 640 KiB in 4 KiB blocks, so that both windows slide.
+// 640 KiB in 4 KiB blocks. Odd blocks see only the 64 KiB before them, so older
+// table entries lie outside the input. The second encoder sees 64 bytes, less
+// than it should: its blocks are larger but valid.
 @test
 fn dependent_blocks_match_the_reference() -> Result[(), String] {
     let wants = ["077d0214f6b37b2f", "e3f7262f020af010"]
@@ -138,18 +140,37 @@ fn dependent_blocks_match_the_reference() -> Result[(), String] {
         let mut decoder = lz4.stream_decoder()
         let mut wire: Bytes = list.new()
         let mut back: Bytes = list.new()
+        let mut whole: Bytes = list.new()
+        list.fill(mut whole, 655360, 0)
+        let mut nearsighted = lz4.stream_encoder()
+        let mut whole_near: Bytes = list.new()
+        list.fill(mut whole_near, 655360, 0)
         let mut out: Bytes = list.new()
         list.fill(mut out, lz4.compress_bound(4096), 0)
         for i in 0u64 .. 160 {
-            let part = list.slice(raw, i * 4096, (i + 1) * 4096)
-            let n = lz4.stream_encode(mut encoder, part, mut out) ?=> |_| "block refused"
+            let start = i * 4096
+            let from = if i % 2 == 1 {
+                int.saturating_sub(start, 65536)
+            } else {
+                0
+            }
+            let part = list.slice(raw, from, start + 4096)
+            let n = lz4.stream_encode(mut encoder, part, start - from, mut out)
+                ?=> |_| "block refused"
             put_word(mut wire, int.narrow(n))
             let block = list.slice(out, 0, n)
             list.append(mut wire, block)
             lz4.stream_decode(mut decoder, block, 4096, mut back) ?=> |_| "own block refused"
+            let _ = lz4.decompress_next_to(block, mut whole, start, 4096) ?=> |_| "refused in place"
+            let low = int.saturating_sub(start, 64)
+            let near = list.slice(raw, low, start + 4096)
+            let m = lz4.stream_encode(mut nearsighted, near, start - low, mut out)
+                ?=> |_| "short history refused"
+            let _ = lz4.decompress_next_to(list.slice(out, 0, m), mut whole_near, start, 4096)
+                ?=> |_| "short history refused in place"
         }
         agree(wire, wants[kind], "stream \(kind)")?
-        if back != raw {
+        if back != raw || whole != raw || whole_near != raw {
             return Error("decoded stream \(kind)")
         }
     }
