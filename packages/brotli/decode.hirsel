@@ -1257,6 +1257,8 @@ fn fast_commands(
         seeds: st.lit_ctx_mode << 8,
         lit_base: int.widen(codes[st.lit_ctx_base]),
     )
+    // Code zero is shortest. At eight bits, only 256 eight-bit literals can fill the tree.
+    let fixed_literals = (codes[st.room.lit_base] & 255) == 8
     let init_w: u64 = list.word_le(input, in_at)
     let mut data: u64 = st.bit_data | (init_w << st.bit_count)
     let mut count: u64 = st.bit_count | 56
@@ -1294,6 +1296,18 @@ fn fast_commands(
             if stop <= st.room.run && (left >> 32) == 0 {
                 if st.lit_is_trivial {
                     let lit_base = st.room.lit_base
+                    if fixed_literals {
+                        let shift = 63 - count
+                        while int.wrapping_add(pos, 8) <= stop && at <= last {
+                            let word: u64 = list.word_le(input, at)
+                            let packed = data | (word << (count & 63))
+                            list.set_word_le(mut out, pos, int.swap_bytes(int.reverse_bits(packed)))
+                            // Retain the high count bits without shifting by 64 at count zero.
+                            data = (word >> 1) >> shift
+                            at = int.wrapping_add(at, 8)
+                            pos = int.wrapping_add(pos, 8)
+                        }
+                    }
                     while int.wrapping_add(pos, 4) <= stop && at <= last {
                         let wl: u64 = list.word_le(input, at)
                         data = data | (wl << (count & 63))

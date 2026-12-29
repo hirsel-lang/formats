@@ -162,6 +162,55 @@ pub fn reference_vectors_decode_exact_bytes() -> Result[(), String] {
 }
 
 @test
+pub fn complete_eight_bit_literal_tree_at_every_offset() -> Result[(), String] {
+    // RFC 7932 literal-only blocks with a single code length (8). Commands
+    // 456, 584, 586, 588, 590, 648, 650 and 651 add 0..7 copy-length bits.
+    // The first literal starts at bit 105 + tail, including in the last header byte.
+    let headers: List[
+        Bytes,
+    ] = [
+        b"\xe2\x1f\x00\x00\x00\x00\x00\x07\x00\x04\x72\x01\xf8\x00",
+        b"\x02\x20\x00\x00\x00\x00\x00\x07\x00\x04\x92\x01\xfc\x00",
+        b"\x22\x20\x00\x00\x00\x00\x00\x07\x00\x84\x92\x01\x00\x01",
+        b"\x42\x20\x00\x00\x00\x00\x00\x07\x00\x04\x93\x01\x04\x01",
+        b"\x62\x20\x00\x00\x00\x00\x00\x07\x00\x84\x93\x01\x08\x01",
+        b"\x82\x20\x00\x00\x00\x00\x00\x07\x00\x04\xa2\x01\x0c\x01",
+        b"\xa2\x20\x00\x00\x00\x00\x00\x07\x00\x84\xa2\x01\x10\x01",
+        b"\xc2\x20\x00\x00\x00\x00\x00\x07\x00\xc4\xa2\x01\x14\x01",
+    ]
+    for tail in 0u64 .. 8 {
+        let mut stream: Bytes = list.new()
+        list.append(mut stream, headers[tail])
+        let mut expected: Bytes = list.new()
+        let mut bit = 105 + tail
+        for i in 0u64 .. 256 + tail {
+            list.push(mut expected, int.truncate(i))
+            // Write each canonical code most significant bit first.
+            for j in 0u64 .. 8 {
+                if (bit & 7) == 0 {
+                    list.push(mut stream, 0)
+                }
+                let b = (i >> (7 - j)) & 1
+                stream[bit >> 3] = stream[bit >> 3] | int.truncate(b << (bit & 7))
+                bit += 1
+            }
+        }
+        let chunks: List[(u64, u64)] = [(4096, 4096), (31, 4096), (1, 7)]
+        for (ic, oc) in chunks {
+            let got = stream_decode_chunks(stream, ic, oc, 4096) ?=> |_| "fixed-width decode failed"
+            if got != expected {
+                return Error("eight-bit literal order or remainder changed")
+            }
+        }
+        let cut = list.slice(stream, 0, list.len(stream) - 1)
+        if stream_decode_chunks(cut, 4096, 4096, 4096) != Error(Truncated()) {
+            return Error("truncated eight-bit literal run accepted")
+        }
+    }
+    Ok(())
+}
+
+@test
 pub fn streaming_chunk_invariance_1_7_4096() -> Result[(), String] {
     let streams: List[
         Bytes,
