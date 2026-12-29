@@ -10,12 +10,14 @@ type Cell {
 
 /// The current token. Its text is reused, so a step that needs no more room
 /// than an earlier one allocates nothing. An Opened token's name is the top of
-/// the stack of open elements.
+/// the stack of open elements. It has the first `count` cells. The others are
+/// left from an earlier tag, for one like it.
 type Held {
     name: Option[Rc[Name]],
     id: u64,
     open: bool,
     cells: List[Cell],
+    count: u64,
     text: String,
     room: u64
 }
@@ -86,7 +88,7 @@ pub fn name_id(parser: Stream) -> u64 {
 
 /// The number of an attribute's name, from the same count as `name_id`.
 pub fn attribute_id(parser: Stream, at: u64) -> u64 {
-    parser.core.held.cells[at].id
+    cell(parser, at).id
 }
 
 /// The text of a Characters or Commented token, or an instruction's data.
@@ -96,16 +98,24 @@ pub fn token_text(parser: Stream) -> View[String] in parser {
 
 /// How many attributes an Opened token has, with namespace declarations.
 pub fn attribute_count(parser: Stream) -> u64 {
-    list.len(parser.core.held.cells)
+    parser.core.held.count
 }
 
 pub fn attribute_name(parser: Stream, at: u64) -> View[Name] in parser {
-    view parser.core.held.cells[at].name
+    let found = cell(parser, at)
+    view found.name
 }
 
 pub fn attribute_value(parser: Stream, at: u64) -> View[String] in parser {
-    let cell = view parser.core.held.cells[at]
-    string.slice(parser.core.held.text, cell.from, cell.to)
+    let found = cell(parser, at)
+    string.slice(parser.core.held.text, found.from, found.to)
+}
+
+fn cell(parser: Stream, at: u64) -> View[Cell] in parser {
+    if at >= parser.core.held.count {
+        fail("the token has no such attribute")
+    }
+    view parser.core.held.cells[at]
 }
 
 fn general_step(mut s: Stream) -> Result[Option[Token], Error] {
@@ -212,6 +222,7 @@ fn hold(mut p: Parser, take event: Event) -> Result[Token, Error] {
                 )
                 p.serials += 1
             }
+            p.held.count = list.len(p.held.cells)
             p.held.id = p.serials
             p.serials += 1
             p.held.open = true

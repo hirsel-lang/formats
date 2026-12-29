@@ -534,13 +534,14 @@ fn stream_tags_do_not_depend_on_pieces() {
         (b"<a b='1' c='2' b='3'></a>", "syntax"),
         (b"<a p:b='1' q:b='2'></a>", "namespace"),
         (b"<a b='1'c='2'></a>", "syntax"),
+        (b"<a b '1' c='2'></a>", "syntax"),
         (b"<a b=1></a>", "syntax"),
         (b"<a / ></a>", "syntax"),
         (b"<a b='<'></a>", "syntax"),
         (b"<a b='&none;'></a>", "entity"),
         (b"<a b='&#0;'></a>", "character"),
         (b"<a b='\x01'></a>", "character"),
-        (b"<a b='\xef\xbf\xbf'></a>", "character"),
+        (b"<a b='\xef\xbf\xbf' c='2'></a>", "character"),
         (b"<a b='\xed\xa0\x80'></a>", "encoding"),
         (b"<p:a:b></p:a:b>", "namespace"),
         (b"<p:></p:>", "namespace"),
@@ -551,12 +552,18 @@ fn stream_tags_do_not_depend_on_pieces() {
         (b"<a></b>", "syntax"),
     ]
     for (tag, expected) in rows {
-        let mut input: Bytes = list.new()
-        list.append(mut input, b"<r xmlns:p='urn:same' xmlns:q='urn:same'>")
-        list.append(mut input, tag)
-        list.append(mut input, b"text that follows the tag for a whole row</r>")
-        assert(refusal(input, 1, caps) == expected)
-        assert(refusal(input, list.len(input), caps) == expected)
+        // After the same tag three times, the reader expects another.
+        for before in [0u64, 3u64] {
+            let mut input: Bytes = list.new()
+            list.append(mut input, b"<r xmlns:p='urn:same' xmlns:q='urn:same'>")
+            for _ in 0 .. before {
+                list.append(mut input, b"<a b='1' c='2'></a>")
+            }
+            list.append(mut input, tag)
+            list.append(mut input, b"text that follows the tag for a whole row</r>")
+            assert(refusal(input, 1, caps) == expected)
+            assert(refusal(input, list.len(input), caps) == expected)
+        }
     }
     let input =
         b"<r xmlns='d' xmlns:p='u' xmlns:q='v'><p:x p:k='1' q:k='&lt; \r\n' key='3'/><y>text that follows</y></r>"
@@ -595,6 +602,46 @@ fn stream_tags_do_not_depend_on_pieces() {
         }
     }
     assert(least > list.len(input))
+    // Tags nearly like those before them, in a scope that gives their prefix again.
+    let mut like: Bytes = b"<r xmlns:p='u' xmlns:q='v'>"
+    for scope in [b"<s>", b"<s xmlns:p='w'>", b"<s xmlns='d'>"] {
+        list.append(mut like, scope)
+        for tag in [
+            b"<p:x p:k='1' q:k='2'/>",
+            b"<p:x p:k='1' q:k='2'/>",
+            b"<p:x p:k='3' q:k='4'/>",
+            b"<p:x p:k=\"5'\" q:k=''></p:x>",
+            b"<p:x q:k='6' p:k='7'/>",
+            b"<p:x p:k='8'/>",
+            b"<p:x p:k='9' q:k='10' k='11'/>",
+            b"<p:x p:k='\xc3\xa9' q:k='&amp;'/>",
+            b"<p:x p:k='1' q:k='&lt;'/>",
+            b"<p:x p:k='12' q:k='13' />",
+            b"<p:x p:k='14' q:kk='15'/>",
+            b"<p:xx p:k='16' q:k='17'/>",
+            b"<p:x/><p:x/><p:x/><x/><x/><x/><k k='18'/><k k='19'/><k k='20'/>",
+            b"<m n='21'/><m n='22'/><m n='23'/><k k='24'/><m n='25'/><k k='26'/>",
+        ] {
+            list.append(mut like, tag)
+        }
+        list.append(mut like, b"</s>")
+    }
+    list.append(mut like, b"text that follows the tags for a whole row</r>")
+    let split = result.unwrap(in_pieces(like, 1, caps))
+    let (mut under, mut enough) = (0u64, caps.max_steps)
+    let mut tight = caps
+    while enough - under > 1 {
+        tight.max_steps = (under + enough) / 2
+        if result.is_ok(in_pieces(like, 1, tight)) {
+            enough = tight.max_steps
+        } else {
+            under = tight.max_steps
+        }
+    }
+    tight.max_steps = enough
+    assert(result.unwrap(in_pieces(like, list.len(like), tight)) == split)
+    tight.max_steps = under
+    assert(refusal(like, list.len(like), tight) == "steps")
     // The same spelling means another name when a scope opens or ends.
     let scopes =
         b"<r xmlns:p='u'><p:x/><s xmlns:p='v' xmlns='d'><p:x/><x p:x='1' x='2'/></s><p:x/><x/>text that follows the tags for a whole row</r>"

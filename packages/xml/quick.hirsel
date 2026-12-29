@@ -64,7 +64,11 @@ fn quick(mut p: Parser, hold: bool, mut out: Option[Event]) -> Option[Token] {
         b'/' => quick_end(mut p, hold, mut out),
         b'!' => None,
         b'?' => None,
-        _ => quick_start(mut p, hold, mut out),
+        _ => if hold && quick_again(mut p) {
+            Some(Opened)
+        } else {
+            quick_start(mut p, hold, mut out)
+        },
     }
 }
 
@@ -286,6 +290,9 @@ fn quick_start(mut p: Parser, hold: bool, mut out: Option[Event]) -> Option[Toke
     if cost > p.steps {
         return None
     }
+    if hold && tag.slot != UNKNOWN && count <= SHAPE_NAMES {
+        quick_remember(mut p, from, tag, cost - (at - p.at))
+    }
     let Some((take name, id)) = quick_shared(mut p, from, colon, to, scope, tag) else {
         return None
     }
@@ -312,6 +319,209 @@ fn quick_start(mut p: Parser, hold: bool, mut out: Option[Event]) -> Option[Toke
     p.at = at
     p.empty_end = empty
     Some(Opened)
+}
+
+/// The names of a past tag in order, each by its slot and serial. While the
+/// stamp is the parser's, a tag of the same names is charged the same for them.
+type Shape {
+    stamp: u64,
+    cost: u64,
+    count: u64,
+    slots: Inline[u64, 7],
+    serials: Inline[u64, 7]
+}
+
+/// The most attributes of a remembered tag. Its own name comes before theirs.
+const SHAPE_NAMES: u64 = 6
+
+/// Two shapes for each of 16 homes, so that tags which differ in one attribute
+/// can take turns.
+const SHAPES: u64 = 32
+
+fn shape_home(input: Bytes, from: u64) -> u64 {
+    let first: u64 = int.widen(input[from])
+    let second: u64 = int.widen(input[from + 1])
+    (first + second * 5) % (SHAPES / 2) * 2
+}
+
+/// Keep the shape of the scanned tag when all its names are in their slots.
+fn quick_remember(mut p: Parser, from: u64, tag: Resolved, cost: u64) {
+    let count = list.len(p.spans)
+    let mut slots: Inline[u64, 7] = [0; 7]
+    let mut serials: Inline[u64, 7] = [0; 7]
+    slots[0] = tag.slot
+    serials[0] = tag.serial
+    for i in 0u64 .. count {
+        let known = p.spans[i].known
+        if known.slot == UNKNOWN {
+            return
+        }
+        slots[i + 1] = known.slot
+        serials[i + 1] = known.serial
+    }
+    if list.len(p.shapes) == 0 {
+        if let Error(_) = list.try_reserve(mut p.shapes, SHAPES) {
+            return
+        }
+        for _ in 0 .. SHAPES {
+            list.push(
+                mut p.shapes,
+                Shape(stamp: UNKNOWN, cost: 0, count: 0, slots: [0; 7], serials: [0; 7]),
+            )
+        }
+    }
+    let home = shape_home(p.input, from)
+    let past = view p.shapes[home]
+    if past.stamp == p.stamp && past.count == count && past.serials == serials {
+        return
+    }
+    p.shapes[home + 1] = p.shapes[home]
+    p.shapes[home] = Shape(stamp: p.stamp, cost, count, slots, serials)
+}
+
+/// Hold the start tag at the parser's place if it is like a remembered one.
+fn quick_again(mut p: Parser) -> bool {
+    let from = p.at + 1
+    if list.len(p.shapes) == 0
+        || list.len(p.input) - from < 32
+        || list.len(p.stack) >= p.limits.max_depth {
+        return false
+    }
+    let home = shape_home(p.input, from)
+    quick_like(mut p, home) || quick_like(mut p, home + 1)
+}
+
+/// The end of a remembered name at a position with a full row, if it is there.
+fn quick_name_again(p: Parser, slot: u64, serial: u64, from: u64) -> Option[u64] {
+    let Some(held) = p.names[slot] else {
+        return None
+    }
+    let size = string.byte_len(held.name.qualified)
+    let row: Simd[u8, 32] = list.lanes(p.input, from)
+    let mask = (1u64 << size) - 1
+    if held.serial != serial || simd.bitmask(simd.eq(row, held.row)) & mask != mask {
+        return None
+    }
+    Some(from + size)
+}
+
+/// Hold a start tag of the same names as the shape, spaced and valued in the
+/// plainest way. False leaves the parser as it was.
+fn quick_like(mut p: Parser, place: u64) -> bool {
+    let shape = view p.shapes[place]
+    if shape.stamp != p.stamp {
+        return false
+    }
+    let Some(end) = quick_name_again(p, shape.slots[0], shape.serials[0], p.at + 1) else {
+        return false
+    }
+    let count = shape.count
+    let cost = shape.cost
+    let mut at = end
+    let mut froms: Inline[u64, 7] = [0; 7]
+    let mut ends: Inline[u64, 7] = [0; 7]
+    for i in 1 .. count + 1 {
+        if list.len(p.input) - at < 40 || p.input[at] != b' ' {
+            return false
+        }
+        let Some(name_end) = quick_name_again(p, shape.slots[i], shape.serials[i], at + 1) else {
+            return false
+        }
+        let mark = p.input[name_end + 1]
+        if p.input[name_end] != b'=' || (mark != b'"' && mark != b'\'') {
+            return false
+        }
+        let Some((close, plain, ascii)) = quick_value(p.input, name_end + 2, mark) else {
+            return false
+        }
+        if !plain || !ascii {
+            return false
+        }
+        froms[i] = name_end + 2
+        ends[i] = close
+        at = close + 1
+    }
+    if list.len(p.input) - at < 2 {
+        return false
+    }
+    let empty = p.input[at] == b'/'
+    if empty {
+        at += 1
+    }
+    if p.input[at] != b'>' {
+        return false
+    }
+    at += 1
+    if cost + (at - p.at) > p.steps {
+        return false
+    }
+    if list.len(p.stack) == list.capacity(p.stack) {
+        if let Error(_) = list.try_reserve(mut p.stack, 1) {
+            return false
+        }
+    }
+    if count == 0 {
+        string.truncate(mut p.held.text, 0)
+    } else if !quick_cells_again(mut p, place, froms, ends) {
+        return false
+    }
+    let (slot, id) = (p.shapes[place].slots[0], p.shapes[place].serials[0])
+    let Some(known) = p.names[slot] else {
+        return false
+    }
+    let name = rc.share(known.name)
+    p.held.count = count
+    p.held.id = id
+    p.held.open = true
+    let scope = list.len(p.bindings)
+    list.push(mut p.stack, Frame(name: take name, scope: scope))
+    p.steps -= cost + (at - p.at)
+    p.at = at
+    p.empty_end = empty
+    true
+}
+
+/// Hold ASCII values that need no decoding, with all that stands between them.
+/// A cell whose name an earlier tag left there keeps it.
+fn quick_cells_again(
+    mut p: Parser,
+    place: u64,
+    froms: Inline[u64, 7],
+    ends: Inline[u64, 7],
+) -> bool {
+    let count = p.shapes[place].count
+    let first = froms[1]
+    if let Error(_) = room(mut p.held, ends[count] - first) {
+        return false
+    }
+    if list.capacity(p.held.cells) < count {
+        if let Error(_) = list.try_reserve(mut p.held.cells, count) {
+            return false
+        }
+    }
+    if !string.try_append_utf8(mut p.held.text, list.slice(p.input, first, ends[count])) {
+        return false
+    }
+    for i in 0 .. count {
+        let id = p.shapes[place].serials[i + 1]
+        let from = froms[i + 1] - first
+        let to = ends[i + 1] - first
+        if i < list.len(p.held.cells) && p.held.cells[i].id == id {
+            p.held.cells[i].from = from
+            p.held.cells[i].to = to
+            continue
+        }
+        let Some(known) = p.names[p.shapes[place].slots[i + 1]] else {
+            return false
+        }
+        let next = Cell(name: rc.share(known.name), id: id, from: from, to: to)
+        if i < list.len(p.held.cells) {
+            p.held.cells[i] = take next
+        } else {
+            list.push(mut p.held.cells, take next)
+        }
+    }
+    true
 }
 
 /// The names and values of the scanned attributes.
@@ -344,6 +554,7 @@ fn quick_cells(mut p: Parser) -> bool {
     let count = list.len(p.spans)
     if count == 0 {
         list.clear(mut p.held.cells)
+        p.held.count = 0
         string.truncate(mut p.held.text, 0)
         return true
     }
@@ -383,6 +594,7 @@ fn quick_cells(mut p: Parser) -> bool {
             Cell(name: take key, id: id, from: from, to: string.byte_len(p.held.text)),
         )
     }
+    p.held.count = count
     true
 }
 

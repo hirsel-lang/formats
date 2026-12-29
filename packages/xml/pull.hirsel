@@ -91,6 +91,7 @@ pub opaque type Parser {
     stack: List[Frame],
     bindings: List[Binding],
     spans: List[Span],
+    shapes: List[Shape],
     names: List[Option[Known]],
     names_bytes: u64,
     serials: u64,
@@ -126,11 +127,12 @@ fn new_parser(take input: Bytes, limits: Limits) -> Parser {
         stack: list.new(),
         bindings: list.new(),
         spans: list.new(),
+        shapes: list.new(),
         names: list.new(),
         names_bytes: 0,
         serials: 0,
         stamp: 0,
-        held: Held(name: None, id: 0, open: false, cells: list.new(), text: "", room: 0),
+        held: Held(name: None, id: 0, open: false, cells: list.new(), count: 0, text: "", room: 0),
     )
 }
 
