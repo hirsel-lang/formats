@@ -145,6 +145,11 @@ fn stream_boundaries() {
     all_splits(b"<\xc3\xa9 a=\"x\r\ny\">abc]]&gt;\rZ</\xc3\xa9>", "<{}é {}a=x y>abc]]>\nZ</é>")
     all_splits(b"\xff\xfe<\x00r\x00>\x00\x3c\xd8\x40\xdf<\x00/\x00r\x00>\x00", "<{}r>🍀</r>")
     all_splits(b"<?xml version='1.0' encoding='ISO-8859-1'?><r>\xe9</r>", "<{}r>é</r>")
+    // Two ideographs with the bytes of `</r>`.
+    all_splits(
+        b"\xfe\xff\x00<\x00r\x00></r>\x00x\x00x\x00x\x00x\x00x\x00x\x00x\x00x\x00x\x00x\x00<\x00/\x00r\x00>",
+        "<{}r>\u{3c2f}\u{723e}xxxxxxxxxx</r>",
+    )
 }
 
 @test
@@ -334,14 +339,16 @@ fn streamed(data: Bytes, caps: xml.Limits) -> Result[String, xml.Error] {
 }
 
 /// The transcript of feed, after checking that the tokens of step have the same
-/// one, or stop at the same refusal.
+/// one, or stop at the same refusal, with and without reading leaves at once.
 fn in_pieces(data: Bytes, piece: u64, caps: xml.Limits) -> Result[String, xml.Error] {
     let fed = fed_pieces(data, piece, caps)
-    let stepped = stepped_pieces(data, piece, caps)
-    match (view fed, view stepped) {
-        (Ok(a), Ok(b)) => assert(a == b),
-        (Error(a), Error(b)) => assert(class(a) == class(b)),
-        _ => fail("feed and step disagree on acceptance"),
+    for leaves in [false, true] {
+        let stepped = stepped_pieces(data, piece, caps, leaves)
+        match (view fed, view stepped) {
+            (Ok(a), Ok(b)) => assert(a == b),
+            (Error(a), Error(b)) => assert(class(a) == class(b)),
+            _ => fail("feed and step disagree on acceptance"),
+        }
     }
     take fed
 }
@@ -359,7 +366,12 @@ fn numbered(mut names: Map[u64, String], id: u64, name: xml.Name) {
     }
 }
 
-fn note(mut out: String, mut names: Map[u64, String], mut s: xml.Stream) -> Result[(), xml.Error] {
+fn note(
+    mut out: String,
+    mut names: Map[u64, String],
+    mut s: xml.Stream,
+    leaves: bool,
+) -> Result[(), xml.Error] {
     while let Some(token) = xml.step(mut s)? {
         match token {
             Opened => {
@@ -374,6 +386,9 @@ fn note(mut out: String, mut names: Map[u64, String], mut s: xml.Stream) -> Resu
                     )
                 }
                 string.push(mut out, ">")
+                if leaves && xml.leaf(mut s) {
+                    string.push(mut out, "\(xml.token_text(s))</\(xml.token_name(s).qualified)>")
+                }
             },
             Closed => string.push(mut out, "</\(xml.token_name(s).qualified)>"),
             Characters => string.push(mut out, xml.token_text(s)),
@@ -386,10 +401,15 @@ fn note(mut out: String, mut names: Map[u64, String], mut s: xml.Stream) -> Resu
     Ok(())
 }
 
-fn stepped_pieces(data: Bytes, piece: u64, caps: xml.Limits) -> Result[String, xml.Error] {
+fn stepped_pieces(
+    data: Bytes,
+    piece: u64,
+    caps: xml.Limits,
+    leaves: bool,
+) -> Result[String, xml.Error] {
     let mut s = xml.stream(caps)
     let mut out = ""
-    let read = step_all(data, piece, mut s, mut out)
+    let read = step_all(data, piece, mut s, mut out, leaves)
     if let Error(ParserFailed) = xml.step(mut s) {} else {
         fail("stepped past the end")
     }
@@ -403,17 +423,23 @@ fn stepped_pieces(data: Bytes, piece: u64, caps: xml.Limits) -> Result[String, x
     Ok(take out)
 }
 
-fn step_all(data: Bytes, piece: u64, mut s: xml.Stream, mut out: String) -> Result[(), xml.Error] {
+fn step_all(
+    data: Bytes,
+    piece: u64,
+    mut s: xml.Stream,
+    mut out: String,
+    leaves: bool,
+) -> Result[(), xml.Error] {
     let mut at = 0u64
     let mut names: Map[u64, String] = map.new()
     while at < list.len(data) {
         let end = order.min(list.len(data) - at, piece) + at
         xml.give(mut s, list.slice(data, at, end))?
-        note(mut out, mut names, mut s)?
+        note(mut out, mut names, mut s, leaves)?
         at = end
     }
     xml.last(mut s)?
-    note(mut out, mut names, mut s)
+    note(mut out, mut names, mut s, leaves)
 }
 
 fn fed_pieces(data: Bytes, piece: u64, caps: xml.Limits) -> Result[String, xml.Error] {

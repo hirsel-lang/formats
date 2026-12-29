@@ -11,9 +11,12 @@ type Cell {
 /// The current token. Its text is reused, so a step that needs no more room
 /// than an earlier one allocates nothing. An Opened token's name is the top of
 /// the stack of open elements. It has the first `count` cells. The others are
-/// left from an earlier tag, for one like it.
+/// left from an earlier tag, for one like it. `ended` keeps the last element
+/// that ended at each depth, whose name the next one there can take. Without a
+/// `name`, a Closed token has the one ended last.
 type Held {
     name: Option[Rc[Name]],
+    ended: List[Option[Frame]],
     id: u64,
     open: bool,
     cells: List[Cell],
@@ -68,6 +71,20 @@ pub fn step(mut parser: Stream) -> Result[Option[Token], Error] {
     take token
 }
 
+/// After an Opened token, read the rest of the element at once when it is only
+/// text and all there, as `step` would by its Characters and Closed tokens. The stream then stands
+/// on Closed, with the text in `token_text`. False reads nothing, and the next
+/// step does. Either way the attributes are gone.
+pub fn leaf(mut parser: Stream) -> bool {
+    if parser.cursor != 0 || parser.core.empty_end {
+        return false
+    }
+    let InRoot = parser.core.phase else {
+        return false
+    }
+    quick_leaf(mut parser.core)
+}
+
 /// The element name of an Opened or Closed token.
 pub fn token_name(parser: Stream) -> View[Name] in parser {
     if parser.core.held.open {
@@ -75,7 +92,10 @@ pub fn token_name(parser: Stream) -> View[Name] in parser {
     }
     match parser.core.held.name {
         Some(name) => view name,
-        None => fail("the token has no name"),
+        None => match parser.core.held.ended[list.len(parser.core.stack)] {
+            Some(frame) => view frame.name,
+            None => fail("the token has no name"),
+        },
     }
 }
 
@@ -147,13 +167,7 @@ fn common_step(mut s: Stream) -> Option[Token] {
     }
     if s.core.empty_end {
         s.core.empty_end = false
-        let Frame(name: take name, scope: scope) = option.unwrap(list.pop(mut s.core.stack))
-        leave(mut s.core, scope)
-        if list.len(s.core.stack) == 0 {
-            s.core.phase = AfterRoot
-        }
-        s.core.held.name = Some(take name)
-        s.core.held.open = false
+        hold_end(mut s.core)
         return Some(Closed)
     }
     let at = s.core.at
@@ -189,6 +203,50 @@ fn room(mut held: Held, size: u64) -> Result[(), Error] {
         string.truncate(mut held.text, 0)
     }
     Ok(())
+}
+
+/// End the innermost element and stand on its Closed token.
+fn hold_end(mut p: Parser) {
+    let take frame = end_frame(mut p)
+    let depth = list.len(p.stack)
+    p.held.open = false
+    while list.len(p.held.ended) <= depth {
+        if let Error(_) = list.try_reserve(mut p.held.ended, 1) {
+            let Frame(name: take name, ..) = take frame
+            p.held.name = Some(take name)
+            return
+        }
+        list.push(mut p.held.ended, None)
+    }
+    p.held.ended[depth] = Some(take frame)
+    if let Some(_) = p.held.name {
+        p.held.name = None
+    }
+}
+
+fn end_frame(mut p: Parser) -> Frame {
+    let take frame = option.unwrap(list.pop(mut p.stack))
+    leave(mut p, frame.scope)
+    if list.len(p.stack) == 0 {
+        p.phase = AfterRoot
+    }
+    take frame
+}
+
+/// The name of the element that last ended at this depth, if it has this number.
+fn ended_name(mut p: Parser, id: u64) -> Option[Rc[Name]] {
+    let depth = list.len(p.stack)
+    if depth >= list.len(p.held.ended) {
+        return None
+    }
+    let Some(frame) = p.held.ended[depth] else {
+        return None
+    }
+    if frame.id != id {
+        return None
+    }
+    let Frame(name: take name, ..) = replace(mut p.held.ended[depth], None)?
+    Some(take name)
 }
 
 fn hold_text(mut held: Held, value: String) -> Result[(), Error] {

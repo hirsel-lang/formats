@@ -47,15 +47,8 @@ const NAME_HIGH: Inline[u8, 16] = [0, 0, 1, 2, 4, 8, 4, 2, 0, 0, 0, 0, 0, 0, 0, 
 /// Read a common tag, or leave the parser as it was. The token is held in
 /// place, or else its event is put in `out`.
 fn quick(mut p: Parser, hold: bool, mut out: Option[Event]) -> Option[Token] {
-    match p.enc {
-        Utf8 => {},
-        Utf8Bom => {},
-        xml.Utf16Be
-            | xml.Utf16Le
-            | xml.Bare16Be
-            | xml.Bare16Le
-            | xml.Latin1
-            | xml.Ascii => return None,
+    if !in_utf8(p) {
+        return None
     }
     if list.len(p.input) - p.at < 2 || p.input[p.at] != b'<' {
         return None
@@ -73,37 +66,78 @@ fn quick(mut p: Parser, hold: bool, mut out: Option[Event]) -> Option[Token] {
 }
 
 fn quick_end(mut p: Parser, hold: bool, mut out: Option[Event]) -> Option[Token] {
+    let size = quick_closes(p, p.at)?
+    if 2 * size + 4 > p.steps {
+        return None
+    }
+    p.steps -= 2 * size + 4
+    p.at += size + 3
+    if hold {
+        hold_end(mut p)
+    } else {
+        let Frame(name: take name, ..) = end_frame(mut p)
+        out = Some(End(take name))
+    }
+    Some(Closed)
+}
+
+/// The size of the open element's name when its end tag is at a position.
+fn quick_closes(p: Parser, at: u64) -> Option[u64] {
     let depth = list.len(p.stack)
     if depth == 0 {
         return None
     }
-    let from = p.at + 2
+    let from = at + 2
     let size = string.byte_len(p.stack[depth - 1].name.qualified)
     let close = from + size
-    let cost = 2 * size + 4
     if close >= list.len(p.input)
         || p.input[close] != b'>'
-        || cost > p.steps
+        || p.input[at + 1] != b'/'
         || list.slice(p.input, from, close) != string.as_bytes(p.stack[depth - 1].name.qualified) {
         return None
     }
-    let Some(take frame) = list.pop(mut p.stack) else {
-        return None
+    Some(size)
+}
+
+fn in_utf8(p: Parser) -> bool noalloc {
+    match p.enc {
+        Utf8 | Utf8Bom => true,
+        xml.Utf16Be | xml.Utf16Le | xml.Bare16Be | xml.Bare16Le | xml.Latin1 | xml.Ascii => false,
     }
-    let Frame(name: take name, scope: scope) = take frame
-    p.steps -= cost
-    p.at = close + 1
-    leave(mut p, scope)
-    if depth == 1 {
-        p.phase = AfterRoot
+}
+
+/// Hold the rest of the open element when it is text and an end tag.
+fn quick_leaf(mut p: Parser) -> bool {
+    let from = p.at
+    let total = list.len(p.input)
+    if total - from < 32 || !in_utf8(p) {
+        return false
     }
-    if hold {
-        p.held.name = Some(take name)
-        p.held.open = false
-    } else {
-        out = Some(End(take name))
+    let row: Simd[u8, 32] = list.lanes(p.input, from)
+    let tag: Simd[u8, 32] = simd.splat(b'<')
+    let found = simd.bitmask(simd.eq(row, tag))
+    let mut end = from + int.widen(int.trailing_zeros(found | 0x100000000))
+    if found == 0 {
+        let Some(at) = list.find_byte(p.input, end, total, b'<') else {
+            return false
+        }
+        end = at
     }
-    Some(Closed)
+    let Some(size) = quick_closes(p, end) else {
+        return false
+    }
+    if end - from + 2 * size + 4 > p.steps {
+        return false
+    }
+    if end == from {
+        string.truncate(mut p.held.text, 0)
+    } else if !hold_characters(mut p, end) {
+        return false
+    }
+    p.steps -= 2 * size + 4
+    p.at += size + 3
+    hold_end(mut p)
+    true
 }
 
 fn quick_name_start(byte: u8) -> bool {
@@ -314,7 +348,7 @@ fn quick_start(mut p: Parser, hold: bool, mut out: Option[Event]) -> Option[Toke
         }
         out = Some(Start(Element(name: rc.share(name), attributes: take attributes)))
     }
-    list.push(mut p.stack, Frame(name: take name, scope: scope))
+    list.push(mut p.stack, Frame(name: take name, scope: scope, id: id))
     p.steps -= cost
     p.at = at
     p.empty_end = empty
@@ -466,15 +500,20 @@ fn quick_like(mut p: Parser, place: u64) -> bool {
         return false
     }
     let (slot, id) = (p.shapes[place].slots[0], p.shapes[place].serials[0])
-    let Some(known) = p.names[slot] else {
-        return false
+    let name = match ended_name(mut p, id) {
+        Some(take name) => take name,
+        None => {
+            let Some(known) = p.names[slot] else {
+                return false
+            }
+            rc.share(known.name)
+        },
     }
-    let name = rc.share(known.name)
     p.held.count = count
     p.held.id = id
     p.held.open = true
     let scope = list.len(p.bindings)
-    list.push(mut p.stack, Frame(name: take name, scope: scope))
+    list.push(mut p.stack, Frame(name: take name, scope: scope, id: id))
     p.steps -= cost + (at - p.at)
     p.at = at
     p.empty_end = empty

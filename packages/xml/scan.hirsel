@@ -46,7 +46,10 @@ fn restack(mut p: Parser, d: Draft) -> Result[(), Error] {
     while list.len(p.stack) < list.len(d.open) {
         let element = d.open[list.len(p.stack)]
         reserve(mut p.stack, 1)?
-        list.push(mut p.stack, Frame(name: rc.share(d.kept[element.name]), scope: element.scope))
+        list.push(
+            mut p.stack,
+            Frame(name: rc.share(d.kept[element.name]), scope: element.scope, id: UNKNOWN),
+        )
     }
     Ok(())
 }

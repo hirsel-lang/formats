@@ -43,6 +43,11 @@ stream, and the next step replaces what they show. `name_id` and `attribute_id`
 number the names. Equal numbers mean equal names, so a reader can keep what a
 name means to it in a list. A name can get another number later.
 
+After an Opened token, `xml.leaf(mut parser)` reads the rest of an element that
+holds only text, when all of it is there. It returns true with the stream on the
+Closed token and the text in `token_text`. When it returns false, go on with
+`step`. The attributes are gone in both cases, so read them first.
+
 `xml.parse` returns a document whose nodes are numbered in document order.
 `xml.root` gives the document element. Walk with `node_child`, `node_next` and
 `node_parent`:
