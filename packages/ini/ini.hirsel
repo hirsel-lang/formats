@@ -11,21 +11,12 @@ pub fn defaults() -> Limits noalloc {
     Limits(byte_limit: 1048576, max_sections: 4096, max_entries: 65536)
 }
 
-/// One key-value pair within a section.
-pub type Entry: key {
-    key: String,
-    value: String,
-}
+/// The values of one section by key, in file order.
+pub type Section = Map[String, String]
 
-/// One INI section preserving entry order. The global default section has `name == ""`.
-pub type Section: key {
-    name: String,
-    entries: List[Entry],
-}
-
-/// Ordered INI document preserving section and key order.
-pub type Document: key {
-    sections: List[Section],
+/// The sections by name, in file order. Entries before any header are in section `""`.
+pub type Document {
+    sections: Map[String, Section],
 }
 
 /// Structured diagnostic reason for parse or format errors.
@@ -53,7 +44,7 @@ pub type ValueError: key = InvalidBool | InvalidInt
 
 /// An empty INI document.
 pub fn new() -> Document {
-    Document(sections: list.new())
+    Document(sections: map.new())
 }
 
 fn is_hspace(b: u8) -> bool noalloc {
@@ -159,49 +150,41 @@ fn skip_to_eol(b: Bytes, at: u64) -> u64 noalloc {
     pos
 }
 
-fn find_section_index(doc: Document, name: String) -> Option[u64] noalloc {
-    for i in 0u64 .. list.len(doc.sections) {
-        if doc.sections[i].name == name {
-            return Some(i)
-        }
-    }
-    None
-}
-
-/// Where the document being parsed holds each section, and each key of each section.
-type Index {
-    sections: Map[String, u64],
-    keys: List[Map[String, u64]],
-}
-
-fn ensure_section(
-    mut doc: Document,
-    mut index: Index,
+/// The section that entries are read into, held outside the document while it is open.
+type Open {
     name: String,
+    entries: Section,
+}
+
+fn open_section(
+    mut doc: Document,
+    take name: String,
     max_sections: u64,
     line: u64,
-) -> Result[u64, Error] {
-    if let Some(idx) = map.get(index.sections, name) {
-        return Ok(idx)
+) -> Result[Open, Error] {
+    if let Some(
+        take entries,
+    ) = map.update(
+        mut doc.sections,
+        name,
+        fn(mut found: Section) -> Section {
+            replace(mut found, map.new())
+        },
+    ) {
+        return Ok(Open(name: take name, entries: take entries))
     }
-    if list.len(doc.sections) >= max_sections {
+    if map.len(doc.sections) >= max_sections {
         return Error(Error(line, reason: SectionLimit))
     }
-    let idx = list.len(doc.sections)
-    list.push(mut doc.sections, Section(name: string.from(name), entries: list.new()))
-    map.insert(mut index.sections, string.from(name), idx)
-    list.push(mut index.keys, map.new())
-    Ok(idx)
+    map.insert(mut doc.sections, clone(name), map.new())
+    Ok(Open(name: take name, entries: map.new()))
 }
 
-fn put_entry(mut sec: Section, take key: String, take value: String) {
-    for i in 0u64 .. list.len(sec.entries) {
-        if sec.entries[i].key == key {
-            sec.entries[i].value = take value
-            return
-        }
+fn close_section(mut doc: Document, take open: Option[Open]) {
+    if let Some(take section) = take open {
+        let Open(name: take name, entries: take entries) = take section
+        map.insert(mut doc.sections, take name, take entries)
     }
-    list.push(mut sec.entries, Entry(key: take key, value: take value))
 }
 
 fn parse_section_header(
@@ -376,8 +359,7 @@ fn parse_text(source: String, limits: Limits) -> Result[Document, Error] {
     let input = string.as_bytes(source)
     let n = list.len(input)
     let mut doc = new()
-    let mut index = Index(sections: map.new(), keys: list.new())
-    let mut current_section: Option[u64] = None
+    let mut current: Option[Open] = None
     let stops = KEY_STOPS
     let mut total_entries = 0u64
     let mut at = 0u64
@@ -405,8 +387,8 @@ fn parse_text(source: String, limits: Limits) -> Result[Document, Error] {
         }
         if input[at] == b'[' {
             let (name, next_at, next_line) = parse_section_header(source, at, line)?
-            let idx = ensure_section(mut doc, mut index, name, limits.max_sections, line)?
-            current_section = Some(idx)
+            close_section(mut doc, replace(mut current, None))
+            current = Some(open_section(mut doc, take name, limits.max_sections, line)?)
             at = next_at
             line = next_line
             continue
@@ -455,52 +437,41 @@ fn parse_text(source: String, limits: Limits) -> Result[Document, Error] {
         } else {
             parse_unquoted_value(source, val_at, line)?
         }
-        let sec_idx = match current_section {
-            Some(idx) => idx,
-            None => {
-                let idx = ensure_section(mut doc, mut index, "", limits.max_sections, start_line)?
-                current_section = Some(idx)
-                idx
-            },
+        if let None = current {
+            current = Some(open_section(mut doc, "", limits.max_sections, start_line)?)
         }
-        if let Some(i) = map.get(index.keys[sec_idx], key) {
-            doc.sections[sec_idx].entries[i].value = take value
-        } else {
-            if total_entries >= limits.max_entries {
+        if let Some(mut section) = current {
+            let count = map.len(section.entries)
+            if total_entries >= limits.max_entries && !std.map.contains(section.entries, key) {
                 return Error(Error(line: start_line, reason: EntryLimit))
             }
-            let i = list.len(doc.sections[sec_idx].entries)
-            map.insert(mut index.keys[sec_idx], clone(key), i)
-            list.push(mut doc.sections[sec_idx].entries, Entry(key: take key, value: take value))
-            total_entries += 1
+            map.insert(mut section.entries, take key, take value)
+            total_entries += map.len(section.entries) - count
         }
         at = next_at
         line = next_line
     }
+    close_section(mut doc, take current)
     Ok(take doc)
 }
 
 /// Lists section names in document order (the global default section is `""`).
 pub fn sections(doc: Document) -> List[String] {
-    let mut out: List[String] = list.with_capacity(list.len(doc.sections))
-    for s in doc.sections {
-        list.push(mut out, string.from(s.name))
+    let mut out: List[String] = list.with_capacity(map.len(doc.sections))
+    for (name, _) in doc.sections {
+        list.push(mut out, string.from(name))
     }
     take out
 }
 
 /// Returns a view of the named section, or `None` if absent.
 pub fn section(doc: Document, name: String) -> Option[View[Section]] in doc {
-    let idx = find_section_index(doc, name)?
-    Some(doc.sections[idx])
+    map.get(doc.sections, name)
 }
 
 /// Whether the document contains the named section.
 pub fn has_section(doc: Document, name: String) -> bool noalloc {
-    match find_section_index(doc, name) {
-        Some(_) => true,
-        None => false,
-    }
+    std.map.contains(doc.sections, name)
 }
 
 /// Returns the raw string value for `(section, key)`, or `None` if absent.
@@ -510,14 +481,7 @@ pub fn get(
     section_name: String,
     key: String,
 ) -> Option[View[String]] in doc noalloc {
-    let idx = find_section_index(doc, section_name)?
-    let entries = doc.sections[idx].entries
-    for i in 0u64 .. list.len(entries) {
-        if entries[i].key == key {
-            return Some(entries[i].value)
-        }
-    }
-    None
+    map.get(map.get(doc.sections, section_name)?, key)
 }
 
 /// Whether `(section, key)` exists in the document.
@@ -599,38 +563,30 @@ pub fn get_int(
 
 /// Sets `(section, key)` to `value`, updating in place or appending in order.
 pub fn set(mut doc: Document, section_name: String, key: String, value: String) {
-    let idx = match find_section_index(doc, section_name) {
-        Some(i) => i,
-        None => {
-            let i = list.len(doc.sections)
-            list.push(
-                mut doc.sections,
-                Section(name: string.from(section_name), entries: list.new()),
-            )
-            i
+    let put = map.update(
+        mut doc.sections,
+        section_name,
+        fn(mut entries: Section) {
+            map.insert(mut entries, string.from(key), string.from(value))
         },
+    )
+    if let None = put {
+        let mut entries: Section = map.new()
+        map.insert(mut entries, string.from(key), string.from(value))
+        map.insert(mut doc.sections, string.from(section_name), take entries)
     }
-    put_entry(mut doc.sections[idx], string.from(key), string.from(value))
 }
 
 /// Removes `(section, key)` if present and returns whether a key was removed.
 pub fn remove(mut doc: Document, section_name: String, key: String) -> bool {
-    let Some(sec_idx) = find_section_index(doc, section_name) else {
-        return false
-    }
-    let count = list.len(doc.sections[sec_idx].entries)
-    let mut found = count
-    for i in 0u64 .. count {
-        if doc.sections[sec_idx].entries[i].key == key {
-            found = i
-            break
-        }
-    }
-    if found == count {
-        return false
-    }
-    let _ = list.remove(mut doc.sections[sec_idx].entries, found)
-    true
+    let removed = map.update(
+        mut doc.sections,
+        section_name,
+        fn(mut entries: Section) -> bool {
+            option.is_some(map.remove(mut entries, key))
+        },
+    )
+    removed == Some(true)
 }
 
 fn value_stop(raw: Bytes, start: u64) -> u64 noalloc {
@@ -700,18 +656,18 @@ pub fn quote_value(value: String) -> String {
     take out
 }
 
-fn write_entries(mut out: String, entries: List[Entry], start_line: u64) -> Result[u64, Error] {
+fn write_entries(mut out: String, entries: Section, start_line: u64) -> Result[u64, Error] {
     let mut line = start_line
-    for e in entries {
-        if !is_valid_key(e.key) {
+    for (key, value) in entries {
+        if !is_valid_key(key) {
             return Error(Error(line, reason: InvalidKey))
         }
-        string.push(mut out, e.key)
-        if string.byte_len(e.value) == 0 {
+        string.push(mut out, key)
+        if string.byte_len(value) == 0 {
             string.push(mut out, " =\n")
         } else {
             string.push(mut out, " = ")
-            write_value(mut out, e.value)
+            write_value(mut out, value)
             string.push_char(mut out, '\n')
         }
         line += 1
@@ -725,18 +681,17 @@ pub fn format(doc: Document) -> Result[String, Error] {
     let mut out = string.new()
     let mut line = 1u64
     let mut wrote_any = false
-    if let Some(global_idx) = find_section_index(doc, "") {
-        let global = doc.sections[global_idx]
-        if list.len(global.entries) > 0 {
-            line = write_entries(mut out, global.entries, line)?
+    if let Some(global) = map.get(doc.sections, "") {
+        if !map.is_empty(global) {
+            line = write_entries(mut out, global, line)?
             wrote_any = true
         }
     }
-    for s in doc.sections {
-        if s.name == "" {
+    for (name, entries) in doc.sections {
+        if name == "" {
             continue
         }
-        if !is_valid_section_name(s.name) {
+        if !is_valid_section_name(name) {
             return Error(Error(line, reason: InvalidSection))
         }
         if wrote_any {
@@ -744,10 +699,10 @@ pub fn format(doc: Document) -> Result[String, Error] {
             line += 1
         }
         string.push_char(mut out, '[')
-        string.push(mut out, s.name)
+        string.push(mut out, name)
         string.push(mut out, "]\n")
         line += 1
-        line = write_entries(mut out, s.entries, line)?
+        line = write_entries(mut out, entries, line)?
         wrote_any = true
     }
     Ok(take out)

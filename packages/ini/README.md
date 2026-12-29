@@ -31,6 +31,9 @@ custom limits.
   optional `+` or `-`, returning `Ok(None)` if absent or `Error(InvalidInt)`
   if malformed or out of range.
 - `ini.set`, `ini.remove`, `ini.sections`, `ini.section`, `ini.has_section`,
-  and `ini.has_key` inspect and mutate documents.
+  and `ini.has_key` inspect and mutate documents. `ini.set` keeps the position of
+  an existing key and appends a new one.
+- A `Document` holds its sections in a `Map` and each section is a `Map` from key
+  to value, so both iterate in file order and finding a key does not scan the others.
 - `ini.format(doc)` and `ini.format_bytes(doc)` validate section names and
   keys and emit canonical INI text that round-trips cleanly.

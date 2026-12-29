@@ -1,3 +1,22 @@
+fn refusal(take read: Result[ini.Document, ini.Error]) -> Option[ini.Error] {
+    match take read {
+        Ok(_) => None,
+        Error(take e) => Some(take e),
+    }
+}
+
+fn rows(doc: ini.Document) -> List[(String, List[(String, String)])] {
+    let mut out: List[(String, List[(String, String)])] = []
+    for (name, section) in doc.sections {
+        let mut entries: List[(String, String)] = []
+        for (key, value) in section {
+            list.push(mut entries, (clone(key), clone(value)))
+        }
+        list.push(mut out, (clone(name), take entries))
+    }
+    take out
+}
+
 @test
 fn parse_sections_delimiters_comments_and_order() -> Result[(), ()] {
     let source =
@@ -44,10 +63,11 @@ fn parse_sections_delimiters_comments_and_order() -> Result[(), ()] {
     assert(ini.has_key(doc, "server", "host"))
     assert(!ini.has_key(doc, "server", "nope"))
     let server = option.unwrap(ini.section(doc, "server"))
-    assert(list.len(server.entries) == 6)
-    assert(server.entries[0].key == "host")
-    assert(server.entries[1].key == "port")
-    assert(server.entries[5].key == "workers")
+    let mut keys: List[String] = []
+    for (key, _) in server {
+        list.push(mut keys, clone(key))
+    }
+    assert(keys == ["host", "port", "tls", "empty_val", "empty_comment", "workers"])
     Ok(())
 }
 
@@ -113,29 +133,50 @@ fn bom_line_endings_and_strict_errors() -> Result[(), ()] {
     assert(ini.get_int(doc, "a", "k") == Ok(Some(1)))
     assert(ini.get_int(doc, "b", "k2") == Ok(Some(2)))
 
-    assert(ini.parse("[]\n") == Error(ini.Error(line: 1, reason: InvalidSection)))
-    assert(ini.parse("[   ]\n") == Error(ini.Error(line: 1, reason: InvalidSection)))
-    assert(ini.parse("[a[b]]\n") == Error(ini.Error(line: 1, reason: InvalidSection)))
-    assert(ini.parse("[unclosed\n") == Error(ini.Error(line: 1, reason: UnterminatedSection)))
-    assert(ini.parse("[sec] trailing\n") == Error(ini.Error(line: 1, reason: TrailingContent)))
-    assert(ini.parse("[sec]\n= val\n") == Error(ini.Error(line: 2, reason: InvalidKey)))
-    assert(ini.parse("[sec]\nno_delim\n") == Error(ini.Error(line: 2, reason: MissingDelimiter)))
+    assert(refusal(ini.parse("[]\n")) == Some(ini.Error(line: 1, reason: InvalidSection)))
+    assert(refusal(ini.parse("[   ]\n")) == Some(ini.Error(line: 1, reason: InvalidSection)))
+    assert(refusal(ini.parse("[a[b]]\n")) == Some(ini.Error(line: 1, reason: InvalidSection)))
     assert(
-        ini.parse("a = \"unterminated\n") == Error(ini.Error(line: 1, reason: UnterminatedQuote)),
+        refusal(ini.parse("[unclosed\n")) == Some(ini.Error(line: 1, reason: UnterminatedSection)),
     )
-    assert(ini.parse("a = 'unterminated\n") == Error(ini.Error(line: 1, reason: UnterminatedQuote)))
-    assert(ini.parse("a = \"bad\\q\"\n") == Error(ini.Error(line: 1, reason: InvalidEscape)))
-    assert(ini.parse("a = \"ok\" junk\n") == Error(ini.Error(line: 1, reason: TrailingContent)))
+    assert(
+        refusal(ini.parse("[sec] trailing\n")) == Some(ini.Error(line: 1, reason: TrailingContent)),
+    )
+    assert(refusal(ini.parse("[sec]\n= val\n")) == Some(ini.Error(line: 2, reason: InvalidKey)))
+    assert(
+        refusal(ini.parse("[sec]\nno_delim\n"))
+            == Some(ini.Error(line: 2, reason: MissingDelimiter)),
+    )
+    assert(
+        refusal(ini.parse("a = \"unterminated\n"))
+            == Some(ini.Error(line: 1, reason: UnterminatedQuote)),
+    )
+    assert(
+        refusal(ini.parse("a = 'unterminated\n"))
+            == Some(ini.Error(line: 1, reason: UnterminatedQuote)),
+    )
+    assert(
+        refusal(ini.parse("a = \"bad\\q\"\n")) == Some(ini.Error(line: 1, reason: InvalidEscape)),
+    )
+    assert(
+        refusal(ini.parse("a = \"ok\" junk\n"))
+            == Some(ini.Error(line: 1, reason: TrailingContent)),
+    )
     let bad_utf8: Bytes = [b'a', b'=', 0xff]
-    assert(ini.parse_bytes(bad_utf8) == Error(ini.Error(line: 1, reason: InvalidUtf8)))
+    assert(refusal(ini.parse_bytes(bad_utf8)) == Some(ini.Error(line: 1, reason: InvalidUtf8)))
 
     let tight = ini.Limits(byte_limit: 16, max_sections: 1, max_entries: 1)
     assert(
-        ini.parse_with("012345678901234567", tight) == Error(ini.Error(line: 1, reason: ByteLimit)),
+        refusal(ini.parse_with("012345678901234567", tight))
+            == Some(ini.Error(line: 1, reason: ByteLimit)),
     )
-    assert(ini.parse_with("[a]\n[b]\n", tight) == Error(ini.Error(line: 2, reason: SectionLimit)))
     assert(
-        ini.parse_with("[a]\nx=1\ny=2\n", tight) == Error(ini.Error(line: 3, reason: EntryLimit)),
+        refusal(ini.parse_with("[a]\n[b]\n", tight))
+            == Some(ini.Error(line: 2, reason: SectionLimit)),
+    )
+    assert(
+        refusal(ini.parse_with("[a]\nx=1\ny=2\n", tight))
+            == Some(ini.Error(line: 3, reason: EntryLimit)),
     )
     Ok(())
 }
@@ -158,7 +199,7 @@ fn mutation_deterministic_formatting_and_roundtrip() -> Result[(), ()] {
         "global_key = hello world\n\n[server]\nhost = 0.0.0.0\nnote = \"  spaced; #hash \\\"quote\\\" \\\\slash\\nline2  \"\nempty =\n\n[tls]\nenabled = true\n"
     assert(formatted == expected)
     let reparsed = result.unwrap(ini.parse(formatted))
-    assert(reparsed == doc)
+    assert(rows(reparsed) == rows(doc))
     assert(result.unwrap(ini.format_bytes(doc)) == string.as_bytes(formatted))
 
     // Formatting rejects invalid section names or keys.
@@ -171,8 +212,8 @@ fn mutation_deterministic_formatting_and_roundtrip() -> Result[(), ()] {
     Ok(())
 }
 
-// The default limits admit both documents, so finding a repeated key or section must not scan
-// every earlier one.
+// The default limits admit these documents, so finding a key or section must not scan every
+// earlier one.
 @test
 fn many_keys_and_sections_parse_within_the_default_limits() -> Result[(), ()] {
     let mut keys = string.new()
@@ -181,11 +222,10 @@ fn many_keys_and_sections_parse_within_the_default_limits() -> Result[(), ()] {
     }
     string.push(mut keys, "k65534=2\nk65535=1\n")
     let doc = result.unwrap(ini.parse(keys))
-    let entries = option.unwrap(ini.section(doc, "")).entries
-    assert(list.len(entries) == 65536)
-    assert(entries[0].value == "1" && entries[65534].value == "2")
+    assert(map.len(option.unwrap(ini.section(doc, ""))) == 65536)
+    assert(ini.get(doc, "", "k0") == Some("1") && ini.get(doc, "", "k65534") == Some("2"))
     string.push(mut keys, "k65536=1\n")
-    assert(ini.parse(keys) == Error(ini.Error(line: 65538, reason: EntryLimit)))
+    assert(refusal(ini.parse(keys)) == Some(ini.Error(line: 65538, reason: EntryLimit)))
     let mut sections = string.new()
     for i in 0u64 .. 4096 {
         string.push(mut sections, "[s\(i)]\n")
@@ -197,6 +237,30 @@ fn many_keys_and_sections_parse_within_the_default_limits() -> Result[(), ()] {
     let nested = result.unwrap(ini.parse(sections))
     assert(ini.get(nested, "s4095", "k") == Some("1"))
     assert(list.len(ini.sections(nested)) == 4096)
+
+    // Building, reading and emptying a section takes the same work for each key however many
+    // it holds, and leaves the other keys in order.
+    let Ok(edited) = (
+        bound steps(100000000) {
+            let mut edited = ini.new()
+            for i in 0u64 .. 65536 {
+                ini.set(mut edited, "s", "k\(i)", "1")
+            }
+            for i in 0u64 .. 65536 {
+                assert(ini.get(edited, "s", "k\(i)") == Some("1"))
+            }
+            for i in 0u64 .. 65536 {
+                if i % 16384 != 5 {
+                    assert(ini.remove(mut edited, "s", "k\(i)"))
+                }
+            }
+            take edited
+        }
+    ) else {
+        fail("work grows with the number of keys")
+    }
+    let kept = "[s]\nk5 = 1\nk16389 = 1\nk32773 = 1\nk49157 = 1\n"
+    assert(result.unwrap(ini.format(edited)) == kept)
     Ok(())
 }
 
@@ -256,7 +320,7 @@ fn check_ini_roundtrip(raw: Bytes, limits: ini.Limits) {
     }
     let formatted = result.unwrap(ini.format(doc))
     let reparsed = result.unwrap(ini.parse_with(formatted, ini.defaults()))
-    assert(reparsed == doc)
+    assert(rows(reparsed) == rows(doc))
     let formatted2 = result.unwrap(ini.format(reparsed))
     assert(formatted == formatted2)
 }
@@ -354,7 +418,7 @@ fn fuzz_arbitrary_and_grammar_ini_roundtrip() -> Result[(), ()] {
         }
         let formatted = result.unwrap(ini.format(doc))
         let back = result.unwrap(ini.parse(formatted))
-        assert(back == doc)
+        assert(rows(back) == rows(doc))
     }
     Ok(())
 }
@@ -366,12 +430,12 @@ fn fuzz_arbitrary_and_grammar_ini_roundtrip() -> Result[(), ()] {
 fn adversarial_bom_limits_and_edge_cases() -> Result[(), ()] {
     // Double-BOM keys must never parse into a key whose formatted output changes on re-parse.
     assert(
-        ini.parse_bytes(b"\xef\xbb\xbf\xef\xbb\xbfk = 1\n")
-            == Error(ini.Error(line: 1, reason: InvalidKey)),
+        refusal(ini.parse_bytes(b"\xef\xbb\xbf\xef\xbb\xbfk = 1\n"))
+            == Some(ini.Error(line: 1, reason: InvalidKey)),
     )
     assert(
-        ini.parse_bytes(b"\xef\xbb\xbf\xef\xbb\xbf = 1\n")
-            == Error(ini.Error(line: 1, reason: InvalidKey)),
+        refusal(ini.parse_bytes(b"\xef\xbb\xbf\xef\xbb\xbf = 1\n"))
+            == Some(ini.Error(line: 1, reason: InvalidKey)),
     )
     let mut bom_doc = ini.new()
     ini.set(mut bom_doc, "", "\u{feff}k", "1")
@@ -382,15 +446,22 @@ fn adversarial_bom_limits_and_edge_cases() -> Result[(), ()] {
     let updated = result.unwrap(ini.parse_with("k=1\nk=2\n", one_entry))
     assert(ini.get(updated, "", "k") == Some("2"))
     assert(
-        ini.parse_with("k=1\nk=2\nj=3\n", one_entry)
-            == Error(ini.Error(line: 3, reason: EntryLimit)),
+        refusal(ini.parse_with("k=1\nk=2\nj=3\n", one_entry))
+            == Some(ini.Error(line: 3, reason: EntryLimit)),
     )
 
     // Zero limits refuse non-empty sections/entries/bytes cleanly.
     let zero_sec = ini.Limits(byte_limit: 64, max_sections: 0, max_entries: 4)
-    assert(ini.parse_with("k=1\n", zero_sec) == Error(ini.Error(line: 1, reason: SectionLimit)))
-    assert(ini.parse_with("[s]\n", zero_sec) == Error(ini.Error(line: 1, reason: SectionLimit)))
-    assert(ini.parse_with("# only comment\n", zero_sec) == Ok(ini.new()))
+    assert(
+        refusal(ini.parse_with("k=1\n", zero_sec))
+            == Some(ini.Error(line: 1, reason: SectionLimit)),
+    )
+    assert(
+        refusal(ini.parse_with("[s]\n", zero_sec))
+            == Some(ini.Error(line: 1, reason: SectionLimit)),
+    )
+    let comments = result.unwrap(ini.parse_with("# only comment\n", zero_sec))
+    assert(list.is_empty(ini.sections(comments)))
 
     // Edge integer & boolean spellings.
     let edge_doc = result.unwrap(ini.parse("p0=+0\nm0=-0\nps=+ 1\nmm=--1\nsp= 1\n"))
