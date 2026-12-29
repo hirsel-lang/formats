@@ -250,7 +250,7 @@ fn append_complex_table(
                 let sym: u64 = int.widen(sorted[idx])
                 idx += 1
                 rem_counts[bits] = rem_counts[bits] - 1
-                let entry = huff_leaf(sym, sub_len)
+                let entry = huff_leaf(sym, bits)
                 let mut slot = rev_bits(key & sub_mask, sub_len)
                 while slot < sub_size {
                     table[sub_base + slot] = entry

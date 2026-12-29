@@ -1,0 +1,930 @@
+// Match finders of qualities 2 to 9, and the commands their matches make.
+
+// A match of len bytes at dist, whose code is that of len + delta bytes.
+type Found {
+    len: u64,
+    dist: u64,
+    score: u64,
+    delta: u64
+}
+
+const LEAST_SCORE: u64 = SCORE_BASE + 100
+
+// The bytes a search reads from its position on, so the last ones have none.
+const SEARCH_ROOM: u64 = 8
+
+// The tables of one search plan, which bytes[P] names. From 16 on it is a chain
+// plan, and the number of places in a bucket. Below, it is a quick plan with
+// four places in a bucket:
+//
+//   plan  bucket bits  hashed bytes  dictionary
+//   1     14           5             yes
+//   2     15           5             yes
+//   3     18           7             no
+//
+// A chain place holds the low 32 bits of a position in the stream plus one, and
+// a quick place the low 24 below 8 more bits of the hash. A place that is unused
+// or holds a position from too long ago stands for a wrong one, whose bytes then
+// fail to match. A quick bucket has its newest place first. A chain bucket fills
+// downwards and wraps, so its newest place is just above used.
+type Finder[P: byte_array]: send {
+    plan: P,
+    used: Bytes,
+    tags: Bytes,
+    places: Bytes,
+    dict_lookups: u64,
+    dict_matches: u64
+}
+
+type Quick1 = Finder[Inline[u8, 1]]
+
+type Quick2 = Finder[Inline[u8, 2]]
+
+type Quick3 = Finder[Inline[u8, 3]]
+
+type Chain16 = Finder[Inline[u8, 16]]
+
+type Chain32 = Finder[Inline[u8, 32]]
+
+type Chain64 = Finder[Inline[u8, 64]]
+
+type Chain128 = Finder[Inline[u8, 128]]
+
+type Chain256 = Finder[Inline[u8, 256]]
+
+type AnyFinder: send =
+    Small(Quick1)
+    | Medium(Quick2)
+    | Large(Quick3)
+    | Chained16(Chain16)
+    | Chained32(Chain32)
+    | Chained64(Chain64)
+    | Chained128(Chain128)
+    | Chained256(Chain256)
+
+const CHAIN_KEYS: u64 = 1u64 << 15
+
+fn zeroed(n: u64) -> Bytes {
+    let mut out: Bytes = list.with_capacity(n)
+    let _ = list.fill_within(mut out, n, 0u8)
+    take out
+}
+
+fn quick_finder[P: byte_array](plan: P) -> Finder[P] {
+    Finder(
+        plan: plan,
+        used: list.new(),
+        tags: list.new(),
+        places: zeroed(quick_size(bytes[P])),
+        dict_lookups: 0,
+        dict_matches: 0,
+    )
+}
+
+fn chain_finder[P: byte_array](plan: P) -> Finder[P] {
+    Finder(
+        plan: plan,
+        used: zeroed(CHAIN_KEYS),
+        tags: zeroed(CHAIN_KEYS * bytes[P]),
+        places: zeroed(CHAIN_KEYS * bytes[P] * 4),
+        dict_lookups: 0,
+        dict_matches: 0,
+    )
+}
+
+fn finder_for(quality: u8, size_hint: u64) -> AnyFinder {
+    match quality {
+        2 => Small(quick_finder([0; 1])),
+        3 => Medium(quick_finder([0; 2])),
+        4 => if size_hint < (1u64 << 20) {
+            Medium(quick_finder([0; 2]))
+        } else {
+            Large(quick_finder([0; 3]))
+        },
+        5 => Chained16(chain_finder([0; 16])),
+        6 => Chained32(chain_finder([0; 32])),
+        7 => Chained64(chain_finder([0; 64])),
+        8 => Chained128(chain_finder([0; 128])),
+        _ => Chained256(chain_finder([0; 256])),
+    }
+}
+
+// Of the positions inside a match, one in this many is entered.
+fn interior_step(plan: u64) -> u64 noalloc {
+    if plan == 3 {
+        4
+    } else if plan < 3 {
+        2
+    } else {
+        1
+    }
+}
+
+// Asks for the bucket of position at, whose word is read.
+fn prefetch_bucket[P: byte_array](f: Finder[P], data: Bytes, at: u64) noalloc {
+    if bytes[P] < 3 {
+        return
+    }
+    let word: u64 = list.word_le(data, at)
+    if bytes[P] == 3 {
+        list.prefetch(f.places, quick_bucket(bytes[P], quick_hash(bytes[P], word)))
+        return
+    }
+    let key = int.wrapping_mul(word, HASH_MUL64 << 24) >> 49
+    let bucket = int.wrapping_mul(key, bytes[P])
+    list.prefetch(f.tags, bucket)
+    list.prefetch(f.places, bucket << 2)
+    if bytes[P] > 16 {
+        list.prefetch(f.places, int.wrapping_add(bucket << 2, 64))
+    }
+}
+
+fn smaller(a: u64, b: u64) -> u64 noalloc {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+// The number of equal bytes from a and b on, at most limit, which is 8 or more.
+fn match_length(data: Bytes, a: u64, b: u64, limit: u64) -> u64 noalloc {
+    let x: u64 = list.word_le(data, a)
+    let y: u64 = list.word_le(data, b)
+    if x != y {
+        return int.widen(int.trailing_zeros(x ^ y)) >> 3
+    }
+    let mut n: u64 = 8
+    while int.wrapping_add(n, 32) <= limit {
+        let v: Simd[u8, 32] = list.lanes(data, int.wrapping_add(a, n))
+        let w: Simd[u8, 32] = list.lanes(data, int.wrapping_add(b, n))
+        let same = simd.bitmask(simd.eq(v, w))
+        if same != 0xffffffff {
+            return int.wrapping_add(n, int.widen(int.trailing_zeros(same ^ 0xffffffff)))
+        }
+        n = int.wrapping_add(n, 32)
+    }
+    while int.wrapping_add(n, 8) <= limit {
+        let v: u64 = list.word_le(data, int.wrapping_add(a, n))
+        let w: u64 = list.word_le(data, int.wrapping_add(b, n))
+        if v != w {
+            return int.wrapping_add(n, int.widen(int.trailing_zeros(v ^ w)) >> 3)
+        }
+        n = int.wrapping_add(n, 8)
+    }
+    // The last bytes again with some that are known to be equal.
+    let last = int.wrapping_sub(limit, 8)
+    let v: u64 = list.word_le(data, int.wrapping_add(a, last))
+    let w: u64 = list.word_le(data, int.wrapping_add(b, last))
+    if v != w {
+        return int.wrapping_add(last, int.widen(int.trailing_zeros(v ^ w)) >> 3)
+    }
+    limit
+}
+
+fn find_dict_match_len(dict: Bytes, d_off: u64, data: Bytes, p: u64, limit: u64) -> u64 noalloc {
+    let mut matched: u64 = 0
+    if limit >= 8 {
+        let end8 = limit - 8
+        while matched <= end8 {
+            let w1: u64 = list.word_le(dict, int.wrapping_add(d_off, matched))
+            let w2: u64 = list.word_le(data, int.wrapping_add(p, matched))
+            let diff = w1 ^ w2
+            if diff != 0 {
+                return int.wrapping_add(matched, int.widen(int.trailing_zeros(diff)) >> 3)
+            }
+            matched = int.wrapping_add(matched, 8)
+        }
+    }
+    while matched < limit {
+        if dict[int.wrapping_add(d_off, matched)] != data[int.wrapping_add(p, matched)] {
+            return matched
+        }
+        matched = int.wrapping_add(matched, 1)
+    }
+    matched
+}
+
+fn log2_of(n: u64) -> u64 noalloc {
+    int.wrapping_sub(63, int.widen(int.leading_zeros(n)))
+}
+
+fn far_score(len: u64, dist: u64) -> u64 noalloc {
+    int.wrapping_sub(
+        int.wrapping_add(SCORE_BASE, int.wrapping_mul(LITERAL_BYTE_SCORE, len)),
+        int.wrapping_mul(DISTANCE_BIT_PENALTY, log2_of(dist)),
+    )
+}
+
+fn near_score(len: u64) -> u64 noalloc {
+    int.wrapping_add(SCORE_BASE + 15, int.wrapping_mul(LITERAL_BYTE_SCORE, len))
+}
+
+// What the distance at place i of the cache costs against the last one.
+const NEAR_PENALTIES: Inline[
+    u64,
+    16,
+] = [0, 39, 43, 43, 39, 39, 47, 47, 49, 49, 41, 41, 51, 51, 45, 45]
+
+type Distances = Inline[u64, 16]
+
+const FIRST_DISTANCES: Distances = [4, 11, 15, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+// Fills the places after the last four distances with near misses of the last
+// two. A miss at or below 0 is out of every search's reach.
+fn spread_distances(mut dc: Distances, checked: u64) noalloc {
+    if checked > 4 {
+        let a = dc[0]
+        dc[4] = int.wrapping_sub(a, 1)
+        dc[5] = int.wrapping_add(a, 1)
+        dc[6] = int.wrapping_sub(a, 2)
+        dc[7] = int.wrapping_add(a, 2)
+        dc[8] = int.wrapping_sub(a, 3)
+        dc[9] = int.wrapping_add(a, 3)
+    }
+    if checked > 10 {
+        let b = dc[1]
+        dc[10] = int.wrapping_sub(b, 1)
+        dc[11] = int.wrapping_add(b, 1)
+        dc[12] = int.wrapping_sub(b, 2)
+        dc[13] = int.wrapping_add(b, 2)
+        dc[14] = int.wrapping_sub(b, 3)
+        dc[15] = int.wrapping_add(b, 3)
+    }
+}
+
+fn distance_code(dist: u64, reach: u64, dc: Distances) -> u64 noalloc {
+    if dist <= reach {
+        if dist == dc[0] {
+            return 0
+        }
+        if dist == dc[1] {
+            return 1
+        }
+        let off0 = int.wrapping_sub(int.wrapping_add(dist, 3), dc[0])
+        if off0 < 7 {
+            return (0x9750468u64 >> (off0 << 2)) & 0xf
+        }
+        let off1 = int.wrapping_sub(int.wrapping_add(dist, 3), dc[1])
+        if off1 < 7 {
+            return (0xfdb1aceu64 >> (off1 << 2)) & 0xf
+        }
+        if dist == dc[2] {
+            return 2
+        }
+        if dist == dc[3] {
+            return 3
+        }
+    }
+    int.wrapping_add(dist, 15)
+}
+
+fn search_static_dict(
+    data: Bytes,
+    pos: u64,
+    max_len: u64,
+    dict_dist: u64,
+    shallow: bool,
+    mut dict_lookups: u64,
+    mut dict_matches: u64,
+    mut out: Found,
+) noalloc {
+    if dict_matches < (dict_lookups >> 7) || max_len < 4 {
+        return
+    }
+    let w32: u32 = list.word_le(data, pos)
+    let h = int.wrapping_mul(int.widen(w32), HASH_MUL32) & 0xffffffff
+    let key0 = (h >> 18) << 1
+    let slots = if shallow {
+        1u64
+    } else {
+        2u64
+    }
+    let dict_bytes = bytebuf.as_bytes(DICT_DATA)
+    let hash_lens = bytebuf.as_bytes(ENC_DICT_HASH_LENS)
+    let hash_words = bytebuf.as_bytes(ENC_DICT_HASH_WORDS_LE)
+    let dict_offs = bytebuf.as_bytes(DICT_OFFSETS_LE)
+    let dict_sbits = bytebuf.as_bytes(DICT_SIZE_BITS)
+    for i in 0u64 .. slots {
+        let key = key0 + i
+        dict_lookups += 1
+        let wlen: u64 = int.widen(hash_lens[key])
+        if wlen != 0 && wlen <= max_len {
+            let widx_u16: u16 = list.word_le(hash_words, key << 1)
+            let widx: u64 = int.widen(widx_u16)
+            let base_off_u32: u32 = list.word_le(dict_offs, wlen << 2)
+            let d_off = int.widen(base_off_u32) + wlen * widx
+            let mlen = find_dict_match_len(dict_bytes, d_off, data, pos, wlen)
+            if mlen > 0 && mlen + CUTOFF_TRANSFORMS_COUNT > wlen {
+                let cut = wlen - mlen
+                let tr = (cut << 2) + ((CUTOFF_TRANSFORMS >> (cut * 6)) & 0x3f)
+                let sbits: u64 = int.widen(dict_sbits[wlen])
+                let backward = dict_dist + 1 + widx + (tr << sbits)
+                let score = far_score(mlen, backward)
+                if score >= out.score {
+                    out.len = mlen
+                    out.delta = int.wrapping_sub(wlen, mlen)
+                    out.dist = backward
+                    out.score = score
+                    dict_matches += 1
+                }
+            }
+        }
+    }
+}
+
+// The bytes the buckets of a quick plan take.
+fn quick_size(plan: u64) -> u64 noalloc {
+    if plan == 1 {
+        1u64 << 18
+    } else if plan == 2 {
+        1u64 << 19
+    } else {
+        1u64 << 22
+    }
+}
+
+fn quick_hash(plan: u64, word: u64) -> u64 noalloc {
+    if plan == 3 {
+        int.wrapping_mul(word << 8, HASH_MUL64) >> 32
+    } else {
+        int.wrapping_mul(word << 24, HASH_MUL64) >> 32
+    }
+}
+
+// The bucket's byte offset. The low bits of hash are its tag.
+fn quick_bucket(plan: u64, hash: u64) -> u64 noalloc {
+    (hash >> 8) & (quick_size(plan) - 16)
+}
+
+const ONE_PLACE_ON: Inline[u8, 16] = [0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+
+// The entry of the position whose place is seen, in the words of a bucket.
+fn quick_entry(hash: u64, seen: u64) -> u32 noalloc {
+    int.truncate((hash << 24) | (seen & 0xffffff))
+}
+
+fn store[P: byte_array](mut f: Finder[P], data: Bytes, at: u64, base: u64) noalloc {
+    let word: u64 = list.word_le(data, at)
+    let seen = int.wrapping_add(int.wrapping_add(base, at), 1)
+    if bytes[P] < 16 {
+        let hash = quick_hash(bytes[P], word)
+        let bucket = quick_bucket(bytes[P], hash)
+        let held: Simd[u8, 16] = list.lanes(f.places, bucket)
+        list.set_lanes(mut f.places, bucket, simd.swizzle(held, simd.from(ONE_PLACE_ON)))
+        list.set_word_le(mut f.places, bucket, quick_entry(hash, seen))
+        return
+    }
+    let entry: u32 = int.truncate(seen)
+    let hash = int.wrapping_mul(word, HASH_MUL64 << 24) >> 41
+    let key = hash >> 8
+    let used = f.used[key]
+    let free: u64 = int.widen(used)
+    let slot = int.wrapping_add(int.wrapping_mul(key, bytes[P]), free & (bytes[P] - 1))
+    f.used[key] = int.wrapping_sub(used, 1u8)
+    f.tags[slot] = int.truncate(hash)
+    list.set_word_le(mut f.places, slot << 2, entry)
+}
+
+fn any_store(mut any: AnyFinder, data: Bytes, at: u64, base: u64) noalloc {
+    match any {
+        Small(mut f) => store(mut f, data, at, base),
+        Medium(mut f) => store(mut f, data, at, base),
+        Large(mut f) => store(mut f, data, at, base),
+        Chained16(mut f) => store(mut f, data, at, base),
+        Chained32(mut f) => store(mut f, data, at, base),
+        Chained64(mut f) => store(mut f, data, at, base),
+        Chained128(mut f) => store(mut f, data, at, base),
+        Chained256(mut f) => store(mut f, data, at, base),
+    }
+}
+
+// Enters the positions from pos on, up to one before stop that may have a match
+// and is left for quick_search.
+fn quick_skip[P: byte_array](
+    mut f: Finder[P],
+    data: Bytes,
+    pos: u64,
+    stop: u64,
+    base: u64,
+    last: u64,
+) -> u64 noalloc {
+    if int.wrapping_sub(last, 1) >= smaller(pos, MAX_BACKWARD_LIMIT_22) {
+        return pos
+    }
+    let mut at = pos
+    while at < stop {
+        let word: u64 = list.word_le(data, at)
+        let hash = quick_hash(bytes[P], word)
+        let bucket = quick_bucket(bytes[P], hash)
+        let held: Simd[u8, 16] = list.lanes(f.places, bucket)
+        let tag: u8 = int.truncate(hash)
+        // Bits 3, 7, 11 and 15 are those of the places' own tags.
+        if simd.bitmask(simd.eq(held, simd.splat(tag))) & 0x8888 != 0 {
+            return at
+        }
+        let near: u32 = list.word_le(data, int.wrapping_sub(at, last))
+        if near == int.truncate(word) {
+            return at
+        }
+        at = int.wrapping_add(at, 1)
+        list.set_lanes(mut f.places, bucket, simd.swizzle(held, simd.from(ONE_PLACE_ON)))
+        list.set_word_le(mut f.places, bucket, quick_entry(hash, int.wrapping_add(base, at)))
+    }
+    at
+}
+
+// Finds the best match at pos into best, whose len is what one must exceed by,
+// and enters pos in the tables.
+fn quick_search[P: byte_array](
+    mut f: Finder[P],
+    data: Bytes,
+    pos: u64,
+    end: u64,
+    base: u64,
+    last: u64,
+    mut best: Found,
+) noalloc {
+    let limit = int.wrapping_sub(end, pos)
+    let reach = smaller(pos, MAX_BACKWARD_LIMIT_22)
+    let top = int.wrapping_sub(limit, 1)
+    let word: u64 = list.word_le(data, pos)
+    let hash = quick_hash(bytes[P], word)
+    let bucket = quick_bucket(bytes[P], hash)
+    let held: Simd[u8, 16] = list.lanes(f.places, bucket)
+    let seen = int.wrapping_add(int.wrapping_add(base, pos), 1)
+    let tag: u8 = int.truncate(hash)
+    if limit > SEARCH_ROOM {
+        prefetch_bucket(f, data, int.wrapping_add(pos, 1))
+    }
+    let mut same = simd.bitmask(simd.eq(held, simd.splat(tag))) & 0x8888
+    let mut best_score = best.score
+    let mut probe = smaller(best.len, top)
+    let mut wanted = data[int.wrapping_add(pos, probe)]
+    if int.wrapping_sub(last, 1) < reach {
+        let from = int.wrapping_sub(pos, last)
+        if data[int.wrapping_add(from, probe)] == wanted {
+            let n = match_length(data, from, pos, limit)
+            if n >= 4 {
+                best_score = near_score(n)
+                best.len = n
+                best.dist = last
+                best.score = best_score
+                probe = smaller(n, top)
+                wanted = data[int.wrapping_add(pos, probe)]
+            }
+        }
+    }
+    while same != 0 {
+        let way: u64 = int.widen(int.trailing_zeros(same))
+        same &= int.wrapping_sub(same, 1)
+        let place: u32 = list.word_le(f.places, int.wrapping_add(bucket, way & 12))
+        let dist = int.wrapping_sub(seen, int.widen(place)) & 0xffffff
+        if int.wrapping_sub(dist, 1) >= reach {
+            continue
+        }
+        let from = int.wrapping_sub(pos, dist)
+        if data[int.wrapping_add(from, probe)] != wanted {
+            continue
+        }
+        let n = match_length(data, from, pos, limit)
+        if n < 4 {
+            continue
+        }
+        let score = far_score(n, dist)
+        if score > best_score {
+            best.len = n
+            best.dist = dist
+            best.score = score
+            best_score = score
+            probe = smaller(n, top)
+            wanted = data[int.wrapping_add(pos, probe)]
+        }
+    }
+    list.set_lanes(mut f.places, bucket, simd.swizzle(held, simd.from(ONE_PLACE_ON)))
+    list.set_word_le(mut f.places, bucket, quick_entry(hash, seen))
+    if bytes[P] < 3 && best_score == LEAST_SCORE {
+        search_static_dict(
+            data,
+            pos,
+            limit,
+            reach,
+            true,
+            mut f.dict_lookups,
+            mut f.dict_matches,
+            mut best,
+        )
+    }
+}
+
+// How many of the last distances a chain plan tries.
+fn chain_checked(plan: u64) -> u64 noalloc {
+    if plan <= 32 {
+        4
+    } else if plan <= 128 {
+        10
+    } else {
+        16
+    }
+}
+
+fn chain_search[P: byte_array](
+    mut f: Finder[P],
+    data: Bytes,
+    pos: u64,
+    end: u64,
+    base: u64,
+    dc: Distances,
+    mut best: Found,
+) noalloc {
+    let limit = int.wrapping_sub(end, pos)
+    let reach = smaller(pos, MAX_BACKWARD_LIMIT_22)
+    let word: u64 = list.word_le(data, pos)
+    let hash = int.wrapping_mul(word, HASH_MUL64 << 24) >> 41
+    let key = hash >> 8
+    let bucket = int.wrapping_mul(key, bytes[P])
+    if limit > SEARCH_ROOM {
+        prefetch_bucket(f, data, int.wrapping_add(pos, 1))
+    }
+    let mut best_score = best.score
+    let mut best_len: u64 = 0
+    let mut i: u64 = 0
+    while i < chain_checked(bytes[P]) {
+        let near = i
+        let dist = dc[i & 15]
+        i = int.wrapping_add(i, 1)
+        if int.wrapping_sub(dist, 1) >= reach {
+            continue
+        }
+        let from = int.wrapping_sub(pos, dist)
+        if data[int.wrapping_add(from, best_len)] != data[int.wrapping_add(pos, best_len)] {
+            continue
+        }
+        let n = match_length(data, from, pos, limit)
+        if n >= 3 || (n == 2 && near < 2) {
+            let score = int.wrapping_sub(near_score(n), NEAR_PENALTIES[near & 15])
+            if score > best_score {
+                best_score = score
+                best_len = n
+                best.len = n
+                best.dist = dist
+                best.score = score
+                if n >= limit {
+                    break
+                }
+            }
+        }
+    }
+    if best_len < 3 {
+        best_len = 3
+    }
+    let entry: u32 = int.truncate(int.wrapping_add(int.wrapping_add(base, pos), 1))
+    let used = f.used[key]
+    let free: u64 = int.widen(used)
+    let head = int.wrapping_add(free, 1) & (bytes[P] - 1)
+    // A better match must also end in these bytes.
+    let mut tail = int.wrapping_sub(smaller(best_len, int.wrapping_sub(limit, 1)), 3)
+    let mut wanted: u32 = list.word_le(data, int.wrapping_add(pos, tail))
+    let mut lot: u64 = 0
+    while lot < chain_lots(bytes[P]) && best_len < limit {
+        let origin = if bytes[P] < 64 {
+            head
+        } else {
+            int.wrapping_add((head >> 6) << 6, lot << 6) & (bytes[P] - 1)
+        }
+        let tag: u8 = int.truncate(hash)
+        let mut same: u64 = 0
+        if bytes[P] == 16 {
+            let held: Simd[u8, 16] = list.lanes(f.tags, bucket)
+            let equal = simd.bitmask(simd.eq(held, simd.splat(tag)))
+            same = int.wrapping_shr(equal | (equal << 16), int.truncate(head)) & 0xffff
+        } else if bytes[P] == 32 {
+            let held: Simd[u8, 32] = list.lanes(f.tags, bucket)
+            let equal: u32 = int.truncate(simd.bitmask(simd.eq(held, simd.splat(tag))))
+            same = int.widen(int.rotate_right(equal, int.truncate(head)))
+        } else {
+            let at = int.wrapping_add(bucket, origin)
+            let wanted: Simd[u8, 32] = simd.splat(tag)
+            let low: Simd[u8, 32] = list.lanes(f.tags, at)
+            let high: Simd[u8, 32] = list.lanes(f.tags, int.wrapping_add(at, 32))
+            same = simd.bitmask(simd.eq(low, wanted)) | (simd.bitmask(simd.eq(high, wanted)) << 32)
+        }
+        if bytes[P] >= 64 {
+            let older = int.wrapping_shl(0xffffffffffffffffu64, int.truncate(head & 63))
+            if lot == 0 {
+                same &= older
+            } else if lot == bytes[P] >> 6 {
+                same &= ~older
+            }
+        }
+        lot = int.wrapping_add(lot, 1)
+        while same != 0 {
+            let step: u64 = int.widen(int.trailing_zeros(same))
+            same &= int.wrapping_sub(same, 1)
+            let place = int.wrapping_add(bucket, int.wrapping_add(origin, step) & (bytes[P] - 1))
+            let held: u32 = list.word_le(f.places, place << 2)
+            let dist: u64 = int.widen(int.wrapping_sub(entry, held))
+            if int.wrapping_sub(dist, 1) >= reach {
+                lot = chain_lots(bytes[P])
+                break
+            }
+            let from = int.wrapping_sub(pos, dist)
+            let ending: u32 = list.word_le(data, int.wrapping_add(from, tail))
+            if ending != wanted {
+                continue
+            }
+            let n = match_length(data, from, pos, limit)
+            let score = far_score(n, dist)
+            if score > best_score {
+                best_score = score
+                best_len = n
+                best.len = n
+                best.dist = dist
+                best.score = score
+                // Every place left is as far or farther.
+                if n >= limit {
+                    break
+                }
+                tail = int.wrapping_sub(n, 3)
+                wanted = list.word_le(data, int.wrapping_add(pos, tail))
+            }
+        }
+        if bytes[P] < 64 {
+            break
+        }
+    }
+    let slot = int.wrapping_add(bucket, free & (bytes[P] - 1))
+    f.used[key] = int.wrapping_sub(used, 1u8)
+    f.tags[slot] = int.truncate(hash)
+    list.set_word_le(mut f.places, slot << 2, entry)
+    if best_score == LEAST_SCORE {
+        search_static_dict(
+            data,
+            pos,
+            limit,
+            reach,
+            false,
+            mut f.dict_lookups,
+            mut f.dict_matches,
+            mut best,
+        )
+    }
+}
+
+// A bucket's places are looked at from the newest on. Up to 32 are one lot that
+// starts there. More are lots of 64, and the first one's older part comes last.
+fn chain_lots(plan: u64) -> u64 noalloc {
+    if plan < 64 {
+        1
+    } else {
+        int.wrapping_add(plan >> 6, 1)
+    }
+}
+
+fn search[P: byte_array](
+    mut f: Finder[P],
+    data: Bytes,
+    pos: u64,
+    end: u64,
+    base: u64,
+    dc: Distances,
+    mut best: Found,
+) noalloc {
+    if bytes[P] < 16 {
+        quick_search(mut f, data, pos, end, base, dc[0], mut best)
+    } else {
+        chain_search(mut f, data, pos, end, base, dc, mut best)
+    }
+}
+
+// Appends the commands for the num_bytes bytes from start on. The literals after
+// the last match are carried in last_insert_len.
+fn references[P: byte_array](
+    mut f: Finder[P],
+    data: Bytes,
+    start: u64,
+    num_bytes: u64,
+    base: u64,
+    mut dc: Distances,
+    mut last_insert_len: u64,
+    mut cmds: List[u64],
+    mut num_literals: u64,
+) {
+    let end = start + num_bytes
+    // Past here a position lacks the bytes its hash reads.
+    let store_end = int.saturating_sub(end, 7)
+    let spree: u64 = if bytes[P] < 256 {
+        64
+    } else {
+        512
+    }
+    let checked = if bytes[P] < 16 {
+        1
+    } else {
+        chain_checked(bytes[P])
+    }
+    let mut pos = start
+    let mut anchor = start
+    let mut carried = last_insert_len
+    let mut sparse = int.wrapping_add(pos, spree)
+    let mut found = Found(len: 0, dist: 0, score: LEAST_SCORE, delta: 0)
+    let mut next = found
+    spread_distances(mut dc, checked)
+    while int.wrapping_add(pos, SEARCH_ROOM) < end {
+        if bytes[P] == 3 {
+            // Without a dictionary only these two can find a match.
+            let stop = smaller(sparse, int.wrapping_sub(end, SEARCH_ROOM))
+            pos = quick_skip(mut f, data, pos, stop, base, dc[0])
+            if int.wrapping_add(pos, SEARCH_ROOM) >= end {
+                break
+            }
+        }
+        found = Found(len: 0, dist: 0, score: LEAST_SCORE, delta: 0)
+        search(mut f, data, pos, end, base, dc, mut found)
+        if found.score <= LEAST_SCORE {
+            pos = int.wrapping_add(pos, 1)
+            if pos > sparse {
+                let (jump, step) = if pos > int.wrapping_add(sparse, spree << 2) {
+                    (16u64, 4u64)
+                } else {
+                    (8u64, 2u64)
+                }
+                let stop = smaller(int.wrapping_add(pos, jump), store_end)
+                while pos < stop {
+                    store(mut f, data, pos, base)
+                    pos = int.wrapping_add(pos, step)
+                }
+            }
+            continue
+        }
+        // A match one byte later may be worth more.
+        let mut delays: u64 = 0
+        while delays < 4 && int.wrapping_add(pos, SEARCH_ROOM) < end {
+            let least = if bytes[P] < 16 {
+                int.wrapping_sub(found.len, 1)
+            } else {
+                0
+            }
+            next = Found(len: least, dist: 0, score: LEAST_SCORE, delta: 0)
+            search(mut f, data, int.wrapping_add(pos, 1), end, base, dc, mut next)
+            if next.score < int.wrapping_add(found.score, 175) {
+                break
+            }
+            pos = int.wrapping_add(pos, 1)
+            found = next
+            delays = int.wrapping_add(delays, 1)
+        }
+        let len = found.len
+        let dist = found.dist
+        let reach = smaller(int.wrapping_add(base, pos), MAX_BACKWARD_LIMIT_22)
+        let code = distance_code(dist, reach, dc)
+        if dist <= reach && code > 0 {
+            dc[3] = dc[2]
+            dc[2] = dc[1]
+            dc[1] = dc[0]
+            dc[0] = dist
+            spread_distances(mut dc, checked)
+        }
+        let literals = int.wrapping_add(int.wrapping_sub(pos, anchor), carried)
+        carried = 0
+        push_cmd(mut cmds, literals, len, found.delta, code)
+        num_literals = int.wrapping_add(num_literals, literals)
+        sparse = int.wrapping_add(int.wrapping_add(pos, len << 1), spree)
+        let after = int.wrapping_add(pos, len)
+        let stop = smaller(after, store_end)
+        if after < store_end {
+            prefetch_bucket(f, data, after)
+        }
+        let mut at = int.wrapping_add(pos, 2)
+        // A short distance repeats itself, and would fill its buckets.
+        if dist < len >> 2 {
+            at = smaller(stop, order.max(at, int.wrapping_sub(after, dist << 2)))
+        }
+        while at < stop {
+            store(mut f, data, at, base)
+            at = int.wrapping_add(at, interior_step(bytes[P]))
+        }
+        pos = after
+        anchor = after
+    }
+    last_insert_len = int.wrapping_add(int.wrapping_sub(end, anchor), carried)
+}
+
+fn any_references(
+    mut any: AnyFinder,
+    data: Bytes,
+    start: u64,
+    num_bytes: u64,
+    base: u64,
+    mut dc: Distances,
+    mut last: u64,
+    mut cmds: List[u64],
+    mut literals: u64,
+) {
+    match any {
+        Medium(
+            mut f,
+        ) => references(
+            mut f,
+            data,
+            start,
+            num_bytes,
+            base,
+            mut dc,
+            mut last,
+            mut cmds,
+            mut literals,
+        ),
+        Small(
+            mut f,
+        ) => references(
+            mut f,
+            data,
+            start,
+            num_bytes,
+            base,
+            mut dc,
+            mut last,
+            mut cmds,
+            mut literals,
+        ),
+        Large(
+            mut f,
+        ) => references(
+            mut f,
+            data,
+            start,
+            num_bytes,
+            base,
+            mut dc,
+            mut last,
+            mut cmds,
+            mut literals,
+        ),
+        Chained16(
+            mut f,
+        ) => references(
+            mut f,
+            data,
+            start,
+            num_bytes,
+            base,
+            mut dc,
+            mut last,
+            mut cmds,
+            mut literals,
+        ),
+        Chained32(
+            mut f,
+        ) => references(
+            mut f,
+            data,
+            start,
+            num_bytes,
+            base,
+            mut dc,
+            mut last,
+            mut cmds,
+            mut literals,
+        ),
+        Chained64(
+            mut f,
+        ) => references(
+            mut f,
+            data,
+            start,
+            num_bytes,
+            base,
+            mut dc,
+            mut last,
+            mut cmds,
+            mut literals,
+        ),
+        Chained128(
+            mut f,
+        ) => references(
+            mut f,
+            data,
+            start,
+            num_bytes,
+            base,
+            mut dc,
+            mut last,
+            mut cmds,
+            mut literals,
+        ),
+        Chained256(
+            mut f,
+        ) => references(
+            mut f,
+            data,
+            start,
+            num_bytes,
+            base,
+            mut dc,
+            mut last,
+            mut cmds,
+            mut literals,
+        ),
+    }
+}

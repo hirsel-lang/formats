@@ -61,7 +61,9 @@ Copyright (c) 2011 The Snappy-Go Authors. All rights reserved.
 See [the BSD license](packages/snappy/LICENSE-snappy-go).
 
 The RFC 7932 static dictionary (`packages/brotli/dict.hirsel`), transform tables,
-and context lookup tables in `packages/brotli/tables.hirsel` are derived from
+and context lookup tables in `packages/brotli/tables.hirsel`, and the two-pass
+coder and match scoring in `packages/brotli/enc_fragment.hirsel` and
+`packages/brotli/enc_match.hirsel`, are derived from
 [google/brotli](https://github.com/google/brotli) at
 `db24a98aed38a16de78cc05ca15cdd8dc2a0d92d` (v1.2.1).
 Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors, distributed under the

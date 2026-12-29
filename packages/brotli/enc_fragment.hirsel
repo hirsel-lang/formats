@@ -1,0 +1,717 @@
+// Qualities 0 and 1: BrotliCompressFragmentTwoPass. The first pass turns a block
+// into command words and its literals, the second one writes both with codes made
+// from their counts.
+
+const FRAGMENT_BLOCK: u64 = 1u64 << 17
+
+const FRAGMENT_REACH: u64 = (1u64 << 18) - 16
+
+// The literals and command words of a block. A word is a command code below its
+// extra bits, which start at bit 8, and takes 4 bytes. Words come in threes, of
+// which only the first may have literals after it, so that the second pass need
+// not tell them apart.
+type Fragment: send {
+    lits: Bytes,
+    words: Bytes
+}
+
+type Made {
+    lits: u64,
+    words: u64,
+    // The bytes of the block from here on are in no command yet.
+    rest: u64
+}
+
+// A word that stands for nothing.
+const NO_WORD: u32 = 127
+
+fn put_words(mut words: Bytes, at: u64, a: u32, b: u32, c: u32) noalloc {
+    let ab: u64 = int.widen(b)
+    list.set_word_le(mut words, at, (ab << 32) | int.widen(a))
+    list.set_word_le(mut words, int.wrapping_add(at, 8), c)
+}
+
+// The words of the insert, copy and last copy of each length below 128, from the
+// low bits up.
+const SHORT_WORDS: Inline[u64, 128] = short_words()
+
+fn short_words() -> Inline[u64, 128] {
+    let mut words: Inline[u64, 128] = [0; 128]
+    for len in 0u64 .. 128 {
+        let insert: u64 = int.widen(any_insert_word(len))
+        if len >= 2 {
+            let after: u64 = int.widen(any_copy_word(len))
+            let last: u64 = int.widen(any_last_copy_word(len))
+            words[len] = insert | (after << 16) | (last << 32)
+        } else {
+            words[len] = insert
+        }
+    }
+    words
+}
+
+fn insert_word(len: u64) -> u32 noalloc {
+    if len < 128 {
+        int.truncate(SHORT_WORDS[len] & 0xffff)
+    } else {
+        any_insert_word(len)
+    }
+}
+
+fn copy_word(len: u64) -> u32 noalloc {
+    if len < 128 {
+        int.truncate((SHORT_WORDS[len] >> 16) & 0xffff)
+    } else {
+        any_copy_word(len)
+    }
+}
+
+fn last_copy_word(len: u64) -> u32 noalloc {
+    if len < 128 {
+        int.truncate(SHORT_WORDS[len] >> 32)
+    } else {
+        any_last_copy_word(len)
+    }
+}
+
+fn any_insert_word(len: u64) -> u32 noalloc {
+    if len < 6 {
+        int.truncate(len)
+    } else if len < 130 {
+        let tail = int.wrapping_sub(len, 2)
+        let nbits = int.wrapping_sub(log2_of(tail), 1)
+        let prefix = int.wrapping_shr(tail, int.truncate(nbits))
+        let code = int.wrapping_add(int.wrapping_add(nbits << 1, prefix), 2)
+        int.truncate(code | (low_bits(tail, nbits) << 8))
+    } else if len < 2114 {
+        let tail = int.wrapping_sub(len, 66)
+        let nbits = log2_of(tail)
+        int.truncate(int.wrapping_add(nbits, 10) | (low_bits(tail, nbits) << 8))
+    } else if len < 6210 {
+        int.truncate(21 | (int.wrapping_sub(len, 2114) << 8))
+    } else if len < 22594 {
+        int.truncate(22 | (int.wrapping_sub(len, 6210) << 8))
+    } else {
+        int.truncate(23 | (int.wrapping_sub(len, 22594) << 8))
+    }
+}
+
+fn low_bits(v: u64, n: u64) -> u64 noalloc {
+    v & int.wrapping_sub(int.wrapping_shl(1u64, int.truncate(n)), 1)
+}
+
+fn any_copy_word(len: u64) -> u32 noalloc {
+    if len < 10 {
+        int.truncate(int.wrapping_add(len, 38))
+    } else if len < 134 {
+        let tail = int.wrapping_sub(len, 6)
+        let nbits = int.wrapping_sub(log2_of(tail), 1)
+        let prefix = int.wrapping_shr(tail, int.truncate(nbits))
+        let code = int.wrapping_add(int.wrapping_add(nbits << 1, prefix), 44)
+        int.truncate(code | (low_bits(tail, nbits) << 8))
+    } else if len < 2118 {
+        let tail = int.wrapping_sub(len, 70)
+        let nbits = log2_of(tail)
+        int.truncate(int.wrapping_add(nbits, 52) | (low_bits(tail, nbits) << 8))
+    } else {
+        int.truncate(63 | (int.wrapping_sub(len, 2118) << 8))
+    }
+}
+
+// The copy at the last distance after an insert. One of 72 bytes or more needs
+// the word of the last distance after it.
+fn any_last_copy_word(len: u64) -> u32 noalloc {
+    if len < 12 {
+        int.truncate(int.wrapping_add(len, 20))
+    } else if len < 72 {
+        let tail = int.wrapping_sub(len, 8)
+        let nbits = int.wrapping_sub(log2_of(tail), 1)
+        let prefix = int.wrapping_shr(tail, int.truncate(nbits))
+        let code = int.wrapping_add(int.wrapping_add(nbits << 1, prefix), 28)
+        int.truncate(code | (low_bits(tail, nbits) << 8))
+    } else if len < 136 {
+        let tail = int.wrapping_sub(len, 8)
+        int.truncate(int.wrapping_add(tail >> 5, 54) | ((tail & 31) << 8))
+    } else if len < 2120 {
+        let tail = int.wrapping_sub(len, 72)
+        let nbits = log2_of(tail)
+        int.truncate(int.wrapping_add(nbits, 52) | (low_bits(tail, nbits) << 8))
+    } else {
+        int.truncate(63 | (int.wrapping_sub(len, 2120) << 8))
+    }
+}
+
+fn distance_word(dist: u64) -> u32 noalloc {
+    let d = int.wrapping_add(dist, 3)
+    let nbits = int.wrapping_sub(log2_of(d), 1)
+    let prefix = int.wrapping_shr(d, int.truncate(nbits)) & 1
+    let code = int.wrapping_add(int.wrapping_add(nbits << 1, prefix), 78)
+    int.truncate(code | (low_bits(d, nbits) << 8))
+}
+
+// The table for inputs of about size_hint bytes.
+fn fragment_table(quality: u8, size_hint: u64) -> List[u32] {
+    let bits: u64 = if size_hint <= 512 {
+        9
+    } else if size_hint <= 4096 {
+        12
+    } else if size_hint <= 32768 || quality == 0 {
+        15
+    } else {
+        17
+    }
+    let mut table: List[u32] = list.with_capacity(1u64 << bits)
+    list.fill(mut table, 1u64 << bits, 0u32)
+    table
+}
+
+// Below, bytes[P] is the binary logarithm of the number of places in the table.
+// Large tables find matches of at least 6 bytes, smaller ones also shorter ones.
+fn least_match(table_bits: u64) -> u64 noalloc {
+    if table_bits <= 15 {
+        4
+    } else {
+        6
+    }
+}
+
+// The place in the table of a word's first bytes.
+fn fragment_place[P: byte_array](plan: P, word: u64) -> u64 noalloc {
+    int.wrapping_mul(word << (64 - 8 * least_match(bytes[P])), HASH_MUL32) >> (64 - bytes[P])
+}
+
+// How far back from ip a place's entry is, or last if that is out of reach: the
+// bytes there are at hand, and known to differ.
+fn fragment_back(ip: u64, seen: u32, last: u64) -> u64 noalloc {
+    let at: u32 = int.truncate(ip)
+    let back: u64 = int.widen(int.wrapping_sub(at, seen))
+    if back <= FRAGMENT_REACH {
+        back
+    } else {
+        last
+    }
+}
+
+// How far the least match of from and at goes on, up to limit.
+fn fragment_match[P: byte_array](
+    plan: P,
+    data: Bytes,
+    from: u64,
+    at: u64,
+    limit: u64,
+) -> u64 noalloc {
+    let least = least_match(bytes[P])
+    let x: u64 = list.word_le(data, int.wrapping_add(from, least))
+    let y: u64 = list.word_le(data, int.wrapping_add(at, least))
+    if x != y {
+        let n = int.wrapping_add(least, int.widen(int.trailing_zeros(x ^ y)) >> 3)
+        return smaller(n, limit)
+    }
+    if limit < 8 {
+        return limit
+    }
+    match_length(data, from, at, limit)
+}
+
+// Enters the positions from first on until one has a match, and returns how far
+// that one is above its distance, or 0 if there is none before limit.
+fn fragment_scan[P: byte_array](
+    plan: P,
+    data: Bytes,
+    first: u64,
+    limit: u64,
+    last: u64,
+    mut table: List[u32],
+) -> u64 noalloc {
+    assert((1u64 << bytes[P]) <= list.len(table))
+    assert(list.len(data) >= 16 && limit <= list.len(data) - 8)
+    let mut skip: u64 = 32
+    let mut next_ip = first
+    let mut next_word: u64 = list.word_le(data, first)
+    let mut next_place = fragment_place(plan, next_word)
+    while true {
+        let place = next_place
+        let word = next_word
+        let ip = next_ip
+        next_ip = int.wrapping_add(ip, skip >> 5)
+        if next_ip > limit {
+            return 0
+        }
+        skip = int.wrapping_add(skip, 1)
+        next_word = list.word_le(data, next_ip)
+        next_place = fragment_place(plan, next_word)
+        let seen = table[place]
+        let entry: u32 = int.truncate(ip)
+        table[place] = entry
+        let near: u64 = list.word_le(data, int.wrapping_sub(ip, last))
+        if (near ^ word) << (64 - 8 * least_match(bytes[P])) == 0 && last <= FRAGMENT_REACH {
+            return (int.wrapping_sub(ip, first) << 20) | last
+        }
+        let back = fragment_back(ip, seen, last)
+        let far: u64 = list.word_le(data, int.wrapping_sub(ip, back))
+        if (far ^ word) << (64 - 8 * least_match(bytes[P])) == 0 && back <= FRAGMENT_REACH {
+            return (int.wrapping_sub(ip, first) << 20) | back
+        }
+    }
+    0
+}
+
+// The first pass over the size bytes from start on, of which data holds left.
+// The table holds the low halves of positions.
+fn fragment_commands[P: byte_array](
+    plan: P,
+    data: Bytes,
+    start: u64,
+    size: u64,
+    left: u64,
+    mut table: List[u32],
+    mut made: Fragment,
+) -> Made noalloc {
+    let end = int.wrapping_add(start, size)
+    let least = least_match(bytes[P])
+    if size < 16 {
+        return Made(lits: 0, words: 0, rest: start)
+    }
+    // From here on a position has the 16 bytes that are read at it.
+    let ip_limit = int.wrapping_add(
+        start,
+        smaller(int.wrapping_sub(size, least), int.wrapping_sub(left, 16)),
+    )
+    assert((1u64 << bytes[P]) <= list.len(table))
+    assert(list.len(data) >= 16)
+    let mut n_words: u64 = 0
+    let mut n_lits: u64 = 0
+    let mut rest = start
+    // Not a distance yet, and refused as one.
+    let mut last: u64 = 0xffffffffffffffff
+    let mut ip = int.wrapping_add(start, 1)
+    while true {
+        let hit = fragment_scan(plan, data, ip, ip_limit, last, mut table)
+        let mut dist = hit & 0xfffff
+        ip = int.wrapping_add(ip, hit >> 20)
+        if dist == 0 {
+            return Made(lits: n_lits, words: n_words, rest: rest)
+        }
+        let mut len = fragment_match(
+            plan,
+            data,
+            int.wrapping_sub(ip, dist),
+            ip,
+            int.wrapping_sub(end, ip),
+        )
+        let insert = int.wrapping_sub(ip, rest)
+        let mut k: u64 = 0
+        while true {
+            let v: Simd[u8, 16] = list.lanes(data, int.wrapping_add(rest, k))
+            list.set_lanes(mut made.lits, int.wrapping_add(n_lits, k), v)
+            k = int.wrapping_add(k, 16)
+            if k >= insert {
+                break
+            }
+        }
+        n_lits = int.wrapping_add(n_lits, insert)
+        let place_word = if dist == last {
+            64u32
+        } else {
+            distance_word(dist)
+        }
+        put_words(mut made.words, n_words, insert_word(insert), place_word, last_copy_word(len))
+        n_words = int.wrapping_add(n_words, 12)
+        if len >= 72 {
+            put_words(mut made.words, n_words, 64, NO_WORD, NO_WORD)
+            n_words = int.wrapping_add(n_words, 12)
+        }
+        last = dist
+        // Matches that follow one another without a literal between.
+        while true {
+            ip = int.wrapping_add(ip, len)
+            rest = ip
+            if ip >= ip_limit {
+                return Made(lits: n_lits, words: n_words, rest: rest)
+            }
+            let place: u32 = int.truncate(ip)
+            let mut word: u64 = 0
+            if least == 4 {
+                let w: u64 = list.word_le(data, int.wrapping_sub(ip, 3))
+                let h0 = fragment_place(plan, w)
+                table[h0] = int.wrapping_sub(place, 3u32)
+                let h1 = fragment_place(plan, w >> 8)
+                table[h1] = int.wrapping_sub(place, 2u32)
+                let h2 = fragment_place(plan, w >> 16)
+                table[h2] = int.wrapping_sub(place, 1u32)
+                word = w >> 24
+            } else {
+                let v: u64 = list.word_le(data, int.wrapping_sub(ip, 5))
+                let h0 = fragment_place(plan, v)
+                table[h0] = int.wrapping_sub(place, 5u32)
+                let h1 = fragment_place(plan, v >> 8)
+                table[h1] = int.wrapping_sub(place, 4u32)
+                let h2 = fragment_place(plan, v >> 16)
+                table[h2] = int.wrapping_sub(place, 3u32)
+                let w: u64 = list.word_le(data, int.wrapping_sub(ip, 2))
+                let h3 = fragment_place(plan, w)
+                table[h3] = int.wrapping_sub(place, 2u32)
+                let h4 = fragment_place(plan, w >> 8)
+                table[h4] = int.wrapping_sub(place, 1u32)
+                word = w >> 16
+            }
+            let hash = fragment_place(plan, word)
+            let seen = table[hash]
+            table[hash] = place
+            dist = fragment_back(ip, seen, last)
+            let from = int.wrapping_sub(ip, dist)
+            let far: u64 = list.word_le(data, from)
+            if (far ^ word) << (64 - 8 * least_match(bytes[P])) != 0 {
+                break
+            }
+            len = fragment_match(plan, data, from, ip, int.wrapping_sub(end, ip))
+            put_words(mut made.words, n_words, NO_WORD, copy_word(len), distance_word(dist))
+            n_words = int.wrapping_add(n_words, 12)
+            last = dist
+        }
+        ip = int.wrapping_add(ip, 1)
+    }
+    Made(lits: n_lits, words: n_words, rest: rest)
+}
+
+// The codes of the command words. Their insert and copy lengths, up to code 63,
+// are out of order in the format's alphabet.
+fn fragment_command_codes(
+    histo: List[u32],
+    mut depths: Bytes,
+    mut bits: List[u16],
+    mut out: Bytes,
+    mut bw: BitWriter,
+) {
+    create_huffman_tree(histo, 0, 64, 15, mut depths, 0)
+    create_huffman_tree(histo, 64, 64, 14, mut depths, 64)
+    let mut full: Bytes = list.with_capacity(704)
+    list.fill(mut full, 704, 0u8)
+    for i in 0u64 .. 24 {
+        full[i] = depths[24 + i]
+    }
+    for i in 0u64 .. 8 {
+        full[24 + i] = depths[i]
+        full[32 + i] = depths[48 + i]
+        full[40 + i] = depths[8 + i]
+        full[48 + i] = depths[56 + i]
+        full[56 + i] = depths[16 + i]
+    }
+    let mut ordered: List[u16] = list.with_capacity(64)
+    list.fill(mut ordered, 64, 0u16)
+    convert_bit_depths_to_symbols(full, 0, 64, mut ordered, 0)
+    for i in 0u64 .. 8 {
+        bits[i] = ordered[24 + i]
+        bits[8 + i] = ordered[40 + i]
+        bits[16 + i] = ordered[56 + i]
+        bits[48 + i] = ordered[32 + i]
+        bits[56 + i] = ordered[48 + i]
+    }
+    for i in 0u64 .. 24 {
+        bits[24 + i] = ordered[i]
+    }
+    convert_bit_depths_to_symbols(depths, 64, 64, mut bits, 64)
+
+    for i in 0u64 .. 64 {
+        full[i] = 0u8
+    }
+    for i in 0u64 .. 8 {
+        full[i] = depths[24 + i]
+        full[64 + i] = depths[32 + i]
+        full[128 + i] = depths[40 + i]
+        full[192 + i] = depths[48 + i]
+        full[384 + i] = depths[56 + i]
+        full[128 + 8 * i] = depths[i]
+        full[256 + 8 * i] = depths[8 + i]
+        full[448 + 8 * i] = depths[16 + i]
+    }
+    store_huffman_tree_complex(full, 0, 704, mut out, mut bw)
+    store_huffman_tree_complex(depths, 64, 64, mut out, mut bw)
+}
+
+// 256 in the lanes from the i-th on.
+const PAST_LITERALS: Inline[
+    u64,
+    8,
+] = [0x0100010001000100, 0x0100010001000000, 0x0100010000000000, 0x0100000000000000, 0, 0, 0, 0]
+
+// The counts of the first n bytes.
+fn count_bytes(data: Bytes, n: u64, mut histo: List[u32]) noalloc {
+    let mut counts: Inline[u32, 256] = [0; 256]
+    let mut i: u64 = 0
+    while int.wrapping_add(i, 8) <= n {
+        let mut word: u64 = list.word_le(data, i)
+        i = int.wrapping_add(i, 8)
+        for _ in 0u64 .. 8 {
+            counts[word & 255] = int.wrapping_add(counts[word & 255], 1u32)
+            word = word >> 8
+        }
+    }
+    while i < n {
+        let b: u64 = int.widen(data[i])
+        counts[b] = int.wrapping_add(counts[b], 1u32)
+        i = int.wrapping_add(i, 1)
+    }
+    for k in 0u64 .. 256 {
+        histo[k] = counts[k]
+    }
+}
+
+const LITERAL_DEPTH: u64 = 13
+
+// The second pass. The last bits written are the top ones of acc, whose low
+// ones are left over from before or from the table entries, and held counts
+// those that are not in out. A table entry has its code at the top too, and its
+// depth in the low bits.
+fn store_fragment(made: Fragment, n_lits: u64, n_words: u64, mut out: Bytes, mut bw: BitWriter) {
+    let mut histo: List[u32] = list.with_capacity(256)
+    list.fill(mut histo, 256, 0u32)
+    let mut depths: Bytes = list.with_capacity(256)
+    list.fill(mut depths, 256, 0u8)
+    let mut bits: List[u16] = list.with_capacity(256)
+    list.fill(mut bits, 256, 0u16)
+
+    count_bytes(made.lits, n_lits, mut histo)
+    build_and_store_huffman_tree(
+        histo,
+        0,
+        256,
+        256,
+        LITERAL_DEPTH,
+        mut depths,
+        0,
+        mut bits,
+        0,
+        mut out,
+        mut bw,
+    )
+    // The second half stands for no literal.
+    let mut lit_codes: Inline[u64, 512] = [0; 512]
+    let mut size: u64 = 0
+    for i in 0u64 .. 256 {
+        let depth: u64 = int.widen(depths[i])
+        let code: u64 = int.widen(bits[i])
+        if depth > 0 {
+            lit_codes[i] = int.wrapping_shl(code, int.truncate(64 - depth)) | depth
+            size += depth * int.widen(histo[i])
+        }
+    }
+
+    let mut counts: Inline[u32, 128] = [0; 128]
+    let mut at: u64 = 0
+    while at < n_words {
+        let pair: u64 = list.word_le(made.words, at)
+        let third: u32 = list.word_le(made.words, int.wrapping_add(at, 8))
+        at = int.wrapping_add(at, 12)
+        counts[pair & 127] = int.wrapping_add(counts[pair & 127], 1u32)
+        let b = (pair >> 32) & 127
+        counts[b] = int.wrapping_add(counts[b], 1u32)
+        let c: u64 = int.widen(third & 127)
+        counts[c] = int.wrapping_add(counts[c], 1u32)
+    }
+    counts[int.widen(NO_WORD)] = 0
+    for i in 0u64 .. 128 {
+        histo[i] = counts[i]
+    }
+    histo[1] += 1u32
+    histo[2] += 1u32
+    histo[64] += 1u32
+    histo[84] += 1u32
+    list.fill_slice(mut depths, 0, 256, 0u8)
+    fragment_command_codes(histo, mut depths, mut bits, mut out, mut bw)
+    // A command's least number of literals, its code, its bits with the extra ones
+    // and those without.
+    let mut cmd_codes: Inline[u64, 128] = [0; 128]
+    for i in 0u64 .. 128 {
+        let depth: u64 = int.widen(depths[i])
+        let code: u64 = int.widen(bits[i])
+        let whole = depth + int.widen(TWO_PASS_EXTRA[i])
+        let literals = if i < 24 {
+            INS_BASE[i]
+        } else {
+            0
+        }
+        cmd_codes[i] = (literals << 32) | (code << 16) | (whole << 8) | depth
+        size += whole * int.widen(counts[i])
+    }
+    cmd_codes[int.widen(NO_WORD)] = 0
+
+    // Room for all of it, and for the last word.
+    bw_ensure(mut out, bw.pos, (size >> 3) + 24)
+    let mut pos = bw.pos
+    list.set_word_le(mut out, pos, bw.acc)
+    let mut acc = above(bw.acc, bw.bits)
+    pos = int.wrapping_add(pos, bw.bits >> 3)
+    let mut held = bw.bits & 7
+    let mut lit: u64 = 0
+    at = 0
+    while at < n_words {
+        let pair: u64 = list.word_le(made.words, at)
+        let third: u32 = list.word_le(made.words, int.wrapping_add(at, 8))
+        at = int.wrapping_add(at, 12)
+
+        let e0 = cmd_codes[pair & 127]
+        let extra0 = (pair >> 8) & 0xffffff
+        let n0 = (e0 >> 8) & 63
+        acc = below(acc, n0) | above(command_bits(e0, extra0), n0)
+        held = int.wrapping_add(held, n0)
+        list.set_word_le(mut out, pos, below(acc, int.wrapping_sub(64, held)))
+        pos = int.wrapping_add(pos, held >> 3)
+        held &= 7
+
+        let stop = int.wrapping_add(lit, int.wrapping_add(e0 >> 32, extra0))
+        while true {
+            let four: u32 = list.word_le(made.lits, lit)
+            let mut lanes: u64 = int.widen(four)
+            lanes = (lanes | (lanes << 16)) & 0xffff0000ffff
+            lanes = (lanes | (lanes << 8)) & 0xff00ff00ff00ff
+            lanes |= PAST_LITERALS[smaller(int.wrapping_sub(stop, lit), 4) & 7]
+            let a = lit_codes[lanes & 511]
+            acc = below(acc, a) | a
+            held = int.wrapping_add(held, a)
+            let b = lit_codes[(lanes >> 16) & 511]
+            acc = below(acc, b) | b
+            held = int.wrapping_add(held, b)
+            let c = lit_codes[(lanes >> 32) & 511]
+            acc = below(acc, c) | c
+            held = int.wrapping_add(held, c)
+            let d = lit_codes[(lanes >> 48) & 511]
+            acc = below(acc, d) | d
+            held = int.wrapping_add(held, d) & 63
+            list.set_word_le(mut out, pos, below(acc, int.wrapping_sub(64, held)))
+            pos = int.wrapping_add(pos, held >> 3)
+            held &= 7
+            lit = int.wrapping_add(lit, 4)
+            if lit >= stop {
+                break
+            }
+        }
+        lit = stop
+
+        let e1 = cmd_codes[(pair >> 32) & 127]
+        let n1 = (e1 >> 8) & 63
+        acc = below(acc, n1) | above(command_bits(e1, pair >> 40), n1)
+        held = int.wrapping_add(held, n1)
+        let e2 = cmd_codes[int.widen(third & 127)]
+        let n2 = (e2 >> 8) & 63
+        if int.wrapping_add(held, n2) > 60 {
+            list.set_word_le(mut out, pos, below(acc, int.wrapping_sub(64, held)))
+            pos = int.wrapping_add(pos, held >> 3)
+            held &= 7
+        }
+        acc = below(acc, n2) | above(command_bits(e2, int.widen(third >> 8)), n2)
+        held = int.wrapping_add(held, n2)
+        list.set_word_le(mut out, pos, below(acc, int.wrapping_sub(64, held)))
+        pos = int.wrapping_add(pos, held >> 3)
+        held &= 7
+    }
+    bw.pos = pos
+    bw.acc = if held == 0 {
+        0
+    } else {
+        acc >> (64 - held)
+    }
+    bw.bits = held
+}
+
+// Without the low n bits. n counts modulo 64.
+fn below(v: u64, n: u64) -> u64 noalloc {
+    int.wrapping_shr(v, int.truncate(n))
+}
+
+// Moves the low n bits, which are all of v, to the top.
+fn above(v: u64, n: u64) -> u64 noalloc {
+    int.wrapping_shl(v, int.truncate(int.wrapping_sub(64, n)))
+}
+
+fn command_bits(entry: u64, extra: u64) -> u64 noalloc {
+    ((entry >> 16) & 0xffff) | int.wrapping_shl(extra, int.truncate(entry))
+}
+
+fn fragment_pays(data: Bytes, start: u64, size: u64, n_lits: u64) -> bool {
+    let whole: f64 = float.from_int(size)
+    if float.from_int(n_lits) < 0.98 * whole {
+        return true
+    }
+    let most = whole * 8.0 * 0.98 / 43.0
+    let mut histo: List[u32] = list.with_capacity(256)
+    list.fill(mut histo, 256, 0u32)
+    let mut i: u64 = 0
+    while i < size {
+        let b: u64 = int.widen(data[start + i])
+        histo[b] += 1u32
+        i += 43
+    }
+    bits_entropy(histo, 0, 256) < most
+}
+
+fn encode_fragment(
+    data: Bytes,
+    base: u64,
+    total: u64,
+    is_last: bool,
+    mut table: List[u32],
+    mut out: Bytes,
+    mut bw: BitWriter,
+) {
+    let saved_pos = bw.pos
+    let saved_acc = bw.acc
+    let saved_bits = bw.bits
+    let start_bit_pos = bw_bit_pos(bw)
+
+    // A block has fewer words than bytes, but for a last insert.
+    let room = order.min(total, FRAGMENT_BLOCK) + 16
+    let mut made = Fragment(lits: zeroed(room), words: zeroed(room * 4))
+
+    let places = list.len(table)
+    let end = base + total
+    let mut start = base
+    while start < end {
+        let size = order.min(end - start, FRAGMENT_BLOCK)
+        let left = end - start
+        let ends = if places == 1u64 << 17 {
+            let plan: Inline[u8, 17] = [0; 17]
+            fragment_commands(plan, data, start, size, left, mut table, mut made)
+        } else if places == 1u64 << 15 {
+            let plan: Inline[u8, 15] = [0; 15]
+            fragment_commands(plan, data, start, size, left, mut table, mut made)
+        } else if places == 1u64 << 12 {
+            let plan: Inline[u8, 12] = [0; 12]
+            fragment_commands(plan, data, start, size, left, mut table, mut made)
+        } else {
+            let plan: Inline[u8, 9] = [0; 9]
+            fragment_commands(plan, data, start, size, left, mut table, mut made)
+        }
+        let mut n_words = ends.words
+        let mut n_lits = ends.lits
+        let rest = start + size - ends.rest
+        if rest > 0 {
+            put_words(mut made.words, n_words, insert_word(rest), NO_WORD, NO_WORD)
+            n_words += 12
+            list.copy_from_slice(mut made.lits, n_lits, list.slice(data, ends.rest, start + size))
+            n_lits += rest
+        }
+        if fragment_pays(data, start, size, n_lits) {
+            store_compressed_metablock_header(false, size, mut out, mut bw)
+            // No block splits, no contexts (13 zero bits).
+            bw_write(mut out, mut bw, 13, 0)
+            store_fragment(made, n_lits, n_words, mut out, mut bw)
+        } else {
+            store_uncompressed_metablock(false, data, start, size, mut out, mut bw)
+        }
+        start += size
+    }
+
+    // Rewrite as uncompressed if compressed output expanded.
+    if bw_bit_pos(bw) - start_bit_pos > 31 + (total << 3) {
+        bw.pos = saved_pos
+        bw.acc = saved_acc
+        bw.bits = saved_bits
+        store_uncompressed_metablock(false, data, base, total, mut out, mut bw)
+    }
+
+    if is_last {
+        bw_write(mut out, mut bw, 2, 3)
+        bw_align(mut out, mut bw)
+    }
+}

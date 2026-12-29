@@ -14,6 +14,8 @@ pkg_v1.Package(
         ("enc_tables.hirsel", "brotli"),
         ("enc_huffman.hirsel", "brotli"),
         ("enc_metablock.hirsel", "brotli"),
+        ("enc_match.hirsel", "brotli"),
+        ("enc_fragment.hirsel", "brotli"),
         ("encode.hirsel", "brotli"),
     ],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
