@@ -137,6 +137,22 @@ fn parse_key_span(source: String, at: u64, line: u64) -> Result[(String, u64), E
     Ok((take key, end))
 }
 
+// In an entry that `expand` reads, each pair of backslashes directly before a dollar is one
+// backslash and an odd one makes the dollar literal. Every other backslash stands for itself.
+fn double_run(mut out: String) {
+    let end = string.byte_len(out)
+    let start = run_start(string.as_bytes(out), 0, end)
+    string.push_fill(mut out, '\\', end - start)
+}
+
+fn run_start(b: Bytes, floor: u64, end: u64) -> u64 noalloc {
+    let mut at = end
+    while at > floor && b[at - 1] == b'\\' {
+        at -= 1
+    }
+    at
+}
+
 fn parse_quoted(
     source: String,
     start_at: u64,
@@ -173,10 +189,16 @@ fn parse_quoted(
                 b'r' => string.push_char(mut out, '\r'),
                 b't' => string.push_char(mut out, '\t'),
                 b'"' => string.push_char(mut out, '"'),
-                b'\\' => string.push_char(mut out, '\\'),
+                b'\\' => {
+                    string.push_char(mut out, '\\')
+                    if at < n
+                        && (b[at] == b'$' || (b[at] == b'\\' && at + 1 < n && b[at + 1] == b'$')) {
+                        double_run(mut out)
+                    }
+                },
                 b'\'' => string.push_char(mut out, '\''),
                 b'$' => {
-                    // Preserve \$ so pure expansion can distinguish escaped dollars.
+                    // The backslash stays so that expansion can tell a literal dollar.
                     string.push_char(mut out, '\\')
                     string.push_char(mut out, '$')
                 },
@@ -542,20 +564,17 @@ fn expand_text(
             string.push(mut out, string.slice(text, at, n))
             break
         }
-        if pos > at && b[pos - 1] == b'\\' {
-            let lit_end = pos - 1
-            if lit_end > at {
-                charge_bytes(mut total_bytes, lit_end - at, limits, line)?
-                string.push(mut out, string.slice(text, at, lit_end))
-            }
+        let run = pos - run_start(b, at, pos)
+        let kept = pos - run + run / 2
+        if kept > at {
+            charge_bytes(mut total_bytes, kept - at, limits, line)?
+            string.push(mut out, string.slice(text, at, kept))
+        }
+        if run % 2 == 1 {
             charge_bytes(mut total_bytes, 1, limits, line)?
             string.push_char(mut out, '$')
             at = pos + 1
         } else {
-            if pos > at {
-                charge_bytes(mut total_bytes, pos - at, limits, line)?
-                string.push(mut out, string.slice(text, at, pos))
-            }
             if pos + 1 >= n {
                 charge_bytes(mut total_bytes, 1, limits, line)?
                 string.push_char(mut out, '$')
@@ -809,7 +828,9 @@ fn value_stop(raw: Bytes, start: u64) -> u64 noalloc {
     at
 }
 
-fn write_value(mut out: String, value: String) {
+// `literal` marks text that `expand` must give back unchanged. Other text is already in the
+// form that `expand` reads, which double quotes return as it is.
+fn write_value(mut out: String, value: String, literal: bool) {
     let raw = string.as_bytes(value)
     let n = list.len(raw)
     let mut at = value_stop(raw, 0)
@@ -820,13 +841,28 @@ fn write_value(mut out: String, value: String) {
     string.push_char(mut out, '"')
     let mut from = 0u64
     while at < n {
+        if raw[at] == b'\\' {
+            let mut end = at + 1
+            while end < n && raw[end] == b'\\' {
+                end += 1
+            }
+            if literal || end == n || raw[end] != b'$' {
+                string.push(mut out, string.slice(value, from, end))
+                from = at
+            }
+            at = value_stop(raw, end)
+            continue
+        }
         let escape = match raw[at] {
             34 => "\\\"",
-            92 => "\\\\",
+            36 => if literal {
+                "\\$"
+            } else {
+                ""
+            },
             10 => "\\n",
             13 => "\\r",
             9 => "\\t",
-
             _ => "",
         }
         if escape != "" {
@@ -840,12 +876,13 @@ fn write_value(mut out: String, value: String) {
     string.push_char(mut out, '"')
 }
 
-// A literal dollar stays in literal quotes: double quotes would let `expand` replace it.
+// A literal dollar stays in literal quotes where they can hold the text.
 fn write_entry_value(mut out: String, e: Entry) {
     let raw = string.as_bytes(e.value)
     let n = list.len(raw)
     let literal = e.quote == Single || e.quote == Backtick
-    if literal && list.contains(raw, b'$') {
+    let literal_dollar = literal && list.contains(raw, b'$')
+    if literal_dollar {
         // A bare CR inside quotes reads back as a line feed.
         for (quote, mark) in [(b'\'', '\''), (b'`', '`')] {
             if list.find_byte2(raw, 0, n, quote, b'\r') == None {
@@ -856,13 +893,13 @@ fn write_entry_value(mut out: String, e: Entry) {
             }
         }
     }
-    write_value(mut out, e.value)
+    write_value(mut out, e.value, literal_dollar)
 }
 
 /// Deterministically formats a single `.env` value, quoting and escaping when needed.
 pub fn quote_value(value: String) -> String {
     let mut out = string.with_capacity(string.byte_len(value) + 2)
-    write_value(mut out, value)
+    write_value(mut out, value, false)
     take out
 }
 

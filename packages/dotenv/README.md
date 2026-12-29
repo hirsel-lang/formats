@@ -17,7 +17,8 @@ numbers. `parse_with` and `parse_bytes_with` accept custom `Limits`
 - Single-quoted (`'...'`) and backtick-quoted (`` `...` ``) strings are
   literal and may span multiple lines.
 - Double-quoted (`"..."`) strings may span multiple lines and expand `\n`, `\r`,
-  `\t`, `\"`, `\\`, and `\'` (preserving `\$` for `expand`).
+  `\t`, `\"`, `\\`, and `\'`. A run of backslashes before a dollar is kept for
+  `expand`.
 - Inline `#` comments are stripped outside quotes.
 - `dotenv.get(entries, key)` and `dotenv.to_map(entries)` apply standard
   last-definition-wins precedence.
@@ -27,8 +28,10 @@ numbers. `parse_with` and `parse_bytes_with` accept custom `Limits`
 `dotenv.expand(entries, lookup)` performs pure variable interpolation over
 `$VAR`, `${VAR}`, `${VAR:-default}`, and `${VAR-default}` in unquoted and
 double-quoted entries (leaving single-quoted and backtick-quoted entries
-untouched and treating `\$` as a literal `$`). Variables resolve against
-`entries` first and fall back to `lookup`, with explicit cycle detection
+untouched). As in a shell, each pair of backslashes directly before a dollar is
+one backslash and an odd one makes the dollar literal: `\$X` is `$X`, and
+`\\$X` is a backslash and the value of `X`. Variables resolve against `entries`
+first and fall back to `lookup`, with explicit cycle detection
 (`Cycle(name)`) and depth/size bounds.
 
 `dotenv.format(entries)`, `dotenv.format_bytes(entries)`, and

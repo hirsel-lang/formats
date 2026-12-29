@@ -291,6 +291,25 @@ fn pure_expansion_and_cycle_detection() -> Result[(), ()] {
     assert(map.get(m, "DEF_EMPTY_KEEP") == Some(""))
     assert(map.get(m, "FORWARD") == Some("ok_first"))
 
+    // The values bash gives in double quotes. Where dotenvy reads a form, it agrees.
+    for (
+        text,
+        wanted,
+    ) in [
+        ("$HOST", "h"),
+        ("\\$HOST", "$HOST"),
+        ("\\\\$HOST", "\\h"),
+        ("\\\\\\$HOST", "\\$HOST"),
+        ("\\\\\\\\${HOST}", "\\\\h"),
+        ("a\\\\${NONE:-b\\\\$HOST}", "a\\b\\h"),
+    ] {
+        for value in [string.from(text), "\"\(text)\""] {
+            let read = result.unwrap(dotenv.parse("HOST=h\nA=\(value)\n"))
+            let values = result.unwrap(dotenv.expand(read, map.new()))
+            assert(values[1].value == wanted)
+        }
+    }
+
     // Direct and indirect cycle detection.
     let self_cycle = result.unwrap(dotenv.parse("A=$A\n"))
     assert(dotenv.expand(self_cycle, map.new()) == Error(dotenv.Error(line: 1, reason: Cycle("A"))))
@@ -438,6 +457,29 @@ fn dotenv_fuzz_piece(at: u64) -> Bytes {
     }
 }
 
+// Literal text that needs double quotes comes back escaped, so only its expansion is the same.
+fn reads_back(entries: List[dotenv.Entry], back: List[dotenv.Entry]) {
+    assert(list.len(back) == list.len(entries))
+    for i in 0u64 .. list.len(entries) {
+        assert(back[i].key == entries[i].key)
+        assert(back[i].exported == entries[i].exported)
+        let literal = entries[i].quote == Single || entries[i].quote == Backtick
+        let escaped = literal
+            && back[i].quote == Double
+            && std.string.contains(entries[i].value, "$")
+        if !escaped {
+            assert(back[i].value == entries[i].value)
+        }
+    }
+    match (dotenv.expand(entries, map.new()), dotenv.expand(back, map.new())) {
+        (Ok(a), Ok(b)) => for i in 0u64 .. list.len(a) {
+            assert(a[i].value == b[i].value)
+        },
+        (Error(a), Error(b)) => assert(a.reason == b.reason),
+        (Ok(_), Error(_)) | (Error(_), Ok(_)) => fail("one reading does not expand"),
+    }
+}
+
 /// bug: Arbitrary or adversarial `.env` inputs trigger panics, OOB reads, or produce parsed
 /// entries whose formatted output fails roundtrip or crashes variable expansion.
 /// oracle: 400 raw PRNG byte streams, 500 grammar-guided token streams, prefix truncations,
@@ -462,12 +504,7 @@ fn fuzz_arbitrary_and_grammar_dotenv_parse_expand_roundtrip() -> Result[(), ()] 
             let _ = dotenv.expand_with(entries, ext, limits)
             let formatted = result.unwrap(dotenv.format(entries))
             let reparsed = result.unwrap(dotenv.parse_with(formatted, dotenv.defaults()))
-            assert(list.len(reparsed) == list.len(entries))
-            for j in 0u64 .. list.len(entries) {
-                assert(reparsed[j].key == entries[j].key)
-                assert(reparsed[j].value == entries[j].value)
-                assert(reparsed[j].exported == entries[j].exported)
-            }
+            reads_back(entries, reparsed)
         }
     }
 
@@ -481,12 +518,7 @@ fn fuzz_arbitrary_and_grammar_dotenv_parse_expand_roundtrip() -> Result[(), ()] 
             let _ = dotenv.expand_with(entries, ext, limits)
             let formatted = result.unwrap(dotenv.format(entries))
             let reparsed = result.unwrap(dotenv.parse_with(formatted, dotenv.defaults()))
-            assert(list.len(reparsed) == list.len(entries))
-            for j in 0u64 .. list.len(entries) {
-                assert(reparsed[j].key == entries[j].key)
-                assert(reparsed[j].value == entries[j].value)
-                assert(reparsed[j].exported == entries[j].exported)
-            }
+            reads_back(entries, reparsed)
         }
     }
 
@@ -540,12 +572,7 @@ fn fuzz_arbitrary_and_grammar_dotenv_parse_expand_roundtrip() -> Result[(), ()] 
         }
         let formatted = result.unwrap(dotenv.format(entries))
         let back = result.unwrap(dotenv.parse(formatted))
-        assert(list.len(back) == list.len(entries))
-        for j in 0u64 .. list.len(entries) {
-            assert(back[j].key == entries[j].key)
-            assert(back[j].value == entries[j].value)
-            assert(back[j].exported == entries[j].exported)
-        }
+        reads_back(entries, back)
     }
     Ok(())
 }
