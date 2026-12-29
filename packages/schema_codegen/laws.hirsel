@@ -354,6 +354,9 @@ fn identifiers_lowering_keywords_and_collisions() -> Result[(), ()] {
         "a_b_2",
     ]
     assert(got == expected)
+    // A collection and an index can share a catalog name.
+    let repeated = schema_codegen.identifiers(["a", "a", "a_2", "a", "A", "fn", "fn"])
+    assert(repeated == ["a", "a_3", "a_2", "a_4", "a_5", "fn_", "fn__2"])
     let collisions = schema_codegen.identifiers(["A", "A", "a_2", "A_3", "a", "A", "a_5"])
     assert(collisions == ["a_3", "a_4", "a_2", "a_3_2", "a", "a_6", "a_5"])
     Ok(())

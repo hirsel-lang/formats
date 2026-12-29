@@ -15,6 +15,7 @@ token functions from `std.codec.Schema` descriptions.
   `(package, module)`.
 - `schema_codegen.identifiers(names)` lowers catalog names into collision-free
   lower-case snake ASCII function names while preserving already-plain names
-  and escaping Hirsel keywords (via `std.ident.is_keyword`).
+  and escaping Hirsel keywords (via `std.ident.is_keyword`). A repeated name keeps
+  its first use and takes a free suffix after that: `orders`, `orders_2`.
 - `schema_codegen.tokens(tokens, package, module)` emits `desk.Table` and
   `desk.Index` accessor functions with escaped catalog string literals.
