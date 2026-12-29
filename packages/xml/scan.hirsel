@@ -13,16 +13,18 @@ type Open {
 
 /// A name the scan has met, in a table without removal. While the stamp is the
 /// parser's, its binding and charge still hold. `key` is twice the size, plus
-/// one for an attribute without a prefix, which has no namespace. `tag` is the
-/// slot of the tag that came after this tag last time, and `attribute` that of
-/// the attribute after this name. They are guesses, which a comparison confirms
-/// before use.
+/// one for an attribute without a prefix, which has no namespace. `used` is the
+/// number of the last tag that had such an attribute of this name. `tag` is the
+/// slot of the tag that came after this tag last time. `attribute` is a slot
+/// that `attribute_guess` found here, for some tag and place in it. Both are
+/// guesses, which a comparison confirms before use.
 type Interned {
     row: Simd[u8, 32],
     stamp: u64,
     cost: u64,
     hash: u64,
     key: u64,
+    used: u64,
     id: u32,
     tag: u32,
     attribute: u32
@@ -392,10 +394,11 @@ fn scan_attributes(
 ) -> Option[(u64, bool)] {
     let size = list.len(p.input)
     let mut at = from
-    let mut before = tag
     let mut empty = false
     let mut prefixed = false
     let mut pairs = 0u64
+    let mut sizes: Inline[u32, 32] = [0; 32]
+    d.tags += 1
     list.clear(mut d.uses)
     loop {
         let mut start = at
@@ -425,7 +428,8 @@ fn scan_attributes(
         if start == at || count >= p.limits.max_attributes {
             return None
         }
-        let guess = d.names[before].attribute
+        let place = attribute_guess(tag, count, list.len(d.names))
+        let guess = d.names[place].attribute
         let mut slot = UNKNOWN
         let mut value = 0u64
         if guessed(p, d, guess, start) {
@@ -439,25 +443,20 @@ fn scan_attributes(
             let (found, open_quote) = scan_key(p, mut d, start)?
             slot = found
             value = open_quote + 1
-            d.names[before].attribute = int.truncate(slot)
+            d.names[place].attribute = int.truncate(slot)
         }
-        before = slot
         let id = d.names[slot].id
         let key = d.names[slot].key
         let length: u32 = int.truncate(key >> 1)
         cost += d.names[slot].cost
         if key & 1 == 1 {
-            let equal = 2 + 2 * (key >> 1)
-            for prior in d.uses {
-                if prior.id == id {
-                    return None
-                }
-                pairs += if prior.size == length {
-                    equal
-                } else {
-                    2
-                }
+            if d.names[slot].used == d.tags {
+                return None
             }
+            d.names[slot].used = d.tags
+            // Two for each name before it, and its own size twice for each as long.
+            let alike: u64 = int.widen(sizes[(key >> 1) & 31])
+            pairs += 2 * count + (key & 0xfffffffffffffffe) * alike
         } else {
             prefixed = true
         }
@@ -490,6 +489,7 @@ fn scan_attributes(
         }
         list.push(mut d.attributes, AttributeRow(name: id, from: value_from, to: value_to))
         list.push(mut d.uses, Use(id: id, size: length))
+        sizes[(key >> 1) & 31] += 1
         at = close + 1
     }
     if !prefixed {
@@ -498,6 +498,12 @@ fn scan_attributes(
         return None
     }
     Some((at, empty))
+}
+
+/// Where the guess for an attribute stands, given the slot of its tag and how
+/// many came before it.
+fn attribute_guess(tag: u64, count: u64, slots: u64) -> u64 {
+    (tag + 13 * count) & (slots - 1)
 }
 
 /// The slot of the attribute name at a position, and its value's open quote.
@@ -604,6 +610,7 @@ fn intern_room(mut d: Draft) -> bool {
         cost: 0,
         hash: 0,
         key: 0,
+        used: 0,
         id: 0,
         tag: NOWHERE,
         attribute: NOWHERE,

@@ -48,6 +48,7 @@ type Draft {
     names: List[Interned],
     interned: u64,
     tag: u32,
+    tags: u64,
     uses: List[Use]
 }
 
@@ -95,6 +96,7 @@ fn read_document(mut p: Parser, direct: bool) -> Result[Document, Error] {
         names: list.new(),
         interned: 0,
         tag: NOWHERE,
+        tags: 0,
         uses: list.new(),
     )
     side_room(mut d, 0)?
@@ -124,6 +126,7 @@ fn read_document(mut p: Parser, direct: bool) -> Result[Document, Error] {
         names: _,
         interned: _,
         tag: _,
+        tags: _,
         uses: _,
     ) = take d
     let mut data = take side
