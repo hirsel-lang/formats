@@ -255,6 +255,8 @@ fn refusals_name_the_fault() -> Result[(), String] {
         ([0x50, b'h', b'e', b'l', b'l'], 10, lz4.Truncated),
         ([0x50, b'h', b'e', b'l', b'l', b'o'], 4, lz4.OutputLimit),
         ([0x1f, b'A', 1, 0, 200, 0x50, 1, 2, 3, 4, 5], 100, lz4.OutputLimit),
+        // The match would start eleven bytes before the end, one too late.
+        ([0x12, b'A', 1, 0, 0x50, 1, 2, 3, 4, 5], 12, lz4.OutputLimit),
         ([0x10, b'A', 0, 0, 0x50, 1, 2, 3, 4, 5], 100, lz4.InvalidOffset),
         ([0x10, b'A', 2, 0, 0x50, 1, 2, 3, 4, 5], 100, lz4.InvalidOffset),
     ]
