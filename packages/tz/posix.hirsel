@@ -261,33 +261,39 @@ fn calendar_second(seconds: i64) -> i64 {
     anchor + floor_mod(seconds % cycle - anchor, cycle)
 }
 
+// Summer time from its start in year y to the next end. An end later than the next year's
+// start makes the summers run together.
+fn summer(footer: Footer, season: Season, y: u16) -> (i64, i64) {
+    let start = rule_days(y, season.start.day) * DAY_SECONDS
+        + season.start.clock -
+        int.widen(footer.standard.offset)
+    let end = summer_end(season, y)
+    if start < end {
+        (start, end)
+    } else {
+        (start, summer_end(season, y + 1))
+    }
+}
+
+fn summer_end(season: Season, y: u16) -> i64 {
+    rule_days(y, season.end.day) * DAY_SECONDS
+        + season.end.clock -
+        int.widen(season.daylight.offset)
+}
+
 fn footer_type(footer: Footer, seconds: i64) -> LocalType {
     let Some(season) = footer.season else {
         return footer.standard
     }
     let at = calendar_second(seconds)
     let year = std.time.year(option.unwrap(std.time.from_days(at / DAY_SECONDS)))
-    let standard_offset: i64 = int.widen(footer.standard.offset)
-    let daylight_offset: i64 = int.widen(season.daylight.offset)
-    let mut last_start = 0i64
-    let mut last_end = 0i64
     for y in year - 2 .. year + 2 {
-        let start = rule_days(y, season.start.day) * DAY_SECONDS
-            + season.start.clock -
-            standard_offset
-        let end = rule_days(y, season.end.day) * DAY_SECONDS + season.end.clock - daylight_offset
-        if start <= at {
-            last_start = start
-        }
-        if end <= at {
-            last_end = end
+        let (start, end) = summer(footer, season, y)
+        if start <= at && at < end {
+            return season.daylight
         }
     }
-    if last_start >= last_end {
-        season.daylight
-    } else {
-        footer.standard
-    }
+    footer.standard
 }
 
 // Adds the footer's types, and its changes after the last one in the file.
@@ -311,25 +317,20 @@ fn list_changes(
     let Some(day) = std.time.from_days(int.div_floor(last, DAY_SECONDS)) else {
         return Ok(())
     }
-    let standard_offset: i64 = int.widen(footer.standard.offset)
-    let daylight_offset: i64 = int.widen(season.daylight.offset)
     // Rule times reach a week into the years beside their own.
-    for y in order.max(std.time.year(day), 1) - 1 .. LISTED_BEFORE + 1 {
-        let start = rule_days(y, season.start.day) * DAY_SECONDS
-            + season.start.clock -
-            standard_offset
-        let end = rule_days(y, season.end.day) * DAY_SECONDS + season.end.clock - daylight_offset
-        for (at, kind) in [(end, standard), (start, standard + 1)] {
-            if at <= last || at >= LISTED_BEFORE_SECONDS {
-                continue
+    let first = order.max(std.time.year(day), 2) - 2
+    let (mut start, mut end) = summer(footer, season, first)
+    for y in first + 1 .. LISTED_BEFORE + 2 {
+        let (next_start, next_end) = summer(footer, season, y)
+        if next_start > end {
+            for (at, kind) in [(start, standard + 1), (end, standard)] {
+                if at > last && at < LISTED_BEFORE_SECONDS {
+                    list.push(mut changes, Transition(at, kind))
+                }
             }
-            // Where both fall on one second, summer time comes last and so holds.
-            let mut place = list.len(changes)
-            while place > told && (changes[place - 1].at, changes[place - 1].kind) > (at, kind) {
-                place -= 1
-            }
-            list.insert(mut changes, place, Transition(at, kind))
+            start = next_start
         }
+        end = order.max(end, next_end)
     }
     Ok(())
 }
