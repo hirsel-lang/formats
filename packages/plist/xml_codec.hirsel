@@ -1,6 +1,10 @@
 const DOCTYPE: String =
     "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">"
 
+const PUBLIC_ID: String = "-//Apple//DTD PLIST 1.0//EN"
+
+const SYSTEM_ID: String = "http://www.apple.com/DTDs/PropertyList-1.0.dtd"
+
 fn space(b: u8) -> bool noalloc {
     b == 9 || b == 10 || b == 13 || b == 32
 }
@@ -20,6 +24,53 @@ fn find_space(b: Bytes, at: u64, n: u64) -> Option[u64] noalloc {
 fn begins(input: Bytes, at: u64, prefix: Bytes) -> bool {
     list.len(prefix) <= list.len(input) - at
         && list.slice(input, at, at + list.len(prefix)) == prefix
+}
+
+fn skip_space(input: Bytes, at: u64) -> u64 noalloc {
+    let mut end = at
+    while end < list.len(input) && space(input[end]) {
+        end += 1
+    }
+    end
+}
+
+// The end of the Apple declaration at `at`. Its parts may stand apart by any white space
+// and its two names may use either quote.
+fn doctype_end(input: Bytes, start: u64) -> Option[u64] {
+    let mut at = start
+    for word in [b"<!DOCTYPE", b"plist", b"PUBLIC"] {
+        if !begins(input, at, word) {
+            return None
+        }
+        at += list.len(word)
+        let next = skip_space(input, at)
+        if next == at {
+            return None
+        }
+        at = next
+    }
+    for (name, last) in [(PUBLIC_ID, false), (SYSTEM_ID, true)] {
+        let size = string.byte_len(name)
+        if list.len(input) - at < size + 2 {
+            return None
+        }
+        let quote = input[at]
+        if quote != b'"' && quote != b'\''
+            || !begins(input, at + 1, string.as_bytes(name))
+            || input[at + 1 + size] != quote {
+            return None
+        }
+        let next = skip_space(input, at + size + 2)
+        if !last && next == at + size + 2 {
+            return None
+        }
+        at = next
+    }
+    if at < list.len(input) && input[at] == b'>' {
+        Some(at + 1)
+    } else {
+        None
+    }
 }
 
 // The XML reader forbids DTDs. Only remove the Apple declaration in the prolog.
@@ -49,11 +100,10 @@ fn xml_source(input: Bytes) -> Bytes {
                         break
                     }
                     at = end + 3
-                } else if begins(input, at, string.as_bytes(DOCTYPE)) {
-                    let doc_len = string.byte_len(DOCTYPE)
-                    let mut raw: Bytes = list.with_capacity(n - doc_len)
+                } else if let Some(end) = doctype_end(input, at) {
+                    let mut raw: Bytes = list.with_capacity(n - (end - at))
                     list.append(mut raw, list.slice(input, 0, at))
-                    list.append(mut raw, list.slice(input, at + doc_len, n))
+                    list.append(mut raw, list.slice(input, end, n))
                     return take raw
                 } else {
                     break
@@ -169,6 +219,9 @@ fn scalar(tag: String, take raw: String) -> Result[Value, Error] {
             }
             if std.string.starts_with(s, "-") {
                 return Ok(Integer(std.int.parse_int(s, 10) ?=> |_| InvalidNumber))
+            }
+            if let Some(digits) = std.string.strip_prefix(s, "+") {
+                return Ok(number(std.int.parse_uint(digits, 10) ?=> |_| InvalidNumber))
             }
             return Ok(number(std.int.parse_uint(s, 10) ?=> |_| InvalidNumber))
         },

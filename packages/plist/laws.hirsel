@@ -231,6 +231,28 @@ fn scalar_wire_encodings() -> Result[(), ()] {
         fail("float32")
     }
     assert(float.eq(n, 1.5))
+    // Sixteen bytes hold one signed number.
+    let least = -9223372036854775808i64
+    for (
+        sign,
+        low,
+        want,
+    ) in [(0u8, 7u64, 7i64), (255u8, ~0u64, -1i64), (255u8, 1u64 << 63, least)] {
+        let mut wide: Bytes = [0x14]
+        for _ in 0u64 .. 8 {
+            list.push(mut wide, sign)
+        }
+        list.put_word_be(mut wide, low)
+        let Integer(x) = decoded(one(wide)) else {
+            fail("16-byte integer")
+        }
+        assert(x == want)
+    }
+    refuses(
+        one([0x14, 255, 255, 255, 255, 255, 255, 255, 255, 127, 255, 255, 255, 255, 255, 255, 255]),
+        InvalidNumber,
+    )
+    refuses(one([0x14, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]), InvalidNumber)
     assert(result.unwrap(plist.encode_binary(Boolean(true))) == one([9]))
     assert(result.unwrap(plist.encode_binary(Text("😀"))) == one([0x62, 0xd8, 0x3d, 0xde, 0]))
     assert(result.unwrap(plist.encode_binary(Uid(256))) == one([0x81, 1, 0]))
@@ -304,6 +326,33 @@ fn xml_structure_and_escaping() -> Result[(), ()] {
             }
         }
     }
+    // XML 1.0 (28): any white space between the parts, either quote around the names.
+    for (
+        parts,
+        ok,
+    ) in [
+        (" plist  PUBLIC\r\n\t\"ID\"\n'URL' ", true),
+        (" plist PUBLIC 'ID' \"URL\"", true),
+        (" plist PUBLIC \"ID\"\"URL\"", false),
+        (" plist PUBLIC \"ID' \"URL\"", false),
+        (" plistPUBLIC \"ID\" \"URL\"", false),
+        (" plist PUBLIC \"ID\" \"URL\" []", false),
+        (" plist PUBLIC \"ID\"", false),
+    ] {
+        let mut named = string.new()
+        std.string.push_replaced(mut named, parts, "ID", "-//Apple//DTD PLIST 1.0//EN")
+        let mut full = string.new()
+        let url = "http://www.apple.com/DTDs/PropertyList-1.0.dtd"
+        std.string.push_replaced(mut full, named, "URL", url)
+        let read = plist.decode(
+            string.as_bytes("<!DOCTYPE\(full)><plist><true/></plist>"),
+            plist.defaults(),
+        )
+        assert(result.is_ok(read) == ok)
+    }
+    let Integer(10) = decoded(b"<plist><integer>+10</integer></plist>") else {
+        fail("signed integer")
+    }
     let Error(InvalidXml) = plist.decode_xml(xml_entity_error_fixture(), plist.defaults()) else {
         fail("entity")
     }
@@ -316,6 +365,7 @@ fn xml_structure_and_escaping() -> Result[(), ()] {
         b"<plist><dict><key>a</key></dict></plist>",
         b"<plist><dict><key>a</key><true/><key>a</key><false/></dict></plist>",
         b"<plist><integer>18446744073709551616</integer></plist>",
+        b"<plist><integer>+-10</integer></plist>",
         b"<plist><date>2023-02-29T00:00:00Z</date></plist>",
         b"<plist><string><true/></string></plist>",
         b"<!DOCTYPE plist SYSTEM 'other'><plist><true/></plist>",
