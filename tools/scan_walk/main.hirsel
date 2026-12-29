@@ -1,9 +1,9 @@
 fn ordered(mut d: scan_files.Discovery) waits {
-    for expected in ["a", "a/b", "a.txt", "z"] {
+    for expected in [b"a", b"a/b", b"a.txt", b"z", b"\xffodd"] {
         let Ok(Some(path)) = scan_files.next(mut d) else {
             fail("missing file")
         }
-        assert(path.name == expected)
+        assert(std.dir.path_bytes(path.name) == expected)
     }
     let Ok(None) = scan_files.next(mut d) else {
         fail("extra file")
@@ -15,6 +15,10 @@ pub fn main(root: Dir, tasks: Tasks, cores: Cores) -> Result[(), Exit] waits {
     let d = result.unwrap(std.dir.create_temp(root, mut name))
     result.unwrap(std.file.write(d, "z", b"last"))
     result.unwrap(std.file.write(d, "a.txt", b"middle"))
+    result.unwrap(std.file.write(d, "odd", b"ababa"))
+    let plain = result.unwrap(std.dir.component(b"odd"))
+    let odd = result.unwrap(std.dir.component(b"\xffodd"))
+    result.unwrap(std.file.rename_raw(d, plain, odd))
     result.unwrap(std.dir.create_dir(d, "a"))
     result.unwrap(std.file.write(d, "a/b", b"first"))
     result.unwrap(std.dir.create_link(d, result.unwrap(std.dir.component(b"link")), b"a"))
@@ -22,49 +26,46 @@ pub fn main(root: Dir, tasks: Tasks, cores: Cores) -> Result[(), Exit] waits {
     for jobs in [1u64, 3u64] {
         measured(d, tasks, cores, jobs)
     }
-    let mut original = std.dir.walk(d, None)
-    let mut entries: List[Result[std.dir.Entry, std.dir.WalkError]] = []
-    while let Some(take e) = result.unwrap(std.dir.next(mut original)) {
+    let mut original = std.dir.walk_raw(d, None)
+    let mut entries: List[scan_files.Step] = []
+    while let Some(take e) = result.unwrap(std.dir.next_raw(mut original)) {
         list.push(mut entries, Ok(take e))
     }
     let mut walk = scan_files.discover(d)
     ordered(mut walk)
     let mut skipped = scan_files.discover(d)
     check_skip(mut skipped)
-    let mut f = result.unwrap(scan_files.open_regular(d, "z"))
+    let mut f = result.unwrap(scan_files.open_regular(d, b"z"))
     let mut buf: Bytes = list.with_capacity(8)
     let _ = result.unwrap(std.file.read_into(mut f, mut buf))
     assert(buf == b"last")
     result.unwrap(std.file.close(take f))
     result.unwrap(std.file.remove(d, "z"))
     result.unwrap(std.dir.create_link(d, result.unwrap(std.dir.component(b"z")), b"a.txt"))
-    let Error(Denied) = scan_files.open_regular(d, "z") else {
+    let Error(Denied) = scan_files.open_regular(d, b"z") else {
         fail("followed a replacement link")
     }
-    let Error(Denied) = scan_files.open_regular(d, "alias") else {
+    let Error(Denied) = scan_files.open_regular(d, b"alias") else {
         fail("opened symbolic link")
     }
-    let Error(Denied) = scan_files.open_regular(d, "link/b") else {
+    let Error(Denied) = scan_files.open_regular(d, b"link/b") else {
         fail("opened a link to a parent")
     }
-    for path in ["", "a", "a/../a/b", "/a/b", "a//b", "a/./b", "a/b/", "a\0b"] {
+    for path in [b"", b"a", b"a/../a/b", b"/a/b", b"a//b", b"a/./b", b"a/b/", b"a\0b"] {
         let Error(Denied) = scan_files.open_regular(d, path) else {
             fail("accepted a directory or invalid path")
         }
     }
-    let mut long = string.with_capacity(4096)
-    for _ in 0u64 .. 4096 {
-        string.push(mut long, "a")
-    }
+    let long = list.filled(4096, b'a')
     let Error(Other(36)) = scan_files.open_regular(d, long) else {
         fail("expected a path length error")
     }
-    let Error(NotFound) = scan_files.open_regular(d, "missing/b") else {
+    let Error(NotFound) = scan_files.open_regular(d, b"missing/b") else {
         fail("missing parent")
     }
     result.unwrap(std.dir.create_dir(d, "a/sub"))
     result.unwrap(std.file.write(d, "a/sub/c", b"deep"))
-    let Error(Denied) = scan_files.open_regular(d, "link/sub/c") else {
+    let Error(Denied) = scan_files.open_regular(d, b"link/sub/c") else {
         fail("followed a link before the final parent")
     }
     result.unwrap(std.dir.remove_all(d, "a/sub"))
@@ -88,8 +89,8 @@ pub fn main(root: Dir, tasks: Tasks, cores: Cores) -> Result[(), Exit] waits {
 }
 
 fn measured(d: Dir, tasks: Tasks, grant: Cores, jobs: u64) waits {
-    let mut folders: List[String] = [""]
-    let mut found: List[String] = []
+    let mut folders: List[Bytes] = [b""]
+    let mut found: List[Bytes] = []
     result
         .unwrap(scan_files.walk_tree(
         d,
@@ -98,24 +99,24 @@ fn measured(d: Dir, tasks: Tasks, grant: Cores, jobs: u64) waits {
         jobs,
         Measure,
         mut folders,
-        scoped fn(folder: String) -> String {
+        scoped fn(folder: Bytes) -> Bytes {
             clone(folder)
         },
         scoped fn(
-            mut queue: List[String],
+            mut queue: List[Bytes],
             i: u64,
             batch: scan_files.Listing,
         ) -> Result[(), String] waits {
             let mut at = 0u64
             for e in batch.entries {
-                let name = string.slice(batch.names, at, e.end)
-                let path = if queue[i] == "" {
-                    string.from(name)
-                } else {
-                    "\(queue[i])/\(name)"
+                let mut path = clone(queue[i])
+                if !list.is_empty(path) {
+                    list.push(mut path, b'/')
                 }
+                list.append(mut path, list.slice(batch.names, at, e.end))
                 at = e.end
-                let meta = std.dir.stat_meta(d, path) ?=> |_| "stat"
+                let raw = result.unwrap(std.dir.raw_path(clone(path)))
+                let meta = std.dir.stat_meta_raw(d, raw) ?=> |_| "stat"
                 assert(e.size == meta.size && e.blocks == meta.blocks)
                 assert(e.inode == meta.inode && e.dev == meta.dev)
                 if e.kind == Directory {
@@ -123,12 +124,12 @@ fn measured(d: Dir, tasks: Tasks, grant: Cores, jobs: u64) waits {
                 }
                 list.push(mut found, take path)
             }
-            assert(at == string.byte_len(batch.names))
+            assert(at == list.len(batch.names))
             Ok(())
         },
     ))
     list.sort_ordered(mut found)
-    assert(found == ["a", "a.txt", "a/b", "alias", "link", "z"])
+    assert(found == [b"a", b"a.txt", b"a/b", b"alias", b"link", b"z", b"\xffodd"])
 }
 
 fn deep(d: Dir) waits {
@@ -142,7 +143,7 @@ fn deep(d: Dir) waits {
     result.unwrap(std.file.write(d, path, b"deep"))
     let mut data: Bytes = list.with_capacity(4)
     for _ in 0u64 .. 64 {
-        let mut f = result.unwrap(scan_files.open_regular(d, path))
+        let mut f = result.unwrap(scan_files.open_regular(d, string.as_bytes(path)))
         list.clear(mut data)
         assert(result.unwrap(std.file.read_into(mut f, mut data)) == 4 && data == b"deep")
         result.unwrap(std.file.close(take f))
@@ -150,15 +151,15 @@ fn deep(d: Dir) waits {
 }
 
 fn check_skip(mut d: scan_files.Discovery) waits {
-    let Ok(Some(std.dir.Entry(kind: Directory, name: name))) = scan_files.next(mut d) else {
+    let Ok(Some(std.dir.ByteEntry(kind: Directory, name: name))) = scan_files.next(mut d) else {
         fail("missing directory")
     }
-    assert(name == "a")
+    assert(std.dir.path_bytes(name) == b"a")
     scan_files.skip(mut d)
-    let Ok(Some(std.dir.Entry(kind: File, name: sibling))) = scan_files.next(mut d) else {
+    let Ok(Some(std.dir.ByteEntry(kind: File, name: sibling))) = scan_files.next(mut d) else {
         fail("missing sibling after skip")
     }
-    assert(sibling == "a.txt")
+    assert(std.dir.path_bytes(sibling) == b"a.txt")
 }
 
 fn live(
@@ -179,7 +180,7 @@ fn live(
         hits: 2,
     )
     let mut n = 0u64
-    let paths: List[String] = ["a/b", "a.txt", "b", "c", "d"]
+    let paths: List[Bytes] = [b"a/b", b"a.txt", b"b", b"c", b"d", b"\xffodd"]
     let available = cores.available(grant)
     let Ok(finish) = scan_files.run(
         d,
@@ -187,10 +188,10 @@ fn live(
         grant,
         set,
         limits,
-        fn(path: String) -> bool {
-            path != "ignored"
+        fn(path: Bytes) -> bool {
+            path != b"ignored"
         },
-        fn(path: String, out: scan_files.Outcome) -> bool waits {
+        fn(path: Bytes, out: scan_files.Outcome) -> bool waits {
             let Ok(hits) = out else {
                 fail("unexpected file refusal")
             }
@@ -224,6 +225,6 @@ fn live(
     if stop {
         assert(finish == Stopped && n == 1)
     } else {
-        assert(finish == Complete && n == 5)
+        assert(finish == Complete && n == 6)
     }
 }

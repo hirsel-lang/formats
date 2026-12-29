@@ -1,6 +1,7 @@
-type Source =
-    Live(std.dir.Walker)
-    | Recorded(List[Result[std.dir.Entry, std.dir.WalkError]], Option[String])
+/// One step of a walk. Paths are the bytes the host gave, which need not be UTF-8.
+pub type Step = Result[std.dir.ByteEntry, std.dir.RawWalkError]
+
+type Source = Live(std.dir.Walker) | Recorded(List[Step], Option[Bytes])
 
 pub opaque type Discovery {
     source: Source
@@ -8,26 +9,26 @@ pub opaque type Discovery {
 
 /// Walk below root in preorder, with siblings in byte order.
 pub fn discover(root: Dir) -> Discovery {
-    Discovery(source: Live(std.dir.walk(root, None)))
+    Discovery(source: Live(std.dir.walk_raw(root, None)))
 }
 
 /// Supply entries and listing errors in the order observed by the walk.
-pub fn replay(take entries: List[Result[std.dir.Entry, std.dir.WalkError]]) -> Discovery {
+pub fn replay(take entries: List[Step]) -> Discovery {
     let mut pending = take entries
     list.reverse(mut pending)
     Discovery(source: Recorded(take pending, None))
 }
 
-fn entry(mut d: Discovery) -> Result[Option[std.dir.Entry], std.dir.WalkError] waits {
+fn entry(mut d: Discovery) -> Result[Option[std.dir.ByteEntry], std.dir.RawWalkError] waits {
     match d.source {
-        Live(mut w) => std.dir.next(mut w),
+        Live(mut w) => std.dir.next_raw(mut w),
         Recorded(mut rows, mut parent) => {
             parent = None
             match list.pop(mut rows) {
                 None => Ok(None),
                 Some(Ok(take e)) => {
                     if let Directory = e.kind {
-                        parent = Some(string.from(e.name))
+                        parent = Some(clone(std.dir.path_bytes(e.name)))
                     }
                     Ok(Some(take e))
                 },
@@ -38,14 +39,14 @@ fn entry(mut d: Discovery) -> Result[Option[std.dir.Entry], std.dir.WalkError] w
 }
 
 /// Yield directories and regular files. After a listing error the walk can resume.
-pub fn next(mut d: Discovery) -> Result[Option[std.dir.Entry], std.dir.WalkError] waits {
+pub fn next(mut d: Discovery) -> Result[Option[std.dir.ByteEntry], std.dir.RawWalkError] waits {
     searchable(mut d, entry)
 }
 
 fn searchable[D](
     mut d: D,
-    advance: scoped fn(mut D) -> Result[Option[std.dir.Entry], std.dir.WalkError] waits,
-) -> Result[Option[std.dir.Entry], std.dir.WalkError] waits {
+    advance: scoped fn(mut D) -> Result[Option[std.dir.ByteEntry], std.dir.RawWalkError] waits,
+) -> Result[Option[std.dir.ByteEntry], std.dir.RawWalkError] waits {
     while let Some(take e) = advance(mut d)? {
         match e.kind {
             File | Directory => return Ok(Some(take e)),
@@ -63,11 +64,13 @@ pub fn skip(mut d: Discovery) {
             let Some(take path) = replace(mut parent, None) else {
                 return
             }
-            let prefix = "\(path)/"
             while !list.is_empty(rows) {
                 let child = match rows[list.len(rows) - 1] {
-                    Ok(e) => std.string.starts_with(e.name, prefix),
-                    Error(e) => e.path == path || std.string.starts_with(e.path, prefix),
+                    Ok(e) => below(std.dir.path_bytes(e.name), path),
+                    Error(e) => {
+                        let at = error_path(e)
+                        at == path || below(at, path)
+                    },
                 }
                 if !child {
                     break
@@ -78,9 +81,21 @@ pub fn skip(mut d: Discovery) {
     }
 }
 
+fn below(path: Bytes, folder: Bytes) -> bool {
+    let n = list.len(folder)
+    list.len(path) > n && path[n] == b'/' && list.slice(path, 0, n) == folder
+}
+
+fn error_path(e: std.dir.RawWalkError) -> View[Bytes] in e {
+    match e.path {
+        Some(path) => std.dir.path_bytes(path),
+        None => b"",
+    }
+}
+
 /// Open a regular leaf without following links or retaining parent directories.
-pub fn open_regular(root: Dir, path: String) -> Result[HostFile, IoError] waits {
-    match std.dir.raw_path(clone(string.as_bytes(path))) {
+pub fn open_regular(root: Dir, path: Bytes) -> Result[HostFile, IoError] waits {
+    match std.dir.raw_path(clone(path)) {
         Ok(name) => std.dir.open_regular(root, name),
         Error(TooLong) => Error(Other(36)),
         Error(..) => Error(Denied),

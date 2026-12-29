@@ -10,7 +10,7 @@ pub type Item: plain + cross {
 }
 
 pub type Listing: cross {
-    names: String,
+    names: Bytes,
     entries: List[Item]
 }
 
@@ -18,25 +18,23 @@ pub type Metadata: key + cross = Names | Measure
 
 fn listing(
     take root: Dir,
-    take path: String,
+    take path: Bytes,
     take metadata: Metadata,
 ) -> Result[Listing, String] waits {
-    let mut handle = std.dir.entries(
-        root,
-        if path == "" {
-            None
-        } else {
-            Some(clone(path))
-        },
-    )
-        ?=> |_| "cannot list /\(path)"
+    let shown = std.utf8.lossy(path)
+    let at = if list.is_empty(path) {
+        None
+    } else {
+        Some(std.dir.raw_path(take path) ?=> |_| "cannot list /\(shown)")
+    }
+    let mut handle = std.dir.entries_raw(root, at) ?=> |_| "cannot list /\(shown)"
     let header = if metadata == Measure {
         43u64
     } else {
         3u64
     }
     let mut raw: Bytes = list.with_capacity(8192)
-    let mut names = string.new()
+    let mut names: Bytes = []
     let mut entries: List[Item] = []
     loop {
         list.clear(mut raw)
@@ -45,12 +43,12 @@ fn listing(
         } else {
             std.dir.next_entries(mut handle, mut raw)
         }
-            ?=> |_| "cannot list /\(path)"
+            ?=> |_| "cannot list /\(shown)"
         if count == 0 {
             break
         }
         list.reserve(mut entries, count)
-        string.reserve(mut names, list.len(raw) - count * header)
+        list.reserve(mut names, list.len(raw) - count * header)
         let mut i = 0u64
         for _ in 0 .. count {
             let kind: FileKind = match raw[i] {
@@ -58,22 +56,12 @@ fn listing(
                 1 => Directory,
                 2 => Symlink,
                 3 => Other,
-                _ => return Error("invalid directory entry in /\(path)"),
+                _ => return Error("invalid directory entry in /\(shown)"),
             }
             let len: u16 = list.word_le(raw, i + 1)
             let end = i + header + int.widen(len)
-            let Some(name) = string.view_utf8(list.slice(raw, i + header, end)) else {
-                return Error("non-UTF-8 name in /\(path)")
-            }
-            string.push(mut names, name)
-            let mut item = Item(
-                end: string.byte_len(names),
-                kind,
-                size: 0,
-                blocks: 0,
-                inode: 0,
-                dev: 0,
-            )
+            list.append(mut names, list.slice(raw, i + header, end))
+            let mut item = Item(end: list.len(names), kind, size: 0, blocks: 0, inode: 0, dev: 0)
             if metadata == Measure {
                 let meta = std.dir.entry_meta(raw, i)
                 item.size = meta.size
@@ -91,7 +79,8 @@ fn listing(
 type Batch = Result[Listing, String]
 
 /// Visit a growing folder queue in order. The visitor appends the children to descend into.
-/// Names occupy consecutive UTF-8 ranges ending at each item's end. Metadata is zero unless requested.
+/// Names occupy consecutive ranges ending at each item's end, as the bytes the host gave, which
+/// need not be UTF-8. The root's path is empty. Metadata is zero unless requested.
 pub fn walk_tree[T](
     root: Dir,
     tasks: Tasks,
@@ -99,7 +88,7 @@ pub fn walk_tree[T](
     jobs: u64,
     metadata: Metadata,
     mut folders: List[T],
-    path: scoped fn(T) -> String,
+    path: scoped fn(T) -> Bytes,
     visit: scoped fn(mut List[T], u64, Listing) -> Result[(), String] waits,
 ) -> Result[(), String] waits {
     let width = order.max(1u64, order.min(jobs, 1u64 + int.widen(cores.available(grant))))

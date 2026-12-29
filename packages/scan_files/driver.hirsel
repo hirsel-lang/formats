@@ -52,7 +52,7 @@ fn append(mut data: Bytes, chunk: Bytes, limits: Limits) -> Result[(), Failure] 
 
 fn read_file(
     take root: Dir,
-    take path: String,
+    take path: Bytes,
     take set: Shared[scan.Literals],
     take limits: Limits,
 ) -> Outcome waits {
@@ -71,7 +71,7 @@ fn read_file(
 }
 
 type Slot {
-    path: String,
+    path: std.dir.RawPath,
     cost: u64
 }
 
@@ -79,14 +79,14 @@ type Joined[E] = Result[FileOutcome[E], JoinError]
 
 fn drive[D, P, E](
     mut d: D,
-    advance: scoped fn(mut D) -> Result[Option[std.dir.Entry], std.dir.WalkError] waits,
+    advance: scoped fn(mut D) -> Result[Option[std.dir.ByteEntry], std.dir.RawWalkError] waits,
     prune: scoped fn(mut D),
     limits: Limits,
     mut pool: P,
-    start: scoped fn(mut P, String, u64) -> Result[(), Capacity],
+    start: scoped fn(mut P, Bytes, u64) -> Result[(), Capacity],
     finish: scoped fn(mut P, Deque[Slot], u64) -> (u64, Joined[E]) waits,
-    descend: scoped fn(String) -> bool,
-    emit: scoped fn(String, FileOutcome[E]) -> bool waits,
+    descend: scoped fn(Bytes) -> bool,
+    emit: scoped fn(Bytes, FileOutcome[E]) -> bool waits,
 ) -> Result[Simulation, Refusal] waits {
     let width = order.min(limits.workers, limits.open_files)
     if width == 0 || limits.chunk_bytes == 0 || limits.worker_bytes == 0 {
@@ -95,7 +95,7 @@ fn drive[D, P, E](
     let Some(hits) = charge.seq(bytes[scan.Hit], limits.hits) else {
         return Error(QueueLimit)
     }
-    let headers = bytes[FileOutcome[E]] + bytes[String]
+    let headers = bytes[FileOutcome[E]] + bytes[Bytes]
     if headers > limits.queued_bytes || hits > limits.queued_bytes - headers {
         return Error(QueueLimit)
     }
@@ -109,15 +109,15 @@ fn drive[D, P, E](
     loop {
         let row = searchable(mut d, advance)
         let cost = match row {
-            Ok(Some(std.dir.Entry(kind: File, name: path))) => {
-                let name = option.unwrap(charge.seq(1, string.byte_len(path)))
+            Ok(Some(std.dir.ByteEntry(kind: File, name: path))) => {
+                let name = option.unwrap(charge.seq(1, list.len(std.dir.path_bytes(path))))
                 if name > limits.queued_bytes - payload {
                     None
                 } else {
                     Some(payload + name)
                 }
             },
-            Ok(None | Some(std.dir.Entry(kind: Directory | Symlink | Other, name: _)))
+            Ok(None | Some(std.dir.ByteEntry(kind: Directory | Symlink | Other, name: _)))
                 | Error(_) => {
                 None
             },
@@ -128,7 +128,7 @@ fn drive[D, P, E](
                     let Ok(Some(e)) = view row else {
                         fail("missing file")
                     }
-                    match start(mut pool, e.name, head + deque.len(slots)) {
+                    match start(mut pool, std.dir.path_bytes(e.name), head + deque.len(slots)) {
                         Ok(()) => break,
                         Error(c) => {
                             if running == 0 {
@@ -156,7 +156,7 @@ fn drive[D, P, E](
                 let slot = option.unwrap(deque.pop_front(mut slots))
                 queued -= slot.cost
                 head += 1
-                if !emit(slot.path, outcome) {
+                if !emit(std.dir.path_bytes(slot.path), outcome) {
                     sim.finish = Stopped
                     sim.cancelled = deque.len(slots)
                     return Ok(take sim)
@@ -165,7 +165,7 @@ fn drive[D, P, E](
         }
         match take row {
             Ok(None) => return Ok(take sim),
-            Ok(Some(std.dir.Entry(kind: File, name: take path))) => {
+            Ok(Some(std.dir.ByteEntry(kind: File, name: take path))) => {
                 let Some(n) = cost else {
                     return Error(QueueLimit)
                 }
@@ -175,13 +175,13 @@ fn drive[D, P, E](
                 sim.peak_open = order.max(sim.peak_open, running)
                 sim.peak_queued = order.max(sim.peak_queued, queued)
             },
-            Ok(Some(std.dir.Entry(kind: Directory | Symlink | Other, name: name))) => {
-                if !descend(name) {
+            Ok(Some(std.dir.ByteEntry(kind: Directory | Symlink | Other, name: name))) => {
+                if !descend(std.dir.path_bytes(name)) {
                     prune(mut d)
                 }
             },
             Error(e) => {
-                if !emit(e.path, Error(Listing(e.error))) {
+                if !emit(error_path(e), Error(Listing(e.error))) {
                     sim.finish = Stopped
                     return Ok(take sim)
                 }
@@ -195,14 +195,15 @@ fn available(grant: Cores) -> u64 {
 }
 
 /// Deliver one outcome per file or listing refusal. False stops and joins all workers.
+/// A path is the bytes the host gave and need not be UTF-8. The root's own is empty.
 pub fn run(
     root: Dir,
     tasks: Tasks,
     cores: Cores,
     set: Shared[scan.Literals],
     limits: Limits,
-    descend: scoped fn(String) -> bool,
-    emit: scoped fn(String, Outcome) -> bool waits,
+    descend: scoped fn(Bytes) -> bool,
+    emit: scoped fn(Bytes, Outcome) -> bool waits,
 ) -> Result[Finish, Refusal] waits {
     run_with(
         root,
@@ -226,28 +227,28 @@ pub fn run_with[Q: cross, E: cross](
     cores: Cores,
     limits: Limits,
     prepare: scoped fn() -> Q,
-    read: fn(take Dir, take String, take Q, take Limits) -> FileOutcome[E] waits,
-    descend: scoped fn(String) -> bool,
-    emit: scoped fn(String, FileOutcome[E]) -> bool waits,
+    read: fn(take Dir, take Bytes, take Q, take Limits) -> FileOutcome[E] waits,
+    descend: scoped fn(Bytes) -> bool,
+    emit: scoped fn(Bytes, FileOutcome[E]) -> bool waits,
 ) -> Result[Finish, Refusal] waits {
-    let mut d = std.dir.walk(root, None)
+    let mut d = std.dir.walk_raw(root, None)
     let mut budget = limits
     budget.workers = order.min(limits.workers, order.max(1u64, available(cores)))
     let width = order.max(1u64, order.min(budget.workers, budget.open_files))
     let mut pending: TaskSet[FileOutcome[E]] = task.set(width) ?=> |c| Spawn(c)
     let report = drive(
         mut d,
-        std.dir.next,
+        std.dir.next_raw,
         std.dir.skip,
         budget,
         mut pending,
-        fn(mut jobs: TaskSet[FileOutcome[E]], path: String, id: u64) -> Result[(), Capacity] {
+        fn(mut jobs: TaskSet[FileOutcome[E]], path: Bytes, id: u64) -> Result[(), Capacity] {
             let t = task.try_spawn_unit_on(
                 tasks,
                 cores,
                 bytes limits.worker_bytes,
                 root,
-                string.from(path),
+                clone(path),
                 prepare(),
                 limits,
                 read,
@@ -288,12 +289,12 @@ fn recorded_file(set: scan.Literals, limits: Limits, file: Recording) -> Outcome
 /// Replay a walk and file reads without host access. Missing paths yield NotFound.
 /// The lowest rank among running files finishes next, breaking ties in walk order.
 pub fn simulate(
-    take entries: List[Result[std.dir.Entry, std.dir.WalkError]],
-    files: Map[String, Recording],
+    take entries: List[Step],
+    files: Map[Bytes, Recording],
     set: Shared[scan.Literals],
     limits: Limits,
-    descend: scoped fn(String) -> bool,
-    emit: scoped fn(String, Outcome) -> bool waits,
+    descend: scoped fn(Bytes) -> bool,
+    emit: scoped fn(Bytes, Outcome) -> bool waits,
 ) -> Result[Simulation, Refusal] waits {
     simulate_with(
         take entries,
@@ -309,12 +310,12 @@ pub fn simulate(
 
 /// Replay the same admission and delivery rules with a recorded file reader.
 pub fn simulate_with[E](
-    take entries: List[Result[std.dir.Entry, std.dir.WalkError]],
-    files: Map[String, Recording],
+    take entries: List[Step],
+    files: Map[Bytes, Recording],
     limits: Limits,
     read: scoped fn(Recording) -> FileOutcome[E],
-    descend: scoped fn(String) -> bool,
-    emit: scoped fn(String, FileOutcome[E]) -> bool waits,
+    descend: scoped fn(Bytes) -> bool,
+    emit: scoped fn(Bytes, FileOutcome[E]) -> bool waits,
 ) -> Result[Simulation, Refusal] waits {
     let mut d = replay(take entries)
     let mut pending: Heap[(u64, u64)] = heap.new()
@@ -324,7 +325,7 @@ pub fn simulate_with[E](
         skip,
         limits,
         mut pending,
-        fn(mut jobs: Heap[(u64, u64)], path: String, id: u64) -> Result[(), Capacity] {
+        fn(mut jobs: Heap[(u64, u64)], path: Bytes, id: u64) -> Result[(), Capacity] {
             let rank = match map.get(files, path) {
                 Some(file) => file.completion,
                 None => 0u64,
@@ -337,7 +338,7 @@ pub fn simulate_with[E](
             let Some(slot) = deque.get(slots, id - head) else {
                 fail("missing recording slot")
             }
-            let outcome: FileOutcome[E] = match map.get(files, slot.path) {
+            let outcome: FileOutcome[E] = match map.get(files, std.dir.path_bytes(slot.path)) {
                 Some(file) => read(file),
                 None => Error(Read(NotFound)),
             }

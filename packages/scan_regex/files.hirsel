@@ -55,7 +55,7 @@ fn complete(take s: FileScan) -> Outcome {
 
 fn read_file(
     take root: Dir,
-    take path: String,
+    take path: Bytes,
     take query: Query,
     take files: scan_files.Limits,
 ) -> Outcome waits {
@@ -73,7 +73,8 @@ fn read_file(
     complete(take s)
 }
 
-/// Deliver the first match of each matching record with absolute byte offsets.
+/// Deliver the first match of each matching record with absolute byte offsets. Paths are the
+/// bytes the host gave and need not be UTF-8.
 pub fn run(
     root: Dir,
     tasks: Tasks,
@@ -81,8 +82,8 @@ pub fn run(
     pattern: Pattern,
     limits: Limits,
     files: scan_files.Limits,
-    descend: scoped fn(String) -> bool,
-    emit: scoped fn(String, Outcome) -> bool waits,
+    descend: scoped fn(Bytes) -> bool,
+    emit: scoped fn(Bytes, Outcome) -> bool waits,
 ) -> Result[scan_files.Finish, scan_files.Refusal] waits {
     scan_files.run_with(
         root,
@@ -100,13 +101,13 @@ pub fn run(
 
 /// Replay a walk and recorded chunks with the same reader and delivery policy.
 pub fn simulate(
-    take entries: List[Result[std.dir.Entry, std.dir.WalkError]],
-    recordings: Map[String, scan_files.Recording],
+    take entries: List[scan_files.Step],
+    recordings: Map[Bytes, scan_files.Recording],
     pattern: Pattern,
     limits: Limits,
     files: scan_files.Limits,
-    descend: scoped fn(String) -> bool,
-    emit: scoped fn(String, Outcome) -> bool waits,
+    descend: scoped fn(Bytes) -> bool,
+    emit: scoped fn(Bytes, Outcome) -> bool waits,
 ) -> Result[scan_files.Simulation, scan_files.Refusal] waits {
     scan_files.simulate_with(
         take entries,
