@@ -220,7 +220,8 @@ fn replay(pattern: scan_regex.Pattern, cut: u64, workers: u64, stop: bool) waits
                     | Error(
                         Listing(
                             std.file.Io(NotFound | Denied | Exists | Closed | Other(..) | NoSpace)
-                                | std.file.NotUtf8,
+                                | std.file.NotUtf8
+                                | std.file.WrongKind(_),
                         )
                             | scan_files.Read(
                                 NotFound | Denied | Exists | Closed | Other(..) | NoSpace,

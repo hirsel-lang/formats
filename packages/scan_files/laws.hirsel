@@ -308,7 +308,8 @@ fn scenario(
                     | Error(
                         Listing(
                             std.file.Io(NotFound | Denied | Exists | Closed | Other(_) | NoSpace)
-                                | std.file.NotUtf8,
+                                | std.file.NotUtf8
+                                | std.file.WrongKind(_),
                         )
                             | scan_files.Read(
                                 NotFound | Denied | Exists | Closed | Other(_) | NoSpace,

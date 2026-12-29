@@ -126,6 +126,7 @@ jobs:
         hirsel.ai/csv@1/csv_laws/raw_quoted_span
         hirsel.ai/csv@1/csv_laws/rows_citations_preserve_coordinates_spans_and_verbatim_values
         hirsel.ai/csv@1/csv_laws/rows_limits_and_fail_closed_reader
+        hirsel.ai/csv@1/csv_laws/writer_quotes_only_field_bytes_and_doubles_each_quote_once
         hirsel.ai/csv@1/csv_laws/writer_round_trip
         hirsel.ai/dotenv@1/laws/adversarial_expansion_bombs_cycles_and_depth_limits
         hirsel.ai/dotenv@1/laws/deterministic_formatting_and_roundtrip
@@ -282,8 +283,9 @@ jobs:
         hirsel.ai/xml@3/tests/name_and_index_refusals
         hirsel.ai/xml@3/tests/wide_attribute_order_and_charges
         hirsel.ai/xml@3/tests/wide_expanded_names_and_charges
+        hirsel.ai/xml@3/tests/writer_escapes_across_rows
         hirsel.ai/yaml@1/laws/quoted_character_ranges_and_byte_offsets
-      floors: '{"packages/brotli": 11, "packages/cbor": 14, "packages/csv": 27, "packages/dotenv": 9, "packages/fasta": 9, "packages/ids": 8, "packages/ini": 8, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 13, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 7, "packages/lz4": 5, "packages/plist": 9, "packages/rrule": 6, "packages/scan": 13, "packages/scan_files": 8, "packages/scan_regex": 5, "packages/schema_codegen": 5, "packages/snappy": 6, "packages/toml": 6, "packages/tz": 5, "packages/xml": 12, "packages/yaml": 6}'
+      floors: '{"packages/brotli": 11, "packages/cbor": 14, "packages/csv": 28, "packages/dotenv": 9, "packages/fasta": 9, "packages/ids": 8, "packages/ini": 8, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 13, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 7, "packages/lz4": 5, "packages/plist": 9, "packages/rrule": 6, "packages/scan": 13, "packages/scan_files": 8, "packages/scan_regex": 5, "packages/schema_codegen": 5, "packages/snappy": 6, "packages/toml": 6, "packages/tz": 5, "packages/xml": 17, "packages/yaml": 6}'
       # The W3C archive is not vendored, so only the corpus job downloads it.
       setup: |
         if [ "$GITHUB_JOB" = laws ]; then
@@ -308,6 +310,7 @@ jobs:
         hirsel.ai/xml@3/tests/name_and_index_refusals
         hirsel.ai/xml@3/tests/wide_attribute_order_and_charges
         hirsel.ai/xml@3/tests/wide_expanded_names_and_charges
+        hirsel.ai/xml@3/tests/writer_escapes_across_rows
         hirsel.ai/xml@3/tests/adversarial_bombs_encoding_and_escape_traps
         hirsel.ai/xml@3/tests/fuzz_differential_pull_stream_dom_and_roundtrip
         hirsel.ai/xml@3/tests/stream_boundaries
@@ -337,7 +340,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hirsel-lang/testing
-          ref: 4aef38335986ed243d44da94b3fbf27fc6e5d8ea
+          ref: 7c5263b6c0ca8f61b3df9289f88886d0157bd1bb
           path: ci-testing
           persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
