@@ -359,6 +359,16 @@ fn deterministic_formatting_and_roundtrip() -> Result[(), ()] {
         assert(reparsed[i].exported == entries[i].exported)
     }
 
+    // Written text expands to the same values as the text it was read from.
+    let source = "V=x\nA='$V'\nB=`it's ${V}`\nC=\"$V'\"\nD='a`\n$V'\n"
+    let first = result.unwrap(dotenv.parse(source))
+    let again = result.unwrap(dotenv.parse(result.unwrap(dotenv.format(first))))
+    let values = result.unwrap(dotenv.expand(again, map.new()))
+    let wanted = ["x", "$V", "it's ${V}", "x'", "a`\n$V"]
+    for i in 0u64 .. 5 {
+        assert(values[i].value == wanted[i])
+    }
+
     // format_map sorts keys deterministically.
     let mut m: Map[String, String] = map.new()
     map.insert(mut m, "Z_KEY", "last")
@@ -517,7 +527,12 @@ fn fuzz_arbitrary_and_grammar_dotenv_parse_expand_roundtrip() -> Result[(), ()] 
                 dotenv.Entry(
                     key: "K_\(idx)",
                     value: take val,
-                    quote: Unquoted,
+                    quote: match std.rand.below(mut rng, 4) {
+                        0 => Unquoted,
+                        1 => Single,
+                        2 => Double,
+                        _ => Backtick,
+                    },
                     exported: std.rand.below(mut rng, 2) == 0,
                     line: idx + 1,
                 ),

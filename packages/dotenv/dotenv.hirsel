@@ -840,6 +840,25 @@ fn write_value(mut out: String, value: String) {
     string.push_char(mut out, '"')
 }
 
+// A literal dollar stays in literal quotes: double quotes would let `expand` replace it.
+fn write_entry_value(mut out: String, e: Entry) {
+    let raw = string.as_bytes(e.value)
+    let n = list.len(raw)
+    let literal = e.quote == Single || e.quote == Backtick
+    if literal && list.contains(raw, b'$') {
+        // A bare CR inside quotes reads back as a line feed.
+        for (quote, mark) in [(b'\'', '\''), (b'`', '`')] {
+            if list.find_byte2(raw, 0, n, quote, b'\r') == None {
+                string.push_char(mut out, mark)
+                string.push(mut out, e.value)
+                string.push_char(mut out, mark)
+                return
+            }
+        }
+    }
+    write_value(mut out, e.value)
+}
+
 /// Deterministically formats a single `.env` value, quoting and escaping when needed.
 pub fn quote_value(value: String) -> String {
     let mut out = string.with_capacity(string.byte_len(value) + 2)
@@ -860,7 +879,7 @@ pub fn format(entries: List[Entry]) -> Result[String, Error] {
         }
         string.push(mut out, e.key)
         string.push_char(mut out, '=')
-        write_value(mut out, e.value)
+        write_entry_value(mut out, e)
         string.push_char(mut out, '\n')
     }
     Ok(take out)
