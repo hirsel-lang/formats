@@ -964,9 +964,29 @@ fn adversarial_bombs_depth_aliases_and_edge_cases() -> Result[(), String] {
         "---\n\t&x a: 1\n",
         "&x\n\t- 1\n",
         "a: &x\n  \tb: 1\n",
+        // Only a quoted or bracketed key lets `:` touch its value (7.4.2).
+        "{*a :1}",
+        "{a # c\n:1}",
     ] {
         if let Ok(_) = yaml.parse(bad) {
             return Error("adversarial invalid YAML was accepted: \(bad)")
+        }
+    }
+    // Node properties change neither what may touch a key nor where a comment may stand.
+    for (
+        marked,
+        bare,
+    ) in [
+        ("{!!str \"a\":1}", "{\"a\": 1}"),
+        ("{&x 'a':1, ! [b]:2}", "{'a': 1, [b]: 2}"),
+        ("[&x {y: 1}:2]", "[{y: 1}: 2]"),
+        ("[&x # c\n1, !!str # c\n]", "[1, '']"),
+        ("{&x # c\na: &y\t# c\n1}", "{a: 1}"),
+    ] {
+        let one = yaml.parse(marked) ?=> |_| "valid YAML was refused: \(marked)"
+        let two = yaml.parse(bare) ?=> |_| "valid YAML was refused: \(bare)"
+        if !yaml.equal(one[0], two[0]) {
+            return Error("node properties changed the value: \(marked)")
         }
     }
     // Root literal block scalar with leading tab content (indent 0) is valid YAML 1.2 and roundtrips.

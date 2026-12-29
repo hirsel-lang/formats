@@ -35,6 +35,8 @@ type Reader {
     handles: Map[String, String],
     version: bool,
     ahead: Ahead,
+    // The end of the last quoted scalar or flow collection. A `:` may touch it.
+    json_end: u64,
 }
 
 type Mode: key = Block | Flow | Key
@@ -237,6 +239,7 @@ fn read_stream(s: String, depth: u64) -> Result[List[Value], Error] {
         handles: map.new(),
         version: false,
         ahead: Ahead(at: end, pair: false, stop: end, close: end, body: Unmeasured),
+        json_end: 0,
     )
     let mut documents: List[Value] = list.new()
     let mut first = true
@@ -790,10 +793,13 @@ fn inline_body(
         },
         b'[' | b'{' => {
             collection_depth(depth)?
-            flow_collection(s, mut p, depth - 1, floor, b == b'{')
+            let value = flow_collection(s, mut p, depth - 1, floor, b == b'{')?
+            p.json_end = p.at
+            Ok(take value)
         },
         b'\'' | b'"' => {
             let text = quoted(s, mut p, floor, mode == Key)?
+            p.json_end = p.at
             resolve(take text, false, props.tag, start)
         },
         _ => plain(s, mut p, floor, mode, props.tag),
@@ -801,12 +807,11 @@ fn inline_body(
 }
 
 fn flow_space(s: String, mut p: Reader, floor: u64) -> Result[(), Error] {
-    let start = p.at
     let start_line = p.line.start
     horizontal(s, mut p)
     loop {
         let mut b = byte(s, p.at)
-        if b == b'#' && (p.at > start || p.line.start != start_line) {
+        if b == b'#' && separated(byte(s, p.at - 1)) {
             line_content(s, mut p)?
             b = byte(s, p.at)
         }
@@ -863,8 +868,8 @@ fn flow_collection(
             }
             inline_node(s, mut p, depth, floor, Flow)?
         }
+        let json_key = p.json_end == p.at
         flow_space(s, mut p, floor)?
-        let json_key = b == b'"' || b == b'\'' || b == b'[' || b == b'{'
         let colon = flow_colon(s, p.at) || json_key && byte(s, p.at) == b':'
         if colon
             && !mapping
