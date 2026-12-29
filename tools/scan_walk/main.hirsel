@@ -47,10 +47,17 @@ pub fn main(root: Dir, tasks: Tasks, cores: Cores) -> Result[(), Exit] waits {
     let Error(Denied) = scan_files.open_regular(d, "link/b") else {
         fail("opened a link to a parent")
     }
-    for path in ["a", "a/../a/b", "/a/b", "a//b"] {
+    for path in ["", "a", "a/../a/b", "/a/b", "a//b", "a/./b", "a/b/", "a\0b"] {
         let Error(Denied) = scan_files.open_regular(d, path) else {
             fail("accepted a directory or invalid path")
         }
+    }
+    let mut long = string.with_capacity(4096)
+    for _ in 0u64 .. 4096 {
+        string.push(mut long, "a")
+    }
+    let Error(Other(36)) = scan_files.open_regular(d, long) else {
+        fail("expected a path length error")
     }
     let Error(NotFound) = scan_files.open_regular(d, "missing/b") else {
         fail("missing parent")

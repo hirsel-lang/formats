@@ -80,5 +80,9 @@ pub fn skip(mut d: Discovery) {
 
 /// Open a regular leaf without following links or retaining parent directories.
 pub fn open_regular(root: Dir, path: String) -> Result[HostFile, IoError] waits {
-    std.dir.open_regular_at(root, string.as_bytes(path))
+    match std.dir.raw_path(clone(string.as_bytes(path))) {
+        Ok(name) => std.dir.open_regular(root, name),
+        Error(TooLong) => Error(Other(36)),
+        Error(..) => Error(Denied),
+    }
 }
