@@ -307,7 +307,7 @@ fn block_node(
         return block_body(s, mut p, depth, floor, start - start_line, NO_PROPERTIES, start)
     }
     if pair_here(s, mut p) {
-        collection_depth(depth)?
+        block_collection(p, depth)?
         return block_mapping(s, mut p, depth - 1, start - start_line)
     }
     let props = properties(s, mut p, Block, floor)?
@@ -339,10 +339,10 @@ fn block_body(
 ) -> Result[Value, Error] {
     let b = byte(s, p.at)
     if b == b'-' && separated(byte(s, p.at + 1)) {
-        collection_depth(depth)?
+        block_collection(p, depth)?
         block_sequence(s, mut p, depth - 1, indent)
     } else if pair_here(s, mut p) {
-        collection_depth(depth)?
+        block_collection(p, depth)?
         block_mapping(s, mut p, depth - 1, indent)
     } else if b == b'|' || b == b'>' {
         let scalar = block_scalar(s, mut p, floor)?
@@ -350,6 +350,14 @@ fn block_body(
     } else {
         inline_body(s, mut p, depth, floor, Block, props)
     }
+}
+
+// A collection that starts a line is indented by spaces alone.
+fn block_collection(p: Reader, depth: u64) -> Result[(), Error] {
+    if p.at == p.line.head && p.at != p.line.start + p.line.indent {
+        return Error(Syntax(p.at))
+    }
+    collection_depth(depth)
 }
 
 fn collection_depth(depth: u64) -> Result[(), Error] {
@@ -402,14 +410,8 @@ fn block_child(
         }
     }
     let is_collection = b == b'-' && separated(byte(s, p.at + 1)) || pair_here(s, mut p)
-    if is_collection {
-        if p.line.start == start_line {
-            if !compact || has_tab(s, sep, p.at) {
-                return Error(Syntax(p.at))
-            }
-        } else if p.at != p.line.start + p.line.indent {
-            return Error(Syntax(p.at))
-        }
+    if is_collection && p.line.start == start_line && (!compact || has_tab(s, sep, p.at)) {
+        return Error(Syntax(p.at))
     }
     block_node(s, mut p, depth, indent + 1, indentless)
 }

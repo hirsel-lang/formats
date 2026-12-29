@@ -958,6 +958,12 @@ fn adversarial_bombs_depth_aliases_and_edge_cases() -> Result[(), String] {
         "a: |\n\tbadtab\n",
         "|2\n \tbadtab\n",
         "\"foo\\\nbar\": 1\n",
+        // A tab never indents a block collection (6.1).
+        "\ta: 1\n",
+        "  \t- 1\n",
+        "---\n\t&x a: 1\n",
+        "&x\n\t- 1\n",
+        "a: &x\n  \tb: 1\n",
     ] {
         if let Ok(_) = yaml.parse(bad) {
             return Error("adversarial invalid YAML was accepted: \(bad)")
