@@ -313,6 +313,8 @@ jobs:
         hirsel.ai/xml@3/tests/name_and_index_refusals
         hirsel.ai/xml@3/tests/wide_attribute_order_and_charges
         hirsel.ai/xml@3/tests/wide_expanded_names_and_charges
+        hirsel.ai/xml@3/tests/whole_elements_answer_to_their_names
+        hirsel.ai/xml@3/tests/whole_elements_read_as_their_steps
         hirsel.ai/xml@3/tests/writer_escapes_across_rows
         hirsel.ai/xml@3/tests/adversarial_bombs_encoding_and_escape_traps
         hirsel.ai/xml@3/tests/fuzz_differential_pull_stream_dom_and_roundtrip
