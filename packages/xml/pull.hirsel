@@ -442,14 +442,15 @@ fn character_data(mut p: Parser, end: u64) -> Result[String, Error] {
     text(take out)
 }
 
-// Where the first end token starts if the general loop would reach it.
-fn literal_end(p: Parser, end: Bytes, comment: bool) -> Option[u64] {
+// Where the first end token after a position starts if the general loop would
+// reach it.
+fn literal_end(p: Parser, start: u64, end: Bytes, comment: bool) -> Option[u64] {
     if unit_width(p.enc) != 1 {
         return None
     }
     let size = list.len(p.input)
     let width = list.len(end)
-    let mut from = p.at
+    let mut from = start
     while let Some(at) = list.find_byte(p.input, from, size, end[0]) {
         if size - at < width {
             return None
@@ -466,7 +467,7 @@ fn literal_end(p: Parser, end: Bytes, comment: bool) -> Option[u64] {
 }
 
 fn until(mut p: Parser, end: Bytes, comment: bool) -> Result[String, Error] {
-    if let Some(at) = literal_end(p, end, comment) {
+    if let Some(at) = literal_end(p, p.at, end, comment) {
         if let Some(take value) = quick_characters(mut p, at, true) {
             expect(mut p, end)?
             return Ok(take value)

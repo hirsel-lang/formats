@@ -1,83 +1,338 @@
-pub type Content = Tag(Element) | Characters(String) | Remark(String) | InstructionNode(Instruction)
+/// What a node of a document is.
+pub type NodeKind = Tag | Characters | Remark | InstructionNode
 
-pub type Node {
-    content: Content,
-    parent: Option[u64],
-    first_child: Option[u64],
-    next_sibling: Option[u64],
-    last_child: Option[u64]
+/// A node, in document order, so an element's first child comes right after
+/// it. `from` and `to` bound its text, or its attributes when it is a Tag.
+type Row {
+    kind: NodeKind,
+    name: u32,
+    parent: u32,
+    next: u32,
+    from: u32,
+    to: u32
+}
+
+type AttributeRow {
+    name: u32,
+    from: u32,
+    to: u32
 }
 
 pub opaque type Document {
     root_index: u64,
-    items: List[Node]
+    text: String,
+    names: List[Rc[Name]],
+    rows: List[Row],
+    attributes: List[AttributeRow]
 }
 
-/// Parse a complete document, retaining document order including trailing miscellany.
-/// Nodes use indices in one list so even deeply nested values are dropped iteratively.
+/// Input bytes for each node there is room for at first.
+const ROW_BYTES: u64 = 64
+
+/// No node. Every index and offset in a document is below it.
+const NOWHERE: u32 = 0xffffffff
+
+/// A document being read. Text that stands in the input as it reads is a range
+/// of the input. Other text goes to `side`, which will follow the first `base`
+/// bytes.
+type Draft {
+    rows: List[Row],
+    attributes: List[AttributeRow],
+    side: Bytes,
+    base: u64,
+    parent: u32,
+    last: u32,
+    root: u32,
+    open: List[Open],
+    kept: List[Rc[Name]],
+    names: List[Interned],
+    interned: u64,
+    tag: u32,
+    uses: List[Use]
+}
+
+/// Parse a complete document, retaining document order including trailing
+/// miscellany. The document keeps the input as its text when that is UTF-8.
+/// Its text and markup must stay below 4 GiB.
 pub fn parse(take input: Bytes, limits: Limits) -> Result[Document, Error] {
     let mut p = reader(take input, limits)?
-    let mut items: List[Node] = list.new()
-    let mut parent: Option[u64] = None
-    let mut last_top: Option[u64] = None
-    let mut root_index = 0u64
-    while let Some(take event) = next(mut p)? {
-        let index = list.len(items)
-        let content = match take event {
-            Start(take element) => {
-                if let None = parent {
-                    root_index = index
-                }
-                Tag(take element)
-            },
-            End(_) => {
-                if let Some(i) = parent {
-                    parent = items[i].parent
-                }
-                continue
-            },
-            Text(take value) => Characters(take value),
-            Comment(take value) => Remark(take value),
-            ProcessingInstruction(take value) => InstructionNode(take value),
-        }
-        if let Some(i) = parent {
-            if let Some(last) = items[i].last_child {
-                items[last].next_sibling = Some(index)
-            } else {
-                items[i].first_child = Some(index)
-            }
-            items[i].last_child = Some(index)
-        } else {
-            if let Some(last) = last_top {
-                items[last].next_sibling = Some(index)
-            }
-            last_top = Some(index)
-        }
-        let node_parent = parent
-        if let Tag(_) = content {
-            parent = Some(index)
-        }
-        reserve(mut items, 1)?
-        list.push(
-            mut items,
-            Node(
-                content: take content,
-                parent: node_parent,
-                first_child: None,
-                next_sibling: None,
-                last_child: None,
-            ),
-        )
+    let direct = match p.enc {
+        xml.Utf8 | xml.Utf8Bom => true,
+        xml.Utf16Be | xml.Utf16Le | xml.Bare16Be | xml.Bare16Le | xml.Latin1 | xml.Ascii => false,
     }
-    Ok(Document(root_index: root_index, items: take items))
+    if direct {
+        let (at, steps) = (p.at, p.steps)
+        if let Ok(take document) = read_document(mut p, true) {
+            return Ok(take document)
+        }
+        // The scan takes the input for valid UTF-8 until the end, so its refusal
+        // may not be the first. Read again with every character checked.
+        p.at = at
+        p.steps = steps
+        p.phase = BeforeRoot
+        p.empty_end = false
+        list.clear(mut p.stack)
+        leave(mut p, 0)
+    }
+    read_document(mut p, false)
 }
 
-/// Index of the document element in nodes(doc).
+fn read_document(mut p: Parser, direct: bool) -> Result[Document, Error] {
+    let mut d = Draft(
+        rows: list.new(),
+        attributes: list.new(),
+        side: list.new(),
+        base: if direct {
+            list.len(p.input)
+        } else {
+            0
+        },
+        parent: NOWHERE,
+        last: NOWHERE,
+        root: NOWHERE,
+        open: list.new(),
+        kept: list.new(),
+        names: list.new(),
+        interned: 0,
+        tag: NOWHERE,
+        uses: list.new(),
+    )
+    side_room(mut d, 0)?
+    if direct {
+        reserve(mut d.rows, d.base / ROW_BYTES)?
+    }
+    loop {
+        if direct {
+            scan_nodes(mut p, mut d)
+        }
+        restack(mut p, d)?
+        match pull(mut p)? {
+            Some(take event) => add_event(p, mut d, take event)?,
+            None => break,
+        }
+    }
+    let Draft(
+        rows: take rows,
+        attributes: take attributes,
+        side: take side,
+        base: _,
+        parent: _,
+        last: _,
+        root: root_row,
+        open: _,
+        kept: take kept,
+        names: _,
+        interned: _,
+        tag: _,
+        uses: _,
+    ) = take d
+    let mut data = take side
+    if direct {
+        let more = take data
+        reserve(mut p.input, list.len(more))?
+        let size = list.len(p.input)
+        list.append(mut p.input, more)
+        match string.from_utf8(replace(mut p.input, list.new())) {
+            Ok(
+                take whole,
+            ) => return Ok(Document(
+                root_index: int.widen(root_row),
+                text: take whole,
+                names: take kept,
+                rows: take rows,
+                attributes: take attributes,
+            )),
+            Error(take back) => {
+                p.input = take back
+                list.truncate(mut p.input, size)
+                return Error(BadEncoding)
+            },
+        }
+    }
+    Ok(Document(
+        root_index: int.widen(root_row),
+        text: text(take data)?,
+        names: take kept,
+        rows: take rows,
+        attributes: take attributes,
+    ))
+}
+
+/// Make room for more decoded text, within the offsets a row can hold.
+fn side_room(mut d: Draft, size: u64) -> Result[(), Error] {
+    if d.base + list.len(d.side) + size >= int.widen(NOWHERE) {
+        return Error(ByteLimit)
+    }
+    reserve(mut d.side, size)
+}
+
+fn side_at(d: Draft) -> u32 {
+    int.truncate(d.base + list.len(d.side))
+}
+
+fn side_text(mut d: Draft, value: String) -> Result[(u32, u32), Error] {
+    side_room(mut d, string.byte_len(value))?
+    let from = side_at(d)
+    list.append(mut d.side, string.as_bytes(value))
+    Ok((from, side_at(d)))
+}
+
+/// Add a node as the last child of the open element. Its row has room.
+fn add_row(mut d: Draft, kind: NodeKind, name: u32, from: u32, to: u32) {
+    let at: u32 = int.truncate(list.len(d.rows))
+    if d.last != NOWHERE {
+        d.rows[int.widen(d.last)].next = at
+    }
+    list.push(
+        mut d.rows,
+        Row(kind: kind, name: name, parent: d.parent, next: NOWHERE, from: from, to: to),
+    )
+    d.last = at
+}
+
+/// Make the last node the innermost open element. There is room for it.
+fn descend(mut d: Draft, element: Open) {
+    list.push(mut d.open, element)
+    d.parent = d.last
+    d.last = NOWHERE
+}
+
+fn ascend(mut d: Draft) {
+    let _ = list.pop(mut d.open)
+    d.last = d.parent
+    d.parent = d.rows[int.widen(d.parent)].parent
+}
+
+/// Number a name.
+fn keep(mut d: Draft, name: Rc[Name]) -> Result[u32, Error] {
+    let id: u32 = int.truncate(list.len(d.kept))
+    reserve(mut d.kept, 1)?
+    list.push(mut d.kept, rc.share(name))
+    Ok(id)
+}
+
+fn add_event(p: Parser, mut d: Draft, take event: Event) -> Result[(), Error] {
+    reserve(mut d.rows, 1)?
+    reserve(mut d.open, 1)?
+    match event {
+        Start(element) => {
+            let first: u32 = int.truncate(list.len(d.attributes))
+            reserve(mut d.attributes, list.len(element.attributes))?
+            for a in element.attributes {
+                let (from, to) = side_text(mut d, a.value)?
+                let id = keep(mut d, a.name)?
+                list.push(mut d.attributes, AttributeRow(name: id, from: from, to: to))
+            }
+            let id = keep(mut d, element.name)?
+            add_row(mut d, Tag, id, first, int.truncate(list.len(d.attributes)))
+            if d.parent == NOWHERE {
+                d.root = d.last
+            }
+            let scope = p.stack[list.len(p.stack) - 1].scope
+            descend(mut d, Open(name: int.widen(id), scope: scope, from: 0, size: 0))
+        },
+        End(_) => ascend(mut d),
+        Text(value) => {
+            let (from, to) = side_text(mut d, value)?
+            add_row(mut d, Characters, NOWHERE, from, to)
+        },
+        Comment(value) => {
+            let (from, to) = side_text(mut d, value)?
+            add_row(mut d, Remark, NOWHERE, from, to)
+        },
+        ProcessingInstruction(pi) => {
+            let (from, to) = side_text(mut d, pi.data)?
+            let target = counted(Name(
+                qualified: copy_text(pi.target)?,
+                prefix: "",
+                local: copy_text(pi.target)?,
+                namespace_uri: "",
+            ))
+                ?=> Resources
+            let id = keep(mut d, target)?
+            add_row(mut d, InstructionNode, id, from, to)
+        },
+    }
+    Ok(())
+}
+
+/// Index of the document element.
 pub fn root(doc: Document) -> u64 {
     doc.root_index
 }
 
-/// Index zero is the first document-level node. Follow sibling and child indices in this list.
-pub fn nodes(doc: Document) -> View[List[Node]] in doc {
-    list.slice(doc.items, 0, list.len(doc.items))
+/// How many nodes a document has. They are numbered in document order, and
+/// node zero is the first at document level.
+pub fn node_count(doc: Document) -> u64 {
+    list.len(doc.rows)
+}
+
+pub fn node_kind(doc: Document, at: u64) -> NodeKind {
+    doc.rows[at].kind
+}
+
+fn node_at(index: u32) -> Option[u64] {
+    if index == NOWHERE {
+        None
+    } else {
+        Some(int.widen(index))
+    }
+}
+
+/// The element a node is in, or None at document level.
+pub fn node_parent(doc: Document, at: u64) -> Option[u64] {
+    node_at(doc.rows[at].parent)
+}
+
+pub fn node_next(doc: Document, at: u64) -> Option[u64] {
+    node_at(doc.rows[at].next)
+}
+
+pub fn node_child(doc: Document, at: u64) -> Option[u64] {
+    let child = at + 1
+    if child < list.len(doc.rows) && node_parent(doc, child) == Some(at) {
+        Some(child)
+    } else {
+        None
+    }
+}
+
+/// The name of a Tag. An InstructionNode's target is the qualified and local name.
+pub fn node_name(doc: Document, at: u64) -> View[Name] in doc {
+    view doc.names[int.widen(doc.rows[at].name)]
+}
+
+/// The text of a node, or an instruction's data. A Tag has none.
+pub fn node_text(doc: Document, at: u64) -> View[String] in doc {
+    let row = doc.rows[at]
+    if let Tag = row.kind {
+        fail("an element has no text")
+    }
+    string.slice(doc.text, int.widen(row.from), int.widen(row.to))
+}
+
+/// How many attributes a node has, with namespace declarations.
+pub fn node_attributes(doc: Document, at: u64) -> u64 {
+    let row = doc.rows[at]
+    match row.kind {
+        Tag => int.widen(row.to - row.from),
+        xml.Characters | xml.Remark | xml.InstructionNode => 0,
+    }
+}
+
+fn attribute_row(doc: Document, at: u64, index: u64) -> AttributeRow {
+    if index >= node_attributes(doc, at) {
+        fail("the element has no such attribute")
+    }
+    doc.attributes[int.widen(doc.rows[at].from) + index]
+}
+
+/// The name of an attribute, by its place in the start tag.
+pub fn node_attribute_name(doc: Document, at: u64, index: u64) -> View[Name] in doc {
+    view doc.names[int.widen(attribute_row(doc, at, index).name)]
+}
+
+pub fn node_attribute_value(doc: Document, at: u64, index: u64) -> View[String] in doc {
+    let row = attribute_row(doc, at, index)
+    string.slice(doc.text, int.widen(row.from), int.widen(row.to))
 }

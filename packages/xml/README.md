@@ -43,10 +43,28 @@ stream, and the next step replaces what they show. `name_id` and `attribute_id`
 number the names. Equal numbers mean equal names, so a reader can keep what a
 name means to it in a list. A name can get another number later.
 
-`xml.parse` returns a document node table with parent, child and sibling
-indices. `xml.root` gives the document element index. Comments and processing
-instructions can also appear at document level. Adjacent character nodes can
-come from different source constructs, including CDATA sections.
+`xml.parse` returns a document whose nodes are numbered in document order.
+`xml.root` gives the document element. Walk with `node_child`, `node_next` and
+`node_parent`:
+
+```
+let mut at = xml.node_child(doc, xml.root(doc))
+while let Some(i) = at {
+    match xml.node_kind(doc, i) {
+        Tag => open(xml.node_name(doc, i), xml.node_attributes(doc, i)),
+        xml.Characters => add(xml.node_text(doc, i)),
+        xml.Remark | xml.InstructionNode => {},
+    }
+    at = xml.node_next(doc, i)
+}
+```
+
+`node_attribute_name` and `node_attribute_value` take an attribute's place in
+the start tag. Names and text are views of the document, which keeps UTF-8
+input as its text instead of copying each piece. Its input and decoded text
+must stay below 4 GiB. Comments and processing instructions can also appear at
+document level. Adjacent character nodes can come from different source
+constructs, including CDATA sections.
 
 `xml.write` serializes a parsed document as UTF-8 and escapes text and
 attribute values. `xml.canonical` uses the XML test suite's James Clark
@@ -65,7 +83,8 @@ step budget counts consumed input bytes and namespace lookup and comparison
 work over the lifetime of the reader. The writer uses a Hirsel step bound and
 applies the byte limit to emitted bytes. Both APIs return typed limits.
 
-From 1.x, use the name in `End(name)` as `name.qualified`, and wrap a `Name` in
+From 2.x, replace `xml.nodes(doc)[i]` with the `node_` functions above. The pull
+and stream interfaces are the same. From 1.x, use the name in `End(name)` as `name.qualified`, and wrap a `Name` in
 `rc.new` when you build an `Element` or `Attribute`. Reads such as
 `element.name.local` stay as they are.
 

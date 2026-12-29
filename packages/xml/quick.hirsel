@@ -782,15 +782,27 @@ fn quick_value_text(input: Bytes, span: Span) -> Option[String] {
     if let Error(_) = list.try_reserve(mut out, span.end - span.value) {
         return None
     }
-    let mut at = span.value
-    while at < span.end {
+    if !quick_decode(input, span.value, span.end, mut out) {
+        return None
+    }
+    match string.from_utf8(take out) {
+        Ok(take value) => Some(take value),
+        Error(_) => None,
+    }
+}
+
+/// Append an attribute value to an output with room for it, with its
+/// references and white space replaced. False for a value XML refuses.
+fn quick_decode(input: Bytes, from: u64, end: u64, mut out: Bytes) -> bool {
+    let mut at = from
+    while at < end {
         let byte = input[at]
         if byte == b'&' {
-            let Some((cp, next_at)) = quick_reference(input, at + 1, span.end) else {
-                return None
+            let Some((cp, next_at)) = quick_reference(input, at + 1, end) else {
+                return false
             }
             if let Error(_) = append_scalar(mut out, cp) {
-                return None
+                return false
             }
             at = next_at
             continue
@@ -801,15 +813,12 @@ fn quick_value_text(input: Bytes, span: Span) -> Option[String] {
             continue
         }
         if !quick_space(byte) {
-            return None
+            return false
         }
-        if byte == b'\r' && at < span.end && input[at] == b'\n' {
+        if byte == b'\r' && at < end && input[at] == b'\n' {
             at += 1
         }
         list.push(mut out, b' ')
     }
-    match string.from_utf8(take out) {
-        Ok(take value) => Some(take value),
-        Error(_) => None,
-    }
+    true
 }

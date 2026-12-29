@@ -1,0 +1,711 @@
+// The common nodes of a document whose input is valid UTF-8, read straight
+// into its rows. Names, open elements and attributes are plain values here, so
+// nothing is counted or allocated per node. Whatever is uncommon stays for the
+// general parser, which alone decides every refusal.
+/// An open element. Its name stands at `from` when the scan read it. Otherwise
+/// `size` is zero and the general parser reads the end tag.
+type Open {
+    name: u64,
+    scope: u64,
+    from: u64,
+    size: u64
+}
+
+/// A name the scan has met, in a table without removal. While the stamp is the
+/// parser's, its binding and charge still hold. `key` is twice the size, plus
+/// one for an attribute without a prefix, which has no namespace. `tag` is the
+/// slot of the tag that came after this tag last time, and `attribute` that of
+/// the attribute after this name. They are guesses, which a comparison confirms
+/// before use.
+type Interned {
+    row: Simd[u8, 32],
+    stamp: u64,
+    cost: u64,
+    hash: u64,
+    key: u64,
+    id: u32,
+    tag: u32,
+    attribute: u32
+}
+
+/// An attribute of the tag being read: its name and the size of that.
+type Use {
+    id: u32,
+    size: u32
+}
+
+const INTERNED_PROBES: u64 = 8
+
+/// The scan stops this far before the end, so it can read whole rows anywhere.
+const SCAN_MARGIN: u64 = 80
+
+/// Give the general parser the elements the scan has opened since it last ran.
+fn restack(mut p: Parser, d: Draft) -> Result[(), Error] {
+    while list.len(p.stack) < list.len(d.open) {
+        let element = d.open[list.len(p.stack)]
+        reserve(mut p.stack, 1)?
+        list.push(mut p.stack, Frame(name: rc.share(d.kept[element.name]), scope: element.scope))
+    }
+    Ok(())
+}
+
+/// Add nodes until one is uncommon or the end is near.
+fn scan_nodes(mut p: Parser, mut d: Draft) {
+    let InRoot = p.phase else {
+        return
+    }
+    if p.empty_end || list.len(p.input) < SCAN_MARGIN {
+        return
+    }
+    let last = list.len(p.input) - SCAN_MARGIN
+    while p.at <= last {
+        if list.len(d.rows) == list.capacity(d.rows) {
+            if let Error(_) = list.try_reserve(mut d.rows, 1) {
+                return
+            }
+        }
+        if 2 * d.interned >= list.len(d.names) && !intern_room(mut d) {
+            return
+        }
+        let at = p.at
+        let pair: u16 = list.word_le(p.input, at)
+        let read = if pair == 0x2f3c {
+            scan_end(mut p, mut d)
+        } else if pair & 0xff != 0x3c {
+            scan_text(mut p, mut d)
+        } else if pair == 0x213c {
+            scan_marked(mut p, mut d)
+        } else if pair == 0x3f3c {
+            scan_instruction(mut p, mut d)
+        } else {
+            scan_start(mut p, mut d)
+        }
+        if !read {
+            return
+        }
+    }
+}
+
+fn scan_end(mut p: Parser, mut d: Draft) -> bool {
+    let depth = list.len(d.open)
+    if depth < 2 {
+        return false
+    }
+    let element = d.open[depth - 1]
+    let size = element.size
+    let from = p.at + 2
+    let cost = 2 * size + 4
+    let mask = (1u64 << size) - 1
+    let opened: Simd[u8, 32] = list.lanes(p.input, element.from)
+    let closed: Simd[u8, 32] = list.lanes(p.input, from)
+    if size == 0
+        || p.input[from + size] != b'>'
+        || simd.bitmask(simd.eq(opened, closed)) & mask != mask
+        || cost > p.steps {
+        return false
+    }
+    p.steps -= cost
+    p.at = from + size + 1
+    leave(mut p, element.scope)
+    if list.len(p.stack) == depth {
+        let _ = list.pop(mut p.stack)
+    }
+    ascend(mut d)
+    true
+}
+
+fn scan_text(mut p: Parser, mut d: Draft) -> bool {
+    let start = p.at
+    let size = list.len(p.input)
+    let row: Simd[u8, 32] = list.lanes(p.input, start)
+    let stops = text_stops(row)
+    let mut stop = start + int.widen(int.trailing_zeros(stops | 0x100000000))
+    if p.input[stop] != b'<' {
+        stop = plain_end(p.input, stop, size, false)
+    }
+    if stop == size || stop - start > p.steps {
+        return false
+    }
+    if p.input[stop] == b'<' {
+        p.steps -= stop - start
+        p.at = stop
+        add_row(mut d, Characters, NOWHERE, int.truncate(start), int.truncate(stop))
+        return true
+    }
+    let from = list.len(d.side)
+    let Some(end) = scan_decoded(p.input, stop, start, mut d) else {
+        list.truncate(mut d.side, from)
+        return false
+    }
+    if end - start > p.steps {
+        list.truncate(mut d.side, from)
+        return false
+    }
+    p.steps -= end - start
+    p.at = end
+    let to = side_at(d)
+    add_row(mut d, Characters, NOWHERE, int.truncate(d.base + from), to)
+    true
+}
+
+/// Append text with references or carriage returns to the side, given the
+/// first of them. The position of the `<` after it.
+fn scan_decoded(input: Bytes, first: u64, start: u64, mut d: Draft) -> Option[u64] {
+    let size = list.len(input)
+    let mut from = start
+    let mut stop = first
+    loop {
+        if stop == size || result.is_err(side_room(mut d, stop - from + 4)) {
+            return None
+        }
+        put_range(mut d.side, input, from, stop - from)
+        let byte = input[stop]
+        if byte == b'<' {
+            return Some(stop)
+        }
+        if byte == b'&' {
+            let (cp, after) = quick_reference(input, stop + 1, size)?
+            if result.is_err(append_scalar(mut d.side, cp)) {
+                return None
+            }
+            from = after
+        } else if byte == b'\r' {
+            list.push(mut d.side, b'\n')
+            from = stop + 1
+            if from < size && input[from] == b'\n' {
+                from += 1
+            }
+        } else {
+            return None
+        }
+        stop = plain_end(input, from, size, false)
+    }
+}
+
+/// A comment or CDATA section that reads as it stands.
+fn scan_marked(mut p: Parser, mut d: Draft) -> bool {
+    let start = p.at
+    let comment = starts(p, b"<!--")
+    if !comment && !starts(p, b"<![CDATA[") {
+        return false
+    }
+    let from = start
+        + if comment {
+            4
+        } else {
+            9
+        }
+    let mark: Bytes = if comment {
+        b"-->"
+    } else {
+        b"]]>"
+    }
+    let Some(end) = literal_end(p, from, mark, comment) else {
+        return false
+    }
+    let cost = end + 3 - start
+    if cost > p.steps || plain_end(p.input, from, end, true) != end {
+        return false
+    }
+    p.steps -= cost
+    p.at = end + 3
+    let kind: NodeKind = if comment {
+        Remark
+    } else {
+        Characters
+    }
+    add_row(mut d, kind, NOWHERE, int.truncate(from), int.truncate(end))
+    true
+}
+
+/// A processing instruction whose data reads as it stands.
+fn scan_instruction(mut p: Parser, mut d: Draft) -> bool {
+    let start = p.at
+    let Some((colon, to)) = quick_name(p.input, start + 2, p.limits.max_name_bytes) else {
+        return false
+    }
+    if colon != to || ascii_equal(list.slice(p.input, start + 2, to), b"xml") {
+        return false
+    }
+    let from = quick_skip(p.input, to)
+    let Some(end) = literal_end(p, from, b"?>", false) else {
+        return false
+    }
+    let cost = end + 2 - start
+    if (from == to && end != to) || cost > p.steps || plain_end(p.input, from, end, true) != end {
+        return false
+    }
+    let slot = intern(p, mut d, start + 2, colon, to, true)
+    if slot == UNKNOWN {
+        return false
+    }
+    p.steps -= cost
+    p.at = end + 2
+    let id = d.names[slot].id
+    add_row(mut d, InstructionNode, id, int.truncate(from), int.truncate(end))
+    true
+}
+
+fn quick_skip(input: Bytes, from: u64) -> u64 {
+    let mut at = from
+    while at < list.len(input) && quick_space(input[at]) {
+        at += 1
+    }
+    at
+}
+
+fn scan_start(mut p: Parser, mut d: Draft) -> bool {
+    let start = p.at
+    let depth = list.len(d.open)
+    if depth >= p.limits.max_depth {
+        return false
+    }
+    let before: u64 = int.widen(d.tag)
+    let mut slot = UNKNOWN
+    let mut to = 0u64
+    if before < list.len(d.names) {
+        let guess = d.names[before].tag
+        if guessed(p, d, guess, start + 1) {
+            to = start + 1 + (d.names[int.widen(guess)].key >> 1)
+            if p.input[to] == b'>' || p.input[to] == b' ' {
+                slot = int.widen(guess)
+            }
+        }
+    }
+    if slot == UNKNOWN {
+        let Some((colon, end)) = quick_name(p.input, start + 1, p.limits.max_name_bytes) else {
+            return false
+        }
+        to = end
+        slot = intern(p, mut d, start + 1, colon, to, false)
+        if slot == UNKNOWN {
+            return false
+        }
+        if before < list.len(d.names) {
+            d.names[before].tag = int.truncate(slot)
+        }
+    }
+    d.tag = int.truncate(slot)
+    let id = d.names[slot].id
+    let mut cost = d.names[slot].cost
+    let first = list.len(d.attributes)
+    let mut at = to
+    let mut empty = false
+    if p.input[at] == b'>' {
+        at += 1
+    } else {
+        let decoded = list.len(d.side)
+        let Some((after, single)) = scan_attributes(p, mut d, slot, to, mut cost) else {
+            list.truncate(mut d.attributes, first)
+            list.truncate(mut d.side, decoded)
+            return false
+        }
+        at = after
+        empty = single
+    }
+    cost += at - start
+    if cost > p.steps {
+        return false
+    }
+    if list.len(d.open) == list.capacity(d.open) {
+        if let Error(_) = list.try_reserve(mut d.open, 1) {
+            return false
+        }
+    }
+    p.steps -= cost
+    p.at = at
+    let end: u32 = int.truncate(list.len(d.attributes))
+    add_row(mut d, Tag, id, int.truncate(first), end)
+    if !empty {
+        let element = Open(
+            name: int.widen(id),
+            scope: list.len(p.bindings),
+            from: start + 1,
+            size: to - start - 1,
+        )
+        descend(mut d, element)
+    }
+    true
+}
+
+/// Add the attributes that follow the name of the tag in a slot. The end of the
+/// tag, and whether it is an empty element.
+fn scan_attributes(
+    p: Parser,
+    mut d: Draft,
+    tag: u64,
+    from: u64,
+    mut cost: u64,
+) -> Option[(u64, bool)] {
+    let size = list.len(p.input)
+    let mut at = from
+    let mut before = tag
+    let mut empty = false
+    let mut prefixed = false
+    let mut pairs = 0u64
+    list.clear(mut d.uses)
+    loop {
+        let mut start = at
+        if p.input[start] == b' ' {
+            start += 1
+        }
+        if quick_space(p.input[start]) {
+            start = quick_skip(p.input, start)
+        }
+        if size - start < SCAN_MARGIN {
+            return None
+        }
+        let byte = p.input[start]
+        if byte == b'>' {
+            at = start + 1
+            break
+        }
+        if byte == b'/' {
+            if p.input[start + 1] != b'>' {
+                return None
+            }
+            empty = true
+            at = start + 2
+            break
+        }
+        let count = list.len(d.uses)
+        if start == at || count >= p.limits.max_attributes {
+            return None
+        }
+        let guess = d.names[before].attribute
+        let mut slot = UNKNOWN
+        let mut value = 0u64
+        if guessed(p, d, guess, start) {
+            value = start + (d.names[int.widen(guess)].key >> 1) + 2
+            let assigned: u16 = list.word_le(p.input, value - 2)
+            if assigned == 0x223d {
+                slot = int.widen(guess)
+            }
+        }
+        if slot == UNKNOWN {
+            let (found, open_quote) = scan_key(p, mut d, start)?
+            slot = found
+            value = open_quote + 1
+            d.names[before].attribute = int.truncate(slot)
+        }
+        before = slot
+        let id = d.names[slot].id
+        let key = d.names[slot].key
+        let length: u32 = int.truncate(key >> 1)
+        cost += d.names[slot].cost
+        if key & 1 == 1 {
+            let equal = 2 + 2 * (key >> 1)
+            for prior in d.uses {
+                if prior.id == id {
+                    return None
+                }
+                pairs += if prior.size == length {
+                    equal
+                } else {
+                    2
+                }
+            }
+        } else {
+            prefixed = true
+        }
+        let mark = p.input[value - 1]
+        let mut close = ordinary_end(p.input, value, mark)
+        let mut value_from: u32 = int.truncate(value)
+        let mut value_to: u32 = int.truncate(close)
+        if p.input[close] != mark {
+            let (end, plain, ascii) = quick_value(p.input, close, mark)?
+            close = end
+            if !ascii && quick_noncharacter(p.input, value, close) {
+                return None
+            }
+            value_to = int.truncate(close)
+            if !plain {
+                value_from = side_at(d)
+                if result.is_err(side_room(mut d, close - value))
+                    || !quick_decode(p.input, value, close, mut d.side) {
+                    return None
+                }
+                value_to = side_at(d)
+            }
+        }
+        if list.len(d.attributes) == list.capacity(d.attributes)
+            && result.is_err(reserve(mut d.attributes, 1)) {
+            return None
+        }
+        if count == list.capacity(d.uses) && result.is_err(reserve(mut d.uses, 1)) {
+            return None
+        }
+        list.push(mut d.attributes, AttributeRow(name: id, from: value_from, to: value_to))
+        list.push(mut d.uses, Use(id: id, size: length))
+        at = close + 1
+    }
+    if !prefixed {
+        cost += pairs
+    } else if !scan_distinct(d, mut cost) {
+        return None
+    }
+    Some((at, empty))
+}
+
+/// The slot of the attribute name at a position, and its value's open quote.
+fn scan_key(p: Parser, mut d: Draft, start: u64) -> Option[(u64, u64)] {
+    let size = list.len(p.input)
+    let (colon, to) = quick_name(p.input, start, p.limits.max_name_bytes)?
+    if p.input[start] == b'x'
+        && (colon == start + 5 || to == start + 5)
+        && list.slice(p.input, start, start + 5) == b"xmlns" {
+        return None
+    }
+    let sign = quick_skip(p.input, to)
+    if sign >= size || p.input[sign] != b'=' {
+        return None
+    }
+    let at = quick_skip(p.input, sign + 1)
+    if at >= size || (p.input[at] != b'"' && p.input[at] != b'\'') {
+        return None
+    }
+    let slot = intern(p, mut d, start, colon, to, colon == to)
+    if slot == UNKNOWN {
+        None
+    } else {
+        Some((slot, at))
+    }
+}
+
+/// The first byte from a position that is a quote, `<`, `&`, a control or not
+/// ASCII. Near the end of the input it may stop earlier.
+fn ordinary_end(input: Bytes, from: u64, mark: u8) -> u64 {
+    let quote_row: Simd[u8, 32] = simd.splat(mark)
+    let open_row: Simd[u8, 32] = simd.splat(b'<')
+    let reference_row: Simd[u8, 32] = simd.splat(b'&')
+    let control_row: Simd[u8, 32] = simd.splat(32)
+    let mut at = from
+    while list.len(input) - at > 32 {
+        let row: Simd[u8, 32] = list.lanes(input, at)
+        let stops = simd.bitmask(
+            simd.eq(row, quote_row)
+                | simd.eq(row, open_row)
+                | simd.eq(row, reference_row)
+                | simd.lt(row, control_row)
+                | row,
+        )
+        if stops != 0 {
+            return at + int.widen(int.trailing_zeros(stops))
+        }
+        at += 32
+    }
+    at
+}
+
+/// Whether qualified and expanded names are all distinct, charged like
+/// `quick_distinct`.
+fn scan_distinct(d: Draft, mut cost: u64) -> bool {
+    for i in 1u64 .. list.len(d.uses) {
+        let a = d.uses[i]
+        for j in 0u64 .. i {
+            let b = d.uses[j]
+            if a.id == b.id {
+                return false
+            }
+            cost += 2
+            if a.size == b.size {
+                cost += int.widen(a.size)
+            }
+            let first = view d.kept[int.widen(a.id)]
+            let second = view d.kept[int.widen(b.id)]
+            let size = string.byte_len(first.local)
+            if size != string.byte_len(second.local) {
+                continue
+            }
+            cost += size
+            if first.local != second.local {
+                continue
+            }
+            cost += 1
+            if string.byte_len(first.namespace_uri) == string.byte_len(second.namespace_uri) {
+                cost += string.byte_len(first.namespace_uri)
+                if first.namespace_uri == second.namespace_uri {
+                    return false
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Make room for more names between tags. A name that finds no slot again is
+/// numbered anew, which within a tag would hide a duplicate.
+fn intern_room(mut d: Draft) -> bool {
+    let size = list.len(d.names)
+    if 2 * d.interned < size {
+        return true
+    }
+    let wanted = order.max(64, 2 * size)
+    let mut names: List[Interned] = list.new()
+    if let Error(_) = list.try_reserve(mut names, wanted) {
+        return false
+    }
+    let free = Interned(
+        row: simd.splat(0),
+        stamp: 0,
+        cost: 0,
+        hash: 0,
+        key: 0,
+        id: 0,
+        tag: NOWHERE,
+        attribute: NOWHERE,
+    )
+    for _ in 0u64 .. wanted {
+        list.push(mut names, free)
+    }
+    d.interned = 0
+    for name in d.names {
+        if name.key == 0 {
+            continue
+        }
+        for i in 0u64 .. INTERNED_PROBES {
+            let slot = (name.hash + i) & (wanted - 1)
+            if names[slot].key == 0 {
+                names[slot] = name
+                names[slot].tag = NOWHERE
+                names[slot].attribute = NOWHERE
+                d.interned += 1
+                break
+            }
+        }
+    }
+    d.names = take names
+    d.tag = NOWHERE
+    true
+}
+
+/// A hash of a name scanned by `quick_name`, which a full row can be read at.
+fn intern_hash(input: Bytes, from: u64, to: u64) -> u64 {
+    let size = to - from
+    let first: u64 = list.word_le(input, from)
+    let mut mixed = first
+    if size < 8 {
+        mixed = first & ((1u64 << (8 * size)) - 1)
+    } else {
+        let last: u64 = list.word_le(input, to - 8)
+        mixed = int.wrapping_mul(first, 0x9e3779b97f4a7c15) ^ last
+        if size > 16 {
+            let second: u64 = list.word_le(input, from + 8)
+            let third: u64 = list.word_le(input, to - 16)
+            mixed = int.wrapping_mul(
+                int.wrapping_mul(mixed, 0x9e3779b97f4a7c15) ^ second,
+                0x9e3779b97f4a7c15,
+            )
+                ^ third
+        }
+    }
+    int.wrapping_mul(mixed ^ size, 0x9e3779b97f4a7c15) >> 32
+}
+
+/// The slot of a name, resolved under the current declarations. UNKNOWN when
+/// it has no binding or no slot.
+fn intern(p: Parser, mut d: Draft, from: u64, colon: u64, to: u64, bare: bool) -> u64 {
+    let size = to - from
+    let key = 2 * size
+        + if bare {
+            1
+        } else {
+            0
+        }
+    let mask = (1u64 << size) - 1
+    let row: Simd[u8, 32] = list.lanes(p.input, from)
+    let hash = intern_hash(p.input, from, to)
+    let count = list.len(d.names)
+    for i in 0u64 .. INTERNED_PROBES {
+        let slot = (hash + i) & (count - 1)
+        let found = d.names[slot].key
+        if found == key && simd.bitmask(simd.eq(row, d.names[slot].row)) & mask == mask {
+            if bare
+                || d.names[slot].stamp == p.stamp
+                || intern_again(p, mut d, slot, from, colon, to) {
+                return slot
+            }
+            return UNKNOWN
+        }
+        if found == 0 {
+            return if intern_new(p, mut d, slot, from, colon, to, bare) {
+                d.names[slot].row = row
+                d.names[slot].hash = hash
+                d.names[slot].key = key
+                d.interned += 1
+                slot
+            } else {
+                UNKNOWN
+            }
+        }
+    }
+    UNKNOWN
+}
+
+/// Whether the name in a slot is the one at a position, which then ends there.
+fn guessed(p: Parser, d: Draft, slot: u32, from: u64) -> bool {
+    let at: u64 = int.widen(slot)
+    if at >= list.len(d.names) {
+        return false
+    }
+    let held = view d.names[at]
+    let row: Simd[u8, 32] = list.lanes(p.input, from)
+    let mask = (1u64 << (held.key >> 1)) - 1
+    simd.bitmask(simd.eq(row, held.row)) & mask == mask
+        && (held.stamp == p.stamp || held.key & 1 == 1)
+}
+
+/// Resolve a known name again after a declaration came or went.
+fn intern_again(p: Parser, mut d: Draft, slot: u64, from: u64, colon: u64, to: u64) -> bool {
+    let mut cost = 0u64
+    let Some(binding) = quick_binding(p, from, prefix_end(from, colon, to), mut cost) else {
+        return false
+    }
+    if !quick_uri_is(p, binding, d.kept[int.widen(d.names[slot].id)].namespace_uri) {
+        return intern_new(p, mut d, slot, from, colon, to, false)
+    }
+    d.names[slot].stamp = p.stamp
+    d.names[slot].cost = cost
+    true
+}
+
+fn prefix_end(from: u64, colon: u64, to: u64) -> u64 {
+    if colon == to {
+        from
+    } else {
+        colon
+    }
+}
+
+/// Number a name and put its binding in a slot.
+fn intern_new(
+    p: Parser,
+    mut d: Draft,
+    slot: u64,
+    from: u64,
+    colon: u64,
+    to: u64,
+    bare: bool,
+) -> bool {
+    let mut cost = 0u64
+    let mut found = NO_BINDING
+    if !bare {
+        let Some(binding) = quick_binding(p, from, prefix_end(from, colon, to), mut cost) else {
+            return false
+        }
+        found = binding
+    }
+    let Some(take text) = quick_name_text(p, from, colon, to, found) else {
+        return false
+    }
+    let Ok(take name) = counted(take text) else {
+        return false
+    }
+    let Ok(id) = keep(mut d, name) else {
+        return false
+    }
+    d.names[slot].stamp = p.stamp
+    d.names[slot].cost = cost
+    d.names[slot].id = id
+    true
+}

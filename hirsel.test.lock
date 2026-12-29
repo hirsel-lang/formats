@@ -76,7 +76,7 @@ pkg_v1.Lock(
                 version: "1.0.0",
                 dir: "packages/plist",
             ),
-            edges: ["hirsel.ai/xml@2", "std@1"],
+            edges: ["hirsel.ai/xml@3", "std@1"],
         )),
         ("hirsel.ai/regex@2", LockRow(
             kind: Published(
@@ -150,9 +150,9 @@ pkg_v1.Lock(
             ),
             edges: ["std@1"],
         )),
-        ("hirsel.ai/xml@2", LockRow(
+        ("hirsel.ai/xml@3", LockRow(
             kind: Member(
-                version: "2.1.1",
+                version: "3.0.0",
                 dir: "packages/xml",
             ),
             edges: ["std@1"],
@@ -211,14 +211,14 @@ pkg_v1.Lock(
                 version: "1.0.0",
                 dir: "tools/xml_events",
             ),
-            edges: ["hirsel.ai/xml@2", "std@1"],
+            edges: ["hirsel.ai/xml@3", "std@1"],
         )),
         ("local/xmlconf@1", LockRow(
             kind: Member(
                 version: "1.0.0",
                 dir: "tools/xmlconf",
             ),
-            edges: ["hirsel.ai/xml@2", "std@1"],
+            edges: ["hirsel.ai/xml@3", "std@1"],
         )),
         ("std@1", LockRow(
             kind: Toolchain,

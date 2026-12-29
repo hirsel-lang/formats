@@ -4,20 +4,15 @@ fn xml_contract() -> Result[(), ()] {
     let input =
         b"<?xml version='1.0'?><?before?><r xmlns='urn:r' xmlns:p='urn:p' a='&quot;&#9;&#10;&#13;&lt;&amp;&apos;'><p:a xmlns='' p:b='x\r\ny'/>x<![CDATA[<&]]>&#13;</r><!--after-->"
     let doc = result.unwrap(xml.parse(take input, limits))
-    let items = xml.nodes(doc)
-    if xml.root(doc) != 1 || list.len(items) != 7 {
+    if xml.root(doc) != 1 || xml.node_count(doc) != 7 {
         fail("document order")
     }
-    let Tag(element) = items[1].content else {
-        fail("document element")
-    }
-    if element.name.namespace_uri != "urn:r" || element.attributes[2].name.namespace_uri != "" {
+    if xml.node_name(doc, 1).namespace_uri != "urn:r"
+        || xml.node_attribute_name(doc, 1, 2).namespace_uri != "" {
         fail("default namespace on elements only")
     }
-    let Tag(child) = items[2].content else {
-        fail("child element")
-    }
-    if child.name.namespace_uri != "urn:p" || child.attributes[1].name.namespace_uri != "urn:p" {
+    if xml.node_name(doc, 2).namespace_uri != "urn:p"
+        || xml.node_attribute_name(doc, 2, 1).namespace_uri != "urn:p" {
         fail("prefixed element and attribute namespace")
     }
     if result.unwrap(xml.write(doc, limits))
@@ -842,7 +837,102 @@ fn text_run_boundaries() -> Result[(), ()] {
     Ok(())
 }
 
+/// The events a document stands for, in the form `record` gives them.
+fn transcript(doc: xml.Document) -> String {
+    let mut out = ""
+    let mut at = Some(0u64)
+    while let Some(i) = at {
+        match xml.node_kind(doc, i) {
+            Tag => {
+                let name = xml.node_name(doc, i)
+                string.push(mut out, "<{\(name.namespace_uri)}\(name.qualified)")
+                for j in 0u64 .. xml.node_attributes(doc, i) {
+                    let key = xml.node_attribute_name(doc, i, j)
+                    let value = xml.node_attribute_value(doc, i, j)
+                    string.push(mut out, " {\(key.namespace_uri)}\(key.local)=\(value)")
+                }
+                string.push(mut out, ">")
+                at = xml.node_child(doc, i)
+                if at != None {
+                    continue
+                }
+                string.push(mut out, "</\(xml.node_name(doc, i).qualified)>")
+            },
+            xml.Characters => string.push(mut out, xml.node_text(doc, i)),
+            Remark => string.push(mut out, "<!--\(xml.node_text(doc, i))-->"),
+            InstructionNode => {
+                let target = xml.node_name(doc, i)
+                string.push(mut out, "<?\(target.qualified) \(xml.node_text(doc, i))?>")
+            },
+        }
+        at = xml.node_next(doc, i)
+        let mut inner = i
+        while at == None {
+            let Some(parent) = xml.node_parent(doc, inner) else {
+                break
+            }
+            string.push(mut out, "</\(xml.node_name(doc, parent).qualified)>")
+            at = xml.node_next(doc, parent)
+            inner = parent
+        }
+    }
+    out
+}
+
+fn read_tree(input: Bytes, caps: xml.Limits) -> String {
+    match xml.parse(clone(input), caps) {
+        Ok(doc) => transcript(doc),
+        Error(e) => "refused: \(class(e))",
+    }
+}
+
+fn read_events(input: Bytes, caps: xml.Limits) -> String {
+    match pulled_with(input, caps) {
+        Ok(take out) => take out,
+        Error(e) => "refused: \(class(e))",
+    }
+}
+
+/// The document and the pull reader give the same events or the same refusal,
+/// and charge the same steps.
+fn check_tree(input: Bytes, caps: xml.Limits) -> Result[(), String] {
+    let events = read_events(input, caps)
+    if read_tree(input, caps) != events {
+        return Error("document and pull reader differ")
+    }
+    if string.starts_with(events, "refused: ") {
+        return Ok(())
+    }
+    let (mut under, mut enough) = (0u64, caps.max_steps)
+    let mut limits = caps
+    while enough - under > 1 {
+        limits.max_steps = (under + enough) / 2
+        if result.is_ok(pulled_with(input, limits)) {
+            enough = limits.max_steps
+        } else {
+            under = limits.max_steps
+        }
+    }
+    limits.max_steps = enough
+    if read_tree(input, limits) != events {
+        return Error("document charges more than the pull reader")
+    }
+    limits.max_steps = under
+    if read_tree(input, limits) != read_events(input, limits) {
+        return Error("document charges less than the pull reader")
+    }
+    Ok(())
+}
+
 fn check_xml_differential(input: Bytes, caps: xml.Limits) -> Result[(), String] {
+    check_tree(input, caps)?
+    // The document reads common markup in whole rows only away from the end.
+    let mut longer = clone(input)
+    list.append(mut longer, b"<!--")
+    let _ = result.unwrap(list.try_reserve(mut longer, 99))
+    assert(list.fill_within(mut longer, 96, b'x'))
+    list.append(mut longer, b"-->")
+    check_tree(longer, caps)?
     let pull_res = pulled_with(input, caps)
     let stream_whole = in_pieces(input, list.len(input) + 1, caps)
     let stream_7 = in_pieces(input, 7, caps)
@@ -976,30 +1066,64 @@ fn fuzz_differential_pull_stream_dom_and_roundtrip() -> Result[(), String] {
         }
         check_xml_differential(raw, caps)?
     }
-    // 3. Valid random XML documents: full pull/stream/DOM/write/canonical differential roundtrip.
-    let mut valid_count = 0u64
-    let tag_names: List[String] = ["a", "b", "c", "p:x", "é"]
+    // 3. Random XML documents, most of them valid: full pull/stream/DOM/write/canonical
+    //    differential roundtrip.
+    let tag_names: List[
+        String,
+    ] = ["a", "b", "c", "p:x", "p:b", "é", "a-name-of-more-than-thirty-one-bytes"]
+    let attributes: List[
+        String,
+    ] = [
+        " a='&lt;\t\r\n&quot;'",
+        " b=\"plain\"",
+        " p:b=\"&amp;\"",
+        " q:b='é'",
+        " p:x = '\u{fffd}'",
+        " xmlns='urn:d'",
+        " xmlns:p='urn:q'",
+        " xmlns:q='urn:p'",
+        " c='a value that takes more than a whole row to read'",
+        "  d=''",
+    ]
     let text_pieces: List[
         String,
     ] = ["hi", "a&amp;b", "&lt;&gt;&quot;&apos;", "&#13;", "\r\n", "🍀", "]]&gt;"]
-    for _ in 0u64 .. 120 {
-        let mut s = string.from("<r xmlns:p='urn:p'>")
+    for case_i in 0u64 .. 160 {
+        let mut s = string.from("<r xmlns:p='urn:p' xmlns:q='urn:r'>")
         let mut stack: List[String] = list.new()
-        let steps = 1 + std.rand.below(mut rng, 18)
+        let steps = 1
+            + std.rand.below(
+                mut rng,
+                if case_i < 120 {
+                    18
+                } else {
+                    300
+                },
+            )
         for _ in 0u64 .. steps {
             match std.rand.below(mut rng, 5) {
                 0 => {
                     if list.len(stack) < 8 {
-                        let name = tag_names[std.rand.below(mut rng, list.len(tag_names))]
+                        let kind = std.rand.below(mut rng, 2 * list.len(tag_names))
+                        let name = if kind < list.len(tag_names) {
+                            clone(tag_names[kind])
+                        } else {
+                            "t\(std.rand.below(mut rng, 200))"
+                        }
                         string.push(mut s, "<\(name)")
-                        if std.rand.below(mut rng, 2) == 0 {
-                            string.push(mut s, " a='&lt;\t\r\n&quot;'")
+                        // Neighbours in the list keep repeated names rare.
+                        let first = std.rand.below(mut rng, list.len(attributes))
+                        for k in 0u64 .. std.rand.below(mut rng, 4) {
+                            string.push(mut s, attributes[(first + k) % list.len(attributes)])
+                        }
+                        if std.rand.below(mut rng, 60) == 0 {
+                            string.push(mut s, attributes[first])
                         }
                         if std.rand.below(mut rng, 2) == 0 {
                             string.push(mut s, "/>")
                         } else {
                             string.push(mut s, ">")
-                            list.push(mut stack, clone(name))
+                            list.push(mut stack, take name)
                         }
                     }
                 },
@@ -1020,9 +1144,7 @@ fn fuzz_differential_pull_stream_dom_and_roundtrip() -> Result[(), String] {
         }
         string.push(mut s, "</r>")
         check_xml_differential(string.into_bytes(take s), caps)?
-        valid_count += 1
     }
-    assert(valid_count == 120)
     Ok(())
 }
 
