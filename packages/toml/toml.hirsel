@@ -34,7 +34,8 @@ pub type Error =
 /// A TOML document, from parse or built with new, insert and append. Node indices belong
 /// to their document. The root is index zero.
 pub opaque type Document {
-    nodes: List[Node]
+    nodes: List[Node],
+    keys: List[Map[String, u64]],
 }
 
 pub type Entry {
@@ -76,12 +77,12 @@ type Origin: key = Implicit | Declared | Dotted | InlineTable | ArrayTables | At
 type Node {
     origin: Origin,
     depth: u64,
+    key_slot: u64,
     data: Value
 }
 
 type Cursor {
     at: u64,
-    keys: List[Map[String, u64]]
 }
 
 /// Reads one node. An index outside the document returns None.
@@ -95,15 +96,18 @@ pub fn value(doc: Document, index: u64) -> Option[View[Value]] in doc {
 
 /// Finds a direct child of a table. Array and scalar nodes have no named children.
 pub fn child(doc: Document, table: u64, name: String) -> Option[u64] {
-    let Some(Table(entries)) = value(doc, table) else {
+    if table >= list.len(doc.nodes) {
         return None
     }
-    lookup(entries, name)
+    let Table(_) = view doc.nodes[table].data else {
+        return None
+    }
+    find_key(doc, table, name)
 }
 
 /// A document holding only an empty root table, to fill with insert and append.
 pub fn new() -> Document {
-    let mut doc = Document(nodes: list.new())
+    let mut doc = Document(nodes: list.new(), keys: list.new())
     let _ = add_node(mut doc, Declared, 0, Table(list.new()))
     doc
 }
@@ -117,7 +121,7 @@ pub fn insert(mut doc: Document, table: u64, take name: String, take item: Value
         return None
     }
     let index = add_built(mut doc, table, take item)?
-    put_entry(mut doc, table, take name, index)
+    put_indexed_entry(mut doc, table, take name, index)
     Some(index)
 }
 
@@ -152,13 +156,13 @@ fn is_array(doc: Document, index: u64) -> bool {
 }
 
 fn free_key(doc: Document, table: u64, name: String) -> bool {
-    let Some(Table(entries)) = value(doc, table) else {
+    if table >= list.len(doc.nodes) {
         return false
     }
-    match lookup(entries, name) {
-        Some(_) => false,
-        None => true,
+    let Table(_) = view doc.nodes[table].data else {
+        return false
     }
+    find_key(doc, table, name) == None
 }
 
 fn add_built(mut doc: Document, parent: u64, take item: Value) -> Option[u64] {
@@ -262,8 +266,8 @@ fn parse_document(input: Bytes, max_depth: u64) -> Result[Document, Error] {
         }
         return Error(InvalidUtf8(problem.valid_up_to))
     }
-    let mut doc = Document(nodes: list.new())
-    let mut c = Cursor(at: 0, keys: list.new())
+    let mut doc = Document(nodes: list.new(), keys: list.new())
+    let mut c = Cursor(at: 0)
     let mut section = add_table(mut doc, Declared, 0)
     if byte(input, 0) == 239 && byte(input, 1) == 187 && byte(input, 2) == 191 {
         c.at = 3
@@ -290,7 +294,7 @@ fn parse_document(input: Bytes, max_depth: u64) -> Result[Document, Error] {
 
 fn add_node(mut doc: Document, origin: Origin, level: u64, take node_value: Value) -> u64 {
     let index = list.len(doc.nodes)
-    list.push(mut doc.nodes, Node(origin, depth: level, data: take node_value))
+    list.push(mut doc.nodes, Node(origin, depth: level, key_slot: 0, data: take node_value))
     index
 }
 
@@ -332,29 +336,32 @@ fn table_entries(doc: Document, table: u64) -> View[List[Entry]] in doc {
     entries
 }
 
-fn find_key(c: Cursor, doc: Document, table: u64, name: String) -> Option[u64] {
-    let entries = table_entries(doc, table)
-    if list.len(entries) <= FEW_KEYS {
-        lookup(entries, name)
-    } else if let Some(index) = map.get(c.keys[table], name) {
+fn find_key(doc: Document, table: u64, name: String) -> Option[u64] {
+    let slot = doc.nodes[table].key_slot
+    if slot == 0 {
+        lookup(table_entries(doc, table), name)
+    } else if let Some(index) = map.get(doc.keys[slot - 1], name) {
         Some(index)
     } else {
         None
     }
 }
 
-fn put_indexed_entry(mut c: Cursor, mut doc: Document, parent: u64, take name: String, index: u64) {
+fn put_indexed_entry(mut doc: Document, parent: u64, take name: String, index: u64) {
     let count = list.len(table_entries(doc, parent))
     if count >= FEW_KEYS {
-        while list.len(c.keys) <= parent {
-            list.push(mut c.keys, map.new())
-        }
-        if count == FEW_KEYS {
+        let mut slot = doc.nodes[parent].key_slot
+        if slot == 0 {
+            let mut m: Map[String, u64] = map.new()
+            map.reserve(mut m, count + 1)
             for entry in table_entries(doc, parent) {
-                map.insert(mut c.keys[parent], clone(entry.key), entry.child)
+                map.insert(mut m, clone(entry.key), entry.child)
             }
+            slot = list.len(doc.keys) + 1
+            list.push(mut doc.keys, take m)
+            doc.nodes[parent].key_slot = slot
         }
-        map.insert(mut c.keys[parent], clone(name), index)
+        map.insert(mut doc.keys[slot - 1], clone(name), index)
     }
     put_entry(mut doc, parent, take name, index)
 }
@@ -369,7 +376,7 @@ fn table_path(
     header: bool,
 ) -> Result[u64, Error] {
     let level = below(doc, parent, max_depth, pos)?
-    if let Some(index) = find_key(c, doc, parent, name) {
+    if let Some(index) = find_key(doc, parent, name) {
         return match doc.nodes[index].origin {
             Implicit => {
                 if !header {
@@ -401,7 +408,7 @@ fn table_path(
         Dotted
     }
     let index = add_table(mut doc, origin, level)
-    put_indexed_entry(mut c, mut doc, parent, take name, index)
+    put_indexed_entry(mut doc, parent, take name, index)
     Ok(index)
 }
 
@@ -428,7 +435,7 @@ fn parse_header(
             require(input, mut c, b']')?
         }
         let level = below(doc, parent, max_depth, pos)?
-        if let Some(index) = find_key(c, doc, parent, name) {
+        if let Some(index) = find_key(doc, parent, name) {
             if array_header && doc.nodes[index].origin == ArrayTables {
                 return new_array_table(mut c, mut doc, index, max_depth, pos)
             }
@@ -440,11 +447,11 @@ fn parse_header(
         }
         if array_header {
             let index = add_node(mut doc, ArrayTables, level, Array(list.new()))
-            put_indexed_entry(mut c, mut doc, parent, take name, index)
+            put_indexed_entry(mut doc, parent, take name, index)
             return new_array_table(mut c, mut doc, index, max_depth, pos)
         }
         let index = add_table(mut doc, Declared, level)
-        put_indexed_entry(mut c, mut doc, parent, take name, index)
+        put_indexed_entry(mut doc, parent, take name, index)
         return Ok(index)
     }
 }
@@ -482,12 +489,12 @@ fn assignment(
         }
         require(input, mut c, b'=')?
         spaces(input, mut c)
-        if let Some(_) = find_key(c, doc, parent, name) {
+        if let Some(_) = find_key(doc, parent, name) {
             return Error(Redefined(pos))
         }
         let level = below(doc, parent, max_depth, c.at)?
         let index = parse_value(source, mut c, mut doc, level, max_depth)?
-        put_indexed_entry(mut c, mut doc, parent, take name, index)
+        put_indexed_entry(mut doc, parent, take name, index)
         return Ok(())
     }
 }
@@ -1722,7 +1729,7 @@ pub fn parse_for_key(source: String, name: String, budget: Limits) -> Result[Doc
 fn flat_section(source: String, name: String) -> Result[Option[(u64, u64)], Error] {
     let input = string.as_bytes(source)
     let n = list.len(input)
-    let mut c = Cursor(at: 0, keys: list.new())
+    let mut c = Cursor(at: 0)
     let mut sections: Map[String, bool] = map.new()
     let mut keys: List[(u64, u64)] = []
     let mut lo = 0u64
