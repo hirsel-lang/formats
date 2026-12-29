@@ -249,18 +249,18 @@ jobs:
         hirsel.ai/tz@2/tests/local_time_matches_the_c_library
         hirsel.ai/tz@2/tests/tz_variable_rules_match_date
         hirsel.ai/tz@2/tests/tzif_zoneinfo_conformance
-        hirsel.ai/xml@2/tests/adversarial_bombs_encoding_and_escape_traps
-        hirsel.ai/xml@2/tests/fuzz_differential_pull_stream_dom_and_roundtrip
-        hirsel.ai/xml@2/tests/stream_boundaries
-        hirsel.ai/xml@2/tests/stream_limits
-        hirsel.ai/xml@2/tests/stream_memory_refusals_are_errors
-        hirsel.ai/xml@2/tests/stream_progress_and_closure
-        hirsel.ai/xml@2/tests/stream_refusals
-        hirsel.ai/xml@2/tests/stream_shape_limits
-        hirsel.ai/xml@2/tests/stream_tags_do_not_depend_on_pieces
-        hirsel.ai/xml@2/tests/stream_text_does_not_depend_on_pieces_or_position
-        hirsel.ai/xml@2/tests/text_run_boundaries
-        hirsel.ai/xml@2/tests/xml_contract
+        hirsel.ai/xml@3/tests/adversarial_bombs_encoding_and_escape_traps
+        hirsel.ai/xml@3/tests/fuzz_differential_pull_stream_dom_and_roundtrip
+        hirsel.ai/xml@3/tests/stream_boundaries
+        hirsel.ai/xml@3/tests/stream_limits
+        hirsel.ai/xml@3/tests/stream_memory_refusals_are_errors
+        hirsel.ai/xml@3/tests/stream_progress_and_closure
+        hirsel.ai/xml@3/tests/stream_refusals
+        hirsel.ai/xml@3/tests/stream_shape_limits
+        hirsel.ai/xml@3/tests/stream_tags_do_not_depend_on_pieces
+        hirsel.ai/xml@3/tests/stream_text_does_not_depend_on_pieces_or_position
+        hirsel.ai/xml@3/tests/text_run_boundaries
+        hirsel.ai/xml@3/tests/xml_contract
         hirsel.ai/yaml@1/laws/adversarial_bombs_depth_aliases_and_edge_cases
         hirsel.ai/yaml@1/laws/conformance
         hirsel.ai/yaml@1/laws/emitted_text
@@ -277,10 +277,10 @@ jobs:
         hirsel.ai/snappy@1/blocks/append_copy_boundaries_and_rollback
         hirsel.ai/toml@1/conformance/root_projection_validates_skipped_tables
         hirsel.ai/toml@1/conformance/table_order_equality_and_duplicate_offsets
-        hirsel.ai/xml@2/tests/deep_namespace_shadowing
-        hirsel.ai/xml@2/tests/name_and_index_refusals
-        hirsel.ai/xml@2/tests/wide_attribute_order_and_charges
-        hirsel.ai/xml@2/tests/wide_expanded_names_and_charges
+        hirsel.ai/xml@3/tests/deep_namespace_shadowing
+        hirsel.ai/xml@3/tests/name_and_index_refusals
+        hirsel.ai/xml@3/tests/wide_attribute_order_and_charges
+        hirsel.ai/xml@3/tests/wide_expanded_names_and_charges
         hirsel.ai/yaml@1/laws/quoted_character_ranges_and_byte_offsets
       floors: '{"packages/brotli": 11, "packages/cbor": 14, "packages/csv": 25, "packages/dotenv": 9, "packages/fasta": 9, "packages/ids": 8, "packages/ini": 8, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 13, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 7, "packages/lz4": 5, "packages/plist": 9, "packages/rrule": 6, "packages/scan": 13, "packages/scan_files": 8, "packages/scan_regex": 5, "packages/schema_codegen": 5, "packages/snappy": 6, "packages/toml": 6, "packages/tz": 5, "packages/xml": 12, "packages/yaml": 6}'
       # The W3C archive is not vendored, so only the corpus job downloads it.
@@ -303,26 +303,26 @@ jobs:
       corpus: .xmlconf/stage/xml
       corpus-timeout: 300
       corpus-required: |
-        hirsel.ai/xml@2/tests/deep_namespace_shadowing
-        hirsel.ai/xml@2/tests/name_and_index_refusals
-        hirsel.ai/xml@2/tests/wide_attribute_order_and_charges
-        hirsel.ai/xml@2/tests/wide_expanded_names_and_charges
-        hirsel.ai/xml@2/tests/adversarial_bombs_encoding_and_escape_traps
-        hirsel.ai/xml@2/tests/fuzz_differential_pull_stream_dom_and_roundtrip
-        hirsel.ai/xml@2/tests/stream_boundaries
-        hirsel.ai/xml@2/tests/stream_limits
-        hirsel.ai/xml@2/tests/stream_memory_refusals_are_errors
-        hirsel.ai/xml@2/tests/stream_progress_and_closure
-        hirsel.ai/xml@2/tests/stream_refusals
-        hirsel.ai/xml@2/tests/stream_shape_limits
-        hirsel.ai/xml@2/tests/stream_tags_do_not_depend_on_pieces
-        hirsel.ai/xml@2/tests/stream_text_does_not_depend_on_pieces_or_position
-        hirsel.ai/xml@2/tests/text_run_boundaries
-        hirsel.ai/xml@2/tests/xmlconf_canonical_output
-        hirsel.ai/xml@2/tests/xmlconf_dtd_refusals
-        hirsel.ai/xml@2/tests/xmlconf_malformed_dtd_refusals
-        hirsel.ai/xml@2/tests/xmlconf_syntax_refusals
-        hirsel.ai/xml@2/tests/xml_contract
+        hirsel.ai/xml@3/tests/deep_namespace_shadowing
+        hirsel.ai/xml@3/tests/name_and_index_refusals
+        hirsel.ai/xml@3/tests/wide_attribute_order_and_charges
+        hirsel.ai/xml@3/tests/wide_expanded_names_and_charges
+        hirsel.ai/xml@3/tests/adversarial_bombs_encoding_and_escape_traps
+        hirsel.ai/xml@3/tests/fuzz_differential_pull_stream_dom_and_roundtrip
+        hirsel.ai/xml@3/tests/stream_boundaries
+        hirsel.ai/xml@3/tests/stream_limits
+        hirsel.ai/xml@3/tests/stream_memory_refusals_are_errors
+        hirsel.ai/xml@3/tests/stream_progress_and_closure
+        hirsel.ai/xml@3/tests/stream_refusals
+        hirsel.ai/xml@3/tests/stream_shape_limits
+        hirsel.ai/xml@3/tests/stream_tags_do_not_depend_on_pieces
+        hirsel.ai/xml@3/tests/stream_text_does_not_depend_on_pieces_or_position
+        hirsel.ai/xml@3/tests/text_run_boundaries
+        hirsel.ai/xml@3/tests/xmlconf_canonical_output
+        hirsel.ai/xml@3/tests/xmlconf_dtd_refusals
+        hirsel.ai/xml@3/tests/xmlconf_malformed_dtd_refusals
+        hirsel.ai/xml@3/tests/xmlconf_syntax_refusals
+        hirsel.ai/xml@3/tests/xml_contract
 
   consumer:
     name: packed consumer
@@ -336,7 +336,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hirsel-lang/testing
-          ref: ab1bac3aa09044ffcabafc0c6d2a1cd43d622f4a
+          ref: 4aef38335986ed243d44da94b3fbf27fc6e5d8ea
           path: ci-testing
           persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
