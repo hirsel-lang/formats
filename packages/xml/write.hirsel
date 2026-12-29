@@ -67,12 +67,14 @@ fn spell(doc: Document, limits: Limits) -> Result[Spelled, Error] {
     Ok(take out)
 }
 
-/// Make room for `size` more bytes, or refuse once the output is over its limit.
-fn admit_output(mut out: Output, size: u64) -> Result[(), Error] {
-    if list.len(out.data) > out.limit {
+/// Make room for the bytes that follow for certain and for `spare` more, or
+/// refuse before any work once they cannot fit the limit.
+fn admit_output(mut out: Output, certain: u64, spare: u64) -> Result[(), Error] {
+    let written = list.len(out.data)
+    if written > out.limit || certain > out.limit - written {
         return Error(ByteLimit)
     }
-    reserve(mut out.data, size)
+    reserve(mut out.data, certain + spare)
 }
 
 /// Append a range that the output has room for.
@@ -123,7 +125,7 @@ fn escape_range(
     let mut at = from
     while at < to {
         if list.capacity(out.data) - list.len(out.data) < 64 {
-            admit_output(mut out, to - at + 64)?
+            admit_output(mut out, to - at, 64)?
         }
         let row: Simd[u8, 32] = if size - at >= 32 {
             list.lanes(source, at)
@@ -168,7 +170,7 @@ fn emit_attribute(
     let Place(at: at, size: size) = names.places[int.widen(attribute.name)]
     // The name, space, equals sign, both quotes and a full row of value.
     if list.capacity(out.data) - list.len(out.data) < size + 36 {
-        admit_output(mut out, size + 36)?
+        admit_output(mut out, size + 4, 32)?
     }
     let key = at + 2 * size + 5
     if size <= 29 {
@@ -211,7 +213,7 @@ fn emit_start(
     }
     let Place(at: at, size: size) = names.places[int.widen(row.name)]
     if list.capacity(out.data) - list.len(out.data) < size + 32 {
-        admit_output(mut out, size + 32)?
+        admit_output(mut out, size + 1, 31)?
     }
     if count == 0 && size < 31 {
         let spelled: Simd[u8, 32] = list.lanes(names.data, at)
@@ -260,7 +262,7 @@ fn emit_end(mut out: Output, doc: Document, names: Spelled, element: u32) -> Res
     let ended = doc.rows[int.widen(element)]
     let Place(at: at, size: size) = names.places[int.widen(ended.name)]
     if list.capacity(out.data) - list.len(out.data) < size + 32 {
-        admit_output(mut out, size + 32)?
+        admit_output(mut out, size + 3, 29)?
     }
     if size < 30 {
         let row: Simd[u8, 32] = list.lanes(names.data, at + size + 2)
@@ -281,7 +283,7 @@ fn emit_literal(
 ) -> Result[(), Error] {
     let from: u64 = int.widen(row.from)
     let size: u64 = int.widen(row.to - row.from)
-    admit_output(mut out, list.len(before) + size + 32)?
+    admit_output(mut out, list.len(before) + size + list.len(after), 32)?
     list.append(mut out.data, before)
     put_range(mut out.data, string.as_bytes(doc.text), from, size)
     list.append(mut out.data, after)
@@ -290,7 +292,7 @@ fn emit_literal(
 
 fn emit_instruction(mut out: Output, doc: Document, row: Row) -> Result[(), Error] {
     let target = doc.names[int.widen(row.name)].qualified
-    admit_output(mut out, string.byte_len(target) + 2)?
+    admit_output(mut out, string.byte_len(target) + 2, 0)?
     list.append(mut out.data, b"<?")
     list.append(mut out.data, string.as_bytes(target))
     if out.canonical || row.from != row.to {
@@ -355,7 +357,7 @@ fn render_document(doc: Document, limits: Limits, canonical_form: bool) -> Resul
     while open != NOWHERE {
         open = emit_end(mut out, doc, names, open)?
     }
-    admit_output(mut out, 0)?
+    admit_output(mut out, 0, 0)?
     let Output(data: take data, limit: _, canonical: _) = take out
     Ok(take data)
 }
