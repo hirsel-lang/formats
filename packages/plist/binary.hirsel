@@ -21,7 +21,7 @@ type State {
 }
 
 fn valid_width(n: u64) -> bool {
-    n == 1 || n == 2 || n == 3 || n == 4 || n == 8
+    n >= 1 && n <= 8
 }
 
 fn word(raw: Bytes, at: u64, width: u64) -> u64 {
@@ -203,10 +203,17 @@ fn read_payload(
         }
         return Ok(Real(n))
     }
-    if kind == 8 && low < 8 {
-        let width: u64 = 1 + int.widen(low)
+    if kind == 8 {
+        let mut width: u64 = 1 + int.widen(low)
         if end - at < width {
             return Error(Truncated)
+        }
+        if width > 8 {
+            if word(input, at, width - 8) != 0 {
+                return Error(InvalidNumber)
+            }
+            at += width - 8
+            width = 8
         }
         return Ok(Uid(word(input, at, width)))
     }

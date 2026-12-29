@@ -166,7 +166,7 @@ fn corrupt_tables_and_payloads() -> Result[(), ()] {
 
 @test
 fn object_boundaries_follow_physical_order_for_every_table_width() -> Result[(), ()] {
-    for width in [1u8, 2u8, 3u8, 4u8, 8u8] {
+    for width in [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8] {
         let mut raw = b"bplist00"
         list.append(mut raw, [9, 0x10, 42, 0xa2, 3, 1, 8])
         let offsets: Bytes = [11, 9, 14, 8]
@@ -253,6 +253,11 @@ fn scalar_wire_encodings() -> Result[(), ()] {
         InvalidNumber,
     )
     refuses(one([0x14, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]), InvalidNumber)
+    // An object identifier may be padded up to 16 bytes, as plistlib reads it.
+    let Uid(258) = decoded(one([0x89, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2])) else {
+        fail("padded UID")
+    }
+    refuses(one([0x88, 1, 0, 0, 0, 0, 0, 0, 0, 0]), InvalidNumber)
     assert(result.unwrap(plist.encode_binary(Boolean(true))) == one([9]))
     assert(result.unwrap(plist.encode_binary(Text("😀"))) == one([0x62, 0xd8, 0x3d, 0xde, 0]))
     assert(result.unwrap(plist.encode_binary(Uid(256))) == one([0x81, 1, 0]))
