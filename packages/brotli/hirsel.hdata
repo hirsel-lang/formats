@@ -4,7 +4,9 @@ pkg_v1.Package(
     min_hirsel: "0.6.0",
     description: Some("Pure-Hirsel RFC 7932 Brotli codec with whole-buffer and streaming APIs."),
     topics: Some(["brotli", "compression", "codec", "streaming"]),
+    license: Some("MIT"),
     charge: ChargeV1,
+    assets: Some(["NOTICES.md"]),
     sources: [
         ("brotli.hirsel", "brotli"),
         ("dict.hirsel", "brotli"),

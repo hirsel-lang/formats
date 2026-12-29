@@ -60,14 +60,10 @@ The raw block laws in `packages/snappy/laws/blocks.hirsel` adapt decoder cases f
 Copyright (c) 2011 The Snappy-Go Authors. All rights reserved.
 See [the BSD license](packages/snappy/LICENSE-snappy-go).
 
-The RFC 7932 static dictionary (`packages/brotli/dict.hirsel`), transform tables,
-and context lookup tables in `packages/brotli/tables.hirsel`, and the two-pass
-coder and match scoring in `packages/brotli/enc_fragment.hirsel` and
-`packages/brotli/enc_match.hirsel`, are derived from
-[google/brotli](https://github.com/google/brotli) at
-`db24a98aed38a16de78cc05ca15cdd8dc2a0d92d` (v1.2.1).
-Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors, distributed under the
-MIT license (`https://opensource.org/licenses/MIT`).
+Package-level notices for third-party code shipped inside published packages live in each package directory:
+
+- `hirsel.ai/brotli` (`packages/brotli/{dict,tables,enc_tables,enc_fragment,enc_match}.hirsel`, derived from [google/brotli](https://github.com/google/brotli) v1.2.1 at `db24a98aed38a16de78cc05ca15cdd8dc2a0d92d`, MIT): see [packages/brotli/NOTICES.md](packages/brotli/NOTICES.md).
+- `hirsel.ai/csv` (`packages/csv/csv.hirsel`, adapted from Go `encoding/csv` `src/encoding/csv/reader.go` at `203c30e5a71d9c7be4c271af79364a1120c6c541`, BSD-3-Clause; also covers the `go_reader` and `go_writer` conformance laws): see [packages/csv/NOTICES.md](packages/csv/NOTICES.md).
 
 ## Vendored search dependencies
 
