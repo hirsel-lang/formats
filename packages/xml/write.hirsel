@@ -85,13 +85,11 @@ fn put_range(mut out: Bytes, source: Bytes, from: u64, size: u64) {
     }
 }
 
-// A byte is escaped when the classes of its two halves meet. The first table is
-// for text, the second for attribute values and all canonical content.
-const ESCAPE_HIGH: Inline[u8, 16] = [4, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+// Each escaped byte has a distinct low nibble. Unused slots cannot equal
+// any byte that indexes them.
+const ESCAPE_TEXT: Inline[u8, 16] = [1, 0, 0, 0, 0, 0, 38, 0, 0, 0, 0, 0, 60, 13, 62, 0]
 
-const ESCAPE_TEXT: Inline[u8, 16] = [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 4, 2, 0]
-
-const ESCAPE_ALL: Inline[u8, 16] = [0, 0, 1, 0, 0, 0, 1, 0, 0, 4, 4, 0, 2, 4, 2, 0]
+const ESCAPE_ALL: Inline[u8, 16] = [1, 0, 34, 0, 0, 0, 38, 0, 0, 9, 10, 0, 60, 13, 62, 0]
 
 /// What stands for an escaped byte, as a little-endian word, and its size.
 fn escape(byte: u8) -> (u64, u64) noalloc {
@@ -106,23 +104,21 @@ fn escape(byte: u8) -> (u64, u64) noalloc {
     }
 }
 
-/// Append a range of text with its markup escaped.
-fn escaped(
+fn escape_mask(row: Simd[u8, 32], escapes: Simd[u8, 16]) -> u64 noalloc {
+    simd.bitmask(simd.eq(simd.swizzle(escapes, row & simd.splat(15)), row))
+}
+
+fn plain_prefix(row: Simd[u8, 32], length: u64, escapes: Simd[u8, 16]) -> bool noalloc {
+    escape_mask(row, escapes) & ((1u64 << length) - 1) == 0
+}
+
+fn escape_range(
     mut out: Output,
     source: Bytes,
     from: u64,
     to: u64,
-    attribute: bool,
+    escapes: Simd[u8, 16],
 ) -> Result[(), Error] {
-    let low: Simd[u8, 16] = simd.from(
-        if attribute || out.canonical {
-            ESCAPE_ALL
-        } else {
-            ESCAPE_TEXT
-        },
-    )
-    let low_half: Simd[u8, 32] = simd.splat(15)
-    let none: Simd[u8, 32] = simd.splat(0)
     let size = list.len(source)
     let mut at = from
     while at < to {
@@ -134,9 +130,12 @@ fn escaped(
         } else {
             last_row(source, at)
         }
-        let class = simd.swizzle(low, row & low_half)
-            & simd.swizzle(simd.from(ESCAPE_HIGH), row >> 4)
-        let stops = simd.bitmask(simd.eq(class, none)) ^ 0xffffffff
+        let stops = escape_mask(row, escapes)
+        if stops == 0 && to - at >= 32 {
+            list.put_lanes(mut out.data, row, 32)
+            at += 32
+            continue
+        }
         let plain = order.min(to - at, int.widen(int.trailing_zeros(stops | 0x100000000)))
         list.put_lanes(mut out.data, row, plain)
         at += plain
@@ -167,18 +166,30 @@ fn emit_attribute(
     attribute: AttributeRow,
 ) -> Result[(), Error] {
     let Place(at: at, size: size) = names.places[int.widen(attribute.name)]
-    if list.capacity(out.data) - list.len(out.data) < size + 32 {
-        admit_output(mut out, size + 32)?
+    // The name, space, equals sign, both quotes and a full row of value.
+    if list.capacity(out.data) - list.len(out.data) < size + 36 {
+        admit_output(mut out, size + 36)?
     }
-    put_range(mut out.data, names.data, at + 2 * size + 5, size + 3)
-    escaped(
-        mut out,
-        string.as_bytes(doc.text),
-        int.widen(attribute.from),
-        int.widen(attribute.to),
-        true,
-    )?
-    reserve(mut out.data, 1)?
+    let key = at + 2 * size + 5
+    if size <= 29 {
+        let row: Simd[u8, 32] = list.lanes(names.data, key)
+        list.put_lanes(mut out.data, row, size + 3)
+    } else {
+        put_range(mut out.data, names.data, key, size + 3)
+    }
+    let text = string.as_bytes(doc.text)
+    let from: u64 = int.widen(attribute.from)
+    let to: u64 = int.widen(attribute.to)
+    let length = to - from
+    if length <= 32 && list.len(text) - from >= 32 {
+        let value: Simd[u8, 32] = list.lanes(text, from)
+        if plain_prefix(value, length, simd.from(ESCAPE_ALL)) {
+            list.put_lanes(mut out.data, value, length)
+            list.push(mut out.data, b'"')
+            return Ok(())
+        }
+    }
+    escape_range(mut out, text, from, to, simd.from(ESCAPE_ALL))?
     list.push(mut out.data, b'"')
     Ok(())
 }
@@ -294,6 +305,13 @@ fn render_document(doc: Document, limits: Limits, canonical_form: bool) -> Resul
     let mut out = Output(data: list.new(), limit: limits.max_bytes, canonical: canonical_form)
     reserve(mut out.data, order.min(limits.max_bytes, string.byte_len(doc.text) + 1024))?
     let count = list.len(doc.rows)
+    let escapes: Simd[u8, 16] = simd.from(
+        if canonical_form {
+            ESCAPE_ALL
+        } else {
+            ESCAPE_TEXT
+        },
+    )
     let mut open = NOWHERE
     let mut depth = 0u64
     for i in 0u64 .. count {
@@ -312,13 +330,22 @@ fn render_document(doc: Document, limits: Limits, canonical_form: bool) -> Resul
                 open = int.truncate(i)
                 depth += 1
             },
-            Characters => escaped(
-                mut out,
-                string.as_bytes(doc.text),
-                int.widen(row.from),
-                int.widen(row.to),
-                false,
-            )?,
+            Characters => {
+                let text = string.as_bytes(doc.text)
+                let from: u64 = int.widen(row.from)
+                let to: u64 = int.widen(row.to)
+                let length = to - from
+                if length <= 32
+                    && list.len(text) - from >= 32
+                    && list.capacity(out.data) - list.len(out.data) >= 32 {
+                    let value: Simd[u8, 32] = list.lanes(text, from)
+                    if plain_prefix(value, length, escapes) {
+                        list.put_lanes(mut out.data, value, length)
+                        continue
+                    }
+                }
+                escape_range(mut out, text, from, to, escapes)?
+            },
             Remark => if !canonical_form {
                 emit_literal(mut out, doc, row, b"<!--", b"-->")?
             },

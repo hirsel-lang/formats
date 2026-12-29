@@ -837,6 +837,33 @@ fn text_run_boundaries() -> Result[(), ()] {
     Ok(())
 }
 
+@test
+fn writer_escapes_across_rows() {
+    let mut pad = string.new()
+    string.push_fill(mut pad, 'x', 66)
+    let caps = xml.defaults()
+    let special = "&quot;&#9;&#10;&#13;&amp;&lt;&gt;"
+    let text = "\"\t\n&#13;&amp;&lt;&gt;"
+    for n in 0u64 .. 66 {
+        let run = string.slice(pad, 0, n)
+        let name = string.slice(pad, 0, 1 + n)
+        let body = "<p>\(run)</p>\(run)"
+        let input = "<r \(name)='\(run)' z='\(run)\(special)'>\(body)\(special)2F9:=,.é🌍</r>"
+        let doc = result.unwrap(xml.parse(string.into_bytes(take input), caps))
+        let start = "<r \(name)=\"\(run)\" z=\"\(run)\(special)\">\(body)"
+        let written = "\(start)\(text)2F9:=,.é🌍</r>"
+        let canonical = "\(start)\(special)2F9:=,.é🌍</r>"
+        let mut bounded = caps
+        bounded.max_bytes = string.byte_len(written)
+        assert(result.unwrap(xml.write(doc, bounded)) == string.as_bytes(written))
+        bounded.max_bytes -= 1
+        if let Error(ByteLimit) = xml.write(doc, bounded) {} else {
+            fail("writer crossed its byte limit")
+        }
+        assert(result.unwrap(xml.canonical(doc, caps)) == string.as_bytes(canonical))
+    }
+}
+
 /// The events a document stands for, in the form `record` gives them.
 fn transcript(doc: xml.Document) -> String {
     let mut out = ""
