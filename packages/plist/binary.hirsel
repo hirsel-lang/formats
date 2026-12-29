@@ -175,10 +175,15 @@ fn read_payload(
             return Error(Truncated)
         }
         if width == 16 {
-            if word(input, at, 8) != 0 {
-                return Error(InvalidNumber)
+            let high = word(input, at, 8)
+            let rest = word(input, at + 8, 8)
+            if high == 0 {
+                return Ok(number(rest))
             }
-            return Ok(number(word(input, at + 8, 8)))
+            if high == ~0 && rest >> 63 == 1 {
+                return Ok(Integer(int.truncate(rest)))
+            }
+            return Error(InvalidNumber)
         }
         return Ok(Integer(int.truncate(word(input, at, width))))
     }
