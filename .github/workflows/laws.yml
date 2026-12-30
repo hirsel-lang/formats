@@ -258,7 +258,7 @@ jobs:
         hirsel.ai/xml@3/tests/fuzz_differential_pull_stream_dom_and_roundtrip
         hirsel.ai/xml@3/tests/stream_boundaries
         hirsel.ai/xml@3/tests/stream_limits
-        hirsel.ai/xml@3/tests/stream_memory_refusals_are_errors
+        hirsel.ai/xml@3/tests/memory_refusals_are_errors
         hirsel.ai/xml@3/tests/stream_progress_and_closure
         hirsel.ai/xml@3/tests/stream_refusals
         hirsel.ai/xml@3/tests/stream_shape_limits
@@ -324,7 +324,7 @@ jobs:
         hirsel.ai/xml@3/tests/fuzz_differential_pull_stream_dom_and_roundtrip
         hirsel.ai/xml@3/tests/stream_boundaries
         hirsel.ai/xml@3/tests/stream_limits
-        hirsel.ai/xml@3/tests/stream_memory_refusals_are_errors
+        hirsel.ai/xml@3/tests/memory_refusals_are_errors
         hirsel.ai/xml@3/tests/stream_progress_and_closure
         hirsel.ai/xml@3/tests/stream_refusals
         hirsel.ai/xml@3/tests/stream_shape_limits

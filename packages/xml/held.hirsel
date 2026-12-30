@@ -331,14 +331,17 @@ fn hold(mut p: Parser, take event: Event) -> Result[Token, Error] {
 }
 
 fn hold_characters(mut p: Parser, end: u64) -> bool {
-    if end <= p.at || end - p.at > p.steps {
+    if !in_utf8(p) || end <= p.at || end - p.at > p.steps {
         return false
     }
     if let Error(_) = room(mut p.held, end - p.at) {
         return false
     }
-    let mut out = replace(mut p.held.text, "")
-    let copied = quick_copy(mut p, end, false, mut out)
-    p.held.text = take out
-    copied
+    let from = p.at
+    if !hold_decoded(mut p, from, end, IN_TEXT, false) {
+        return false
+    }
+    p.steps -= end - from
+    p.at = end
+    true
 }

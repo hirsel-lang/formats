@@ -673,7 +673,7 @@ fn settle_rough(input: Bytes, mut d: Draft) -> bool {
         let at: u64 = int.widen(rough.index)
         // The other kind of quote stands for itself in a value.
         let (from, end, kind) = if rough.value {
-            (d.attributes[at].from, d.attributes[at].to, IN_VALUE & (0xff ^ QUOTES))
+            (d.attributes[at].from, d.attributes[at].to, IN_QUOTES)
         } else {
             (d.rows[at].from, d.rows[at].to, IN_TEXT)
         }
@@ -696,72 +696,6 @@ fn settle_rough(input: Bytes, mut d: Draft) -> bool {
     }
     list.truncate(mut d.side, to)
     true
-}
-
-/// Write a range as XML reads it to a place in an output, from which on there is
-/// room for the range and 32 bytes more. The input goes on for a row after it,
-/// which starts with a byte no reference has. The
-/// end of what was written, which is the place itself if the range reads as it
-/// stands, or UNKNOWN to refuse it.
-fn decode(input: Bytes, from: u64, end: u64, kind: u8, mut out: Bytes, place: u64) -> u64 {
-    let mut at = from
-    let mut to = place
-    let mut same = true
-    loop {
-        let row: Simd[u8, 32] = list.lanes(input, at)
-        list.set_lanes(mut out, to, row)
-        let plain = plain_bytes(row, kind)
-        if plain == 0xffffffff && end - at > 32 {
-            at += 32
-            to += 32
-            continue
-        }
-        let size = order.min(int.widen(int.trailing_zeros(plain + 1)), end - at)
-        at += size
-        to += size
-        if at == end {
-            return if same {
-                place
-            } else {
-                to
-            }
-        }
-        let byte = input[at]
-        if byte == b'&' {
-            same = false
-            let named = quick_named(list.word_le(input, at + 1))
-            if named != 0 {
-                out[to] = int.truncate(named >> 8)
-                to += 1
-                at += 1 + (named & 0xff)
-                continue
-            }
-            let Some((cp, after)) = quick_reference(input, at + 1, end) else {
-                return UNKNOWN
-            }
-            list.set_word_le(mut out, to, utf8_word(cp))
-            to += utf8_width(cp)
-            at = after
-        } else if byte == b'\r' || byte == b'\n' || byte == b'\t' {
-            out[to] = if kind == IN_TEXT {
-                b'\n'
-            } else {
-                b' '
-            }
-            to += 1
-            at += 1
-            if byte == b'\r' && at < end && input[at] == b'\n' {
-                at += 1
-            }
-            same = false
-        } else if harmless(input, at) {
-            // The row had it already.
-            to += 1
-            at += 1
-        } else {
-            return UNKNOWN
-        }
-    }
 }
 
 /// Where the token that ends a literal starts, if what stands before it reads

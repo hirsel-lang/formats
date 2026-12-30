@@ -227,7 +227,7 @@ fn record_of(p: Parser, place: u64, name: u64, child: u64) -> Option[Record] {
         made.quotes[i] = mark
         made.slots[i] = slot
         made.ids[i] = id
-        let (close, _, _) = quick_value(p.input, end + 2, mark)?
+        let (close, _) = quick_value(p.input, end + 2, mark)?
         begin = close
         at = close + 1
     }

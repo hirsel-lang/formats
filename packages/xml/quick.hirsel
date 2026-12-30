@@ -7,9 +7,8 @@ type Span {
     to: u64,
     value: u64,
     end: u64,
-    binding: u64,
     plain: bool,
-    ascii: bool,
+    binding: u64,
     known: Resolved
 }
 
@@ -182,14 +181,13 @@ fn quick_space(byte: u8) -> bool noalloc {
     byte == b' ' || byte == b'\n' || byte == b'\t' || byte == b'\r'
 }
 
-/// The closing quote, whether the value needs no decoding, and whether it is ASCII.
-fn quick_value(input: Bytes, from: u64, quote_byte: u8) -> Option[(u64, bool, bool)] {
+/// The closing quote, and whether the value is ASCII that reads as it stands.
+fn quick_value(input: Bytes, from: u64, quote_byte: u8) -> Option[(u64, bool)] {
     let quote_row: Simd[u8, 32] = simd.splat(quote_byte)
     let open_row: Simd[u8, 32] = simd.splat(b'<')
     let reference_row: Simd[u8, 32] = simd.splat(b'&')
     let control_row: Simd[u8, 32] = simd.splat(32)
     let mut plain = true
-    let mut ascii = true
     let mut at = from
     while list.len(input) - at >= 32 {
         let row: Simd[u8, 32] = list.lanes(input, at)
@@ -202,15 +200,12 @@ fn quick_value(input: Bytes, from: u64, quote_byte: u8) -> Option[(u64, bool, bo
         if simd.bitmask(simd.eq(row, open_row)) & before != 0 {
             return None
         }
-        let odd = simd.bitmask(simd.eq(row, reference_row) | simd.lt(row, control_row))
+        let odd = simd.bitmask(row | simd.eq(row, reference_row) | simd.lt(row, control_row))
         if odd & before != 0 {
             plain = false
         }
-        if simd.bitmask(row) & before != 0 {
-            ascii = false
-        }
         if stops != 0 {
-            return Some((at + int.widen(int.trailing_zeros(stops)), plain, ascii))
+            return Some((at + int.widen(int.trailing_zeros(stops)), plain))
         }
         at += 32
     }
@@ -277,7 +272,7 @@ fn quick_start(mut p: Parser, hold: bool, mut out: Option[Event]) -> Option[Toke
         if at >= list.len(p.input) || (p.input[at] != b'"' && p.input[at] != b'\'') {
             return None
         }
-        let Some((close, plain, ascii)) = quick_value(p.input, at + 1, p.input[at]) else {
+        let Some((close, plain)) = quick_value(p.input, at + 1, p.input[at]) else {
             return None
         }
         if list.len(p.spans) == list.capacity(p.spans) {
@@ -293,9 +288,8 @@ fn quick_start(mut p: Parser, hold: bool, mut out: Option[Event]) -> Option[Toke
                 to: stop,
                 value: at + 1,
                 end: close,
-                binding: NO_BINDING,
                 plain: plain,
-                ascii: ascii,
+                binding: NO_BINDING,
                 known: Resolved(slot: UNKNOWN, serial: 0, cost: 0, bare: false),
             ),
         )
@@ -465,10 +459,10 @@ fn quick_like(mut p: Parser, place: u64) -> bool {
         if p.input[name_end] != b'=' || (mark != b'"' && mark != b'\'') {
             return false
         }
-        let Some((close, plain, ascii)) = quick_value(p.input, name_end + 2, mark) else {
+        let Some((close, plain)) = quick_value(p.input, name_end + 2, mark) else {
             return false
         }
-        if !plain || !ascii {
+        if !plain {
             return false
         }
         froms[i] = name_end + 2
@@ -596,7 +590,7 @@ fn quick_attributes(mut p: Parser) -> Option[List[Attribute]] {
         ) = quick_shared(mut p, span.from, span.colon, span.to, span.binding, span.known) else {
             return None
         }
-        let Some(take value) = quick_value_text(p.input, span) else {
+        let Some(take value) = decoded(mut p, span.value, span.end, IN_QUOTES, span.plain) else {
             return None
         }
         list.push(mut attributes, Attribute(name: take key, value: take value))
@@ -634,15 +628,8 @@ fn quick_cells(mut p: Parser) -> bool {
             return false
         }
         let from = string.byte_len(p.held.text)
-        if span.plain && (span.ascii || !quick_noncharacter(p.input, span.value, span.end)) {
-            if !string.try_append_utf8(mut p.held.text, list.slice(p.input, span.value, span.end)) {
-                return false
-            }
-        } else {
-            let Some(take value) = quick_value_text(p.input, span) else {
-                return false
-            }
-            string.push(mut p.held.text, value)
+        if !hold_decoded(mut p, span.value, span.end, IN_QUOTES, span.plain) {
+            return false
         }
         list.push(
             mut p.held.cells,
@@ -989,20 +976,11 @@ fn quick_named(word: u64) -> u64 noalloc {
     }
 }
 
-/// The character and end of a predefined or numeric reference after `&`.
-fn quick_reference(input: Bytes, from: u64, end: u64) -> Option[(u32, u64)] {
+/// The character and end of a numeric reference after `&`.
+fn quick_number(input: Bytes, from: u64, end: u64) -> Option[(u32, u64)] {
     let rest = list.slice(input, from, end)
     if list.is_empty(rest) || rest[0] != b'#' {
-        let mut word = 0u64
-        for i in 0 .. order.min(8, list.len(rest)) {
-            word |= int.widen(rest[i]) << (8 * i)
-        }
-        let named = quick_named(word)
-        return if named == 0 {
-            None
-        } else {
-            Some((int.truncate(named >> 8), from + (named & 0xff)))
-        }
+        return None
     }
     let hex = list.len(rest) > 1 && rest[1] == b'x'
     let first: u64 = if hex {
@@ -1040,80 +1018,4 @@ fn quick_reference(input: Bytes, from: u64, end: u64) -> Option[(u32, u64)] {
         }
     }
     None
-}
-
-/// Whether text that is otherwise valid UTF-8 holds U+FFFE or U+FFFF.
-fn quick_noncharacter(input: Bytes, from: u64, end: u64) -> bool {
-    let mut at = from
-    while let Some(lead) = list.find_byte(input, at, end, 0xef) {
-        if end - lead >= 3 && input[lead + 1] == 0xbf && input[lead + 2] >= 0xbe {
-            return true
-        }
-        at = lead + 1
-    }
-    false
-}
-
-fn quick_value_text(input: Bytes, span: Span) -> Option[String] {
-    if !span.ascii && quick_noncharacter(input, span.value, span.end) {
-        return None
-    }
-    if span.plain {
-        return quick_text(input, span.value, span.end)
-    }
-    let mut out: Bytes = list.new()
-    if let Error(_) = list.try_reserve(mut out, span.end - span.value) {
-        return None
-    }
-    if !quick_decode(input, span.value, span.end, mut out) {
-        return None
-    }
-    match string.from_utf8(take out) {
-        Ok(take value) => Some(take value),
-        Error(_) => None,
-    }
-}
-
-/// Append an attribute value to an output with room for it, with its
-/// references and white space replaced. False for a value XML refuses.
-fn quick_decode(input: Bytes, from: u64, end: u64, mut out: Bytes) -> bool {
-    let reference_row: Simd[u8, 32] = simd.splat(b'&')
-    let control_row: Simd[u8, 32] = simd.splat(32)
-    let mut at = from
-    while at < end {
-        if list.len(input) - at >= 32 {
-            let row: Simd[u8, 32] = list.lanes(input, at)
-            let stops = simd.bitmask(simd.eq(row, reference_row) | simd.lt(row, control_row))
-            let run = order.min(int.widen(int.trailing_zeros(stops | 0x100000000)), end - at)
-            list.put_lanes(mut out, row, run)
-            at += run
-            if run == 32 || at == end {
-                continue
-            }
-        }
-        let byte = input[at]
-        if byte == b'&' {
-            let Some((cp, next_at)) = quick_reference(input, at + 1, end) else {
-                return false
-            }
-            if let Error(_) = append_scalar(mut out, cp) {
-                return false
-            }
-            at = next_at
-            continue
-        }
-        at += 1
-        if byte >= 32 {
-            list.push(mut out, byte)
-            continue
-        }
-        if !quick_space(byte) {
-            return false
-        }
-        if byte == b'\r' && at < end && input[at] == b'\n' {
-            at += 1
-        }
-        list.push(mut out, b' ')
-    }
-    true
 }

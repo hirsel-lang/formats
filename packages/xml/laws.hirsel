@@ -271,6 +271,43 @@ fn walk(mut s: xml.Stream, chunk: Bytes) -> Result[(), xml.Error] {
     Ok(())
 }
 
+fn had_room(read: Result[(), xml.Error]) -> bool {
+    match read {
+        Ok(_) => true,
+        Error(Resources(_)) => false,
+        Error(
+            xml.Syntax
+                | xml.BadEncoding
+                | xml.UnsupportedEncoding
+                | xml.BadCharacter
+                | xml.BadNamespace
+                | xml.UnknownEntity
+                | xml.DtdForbidden
+                | xml.ByteLimit
+                | xml.DepthLimit
+                | xml.AttributeLimit
+                | xml.NameLimit
+                | xml.StepLimit
+                | xml.ParserFailed,
+        ) => fail("a memory refusal became another error"),
+    }
+}
+
+/// Whether the document's tree fits in the bytes beside its input.
+fn tree_fits(input: Bytes, room: u64) -> bool {
+    let take given = clone(input)
+    result.unwrap(
+        (
+            bound bytes room {
+                match xml.parse(take given, xml.defaults()) {
+                    Ok(_) => had_room(Ok(())),
+                    Error(take e) => had_room(Error(take e)),
+                }
+            }
+        ),
+    )
+}
+
 /// Whether the document fits in the bytes. A raised refusal fails the law.
 fn fits(input: Bytes, half: u64, room: u64, hold: bool) -> bool {
     let read = bound bytes room {
@@ -291,27 +328,7 @@ fn fits(input: Bytes, half: u64, room: u64, hold: bool) -> bool {
                         Error(take e) => Error(take e),
                     }
                 }
-                match read {
-                    Ok(_) => {},
-                    Error(Resources(_)) => {
-                        good = false
-                    },
-                    Error(
-                        xml.Syntax
-                            | xml.BadEncoding
-                            | xml.UnsupportedEncoding
-                            | xml.BadCharacter
-                            | xml.BadNamespace
-                            | xml.UnknownEntity
-                            | xml.DtdForbidden
-                            | xml.ByteLimit
-                            | xml.DepthLimit
-                            | xml.AttributeLimit
-                            | xml.NameLimit
-                            | xml.StepLimit
-                            | xml.ParserFailed,
-                    ) => fail("a memory refusal became another error"),
-                }
+                good = had_room(read)
             }
         }
         good
@@ -320,7 +337,7 @@ fn fits(input: Bytes, half: u64, room: u64, hold: bool) -> bool {
 }
 
 @test
-fn stream_memory_refusals_are_errors() {
+fn memory_refusals_are_errors() {
     let input =
         b"<r xmlns='d' xmlns:p='u'><p:x k='1' p:k='&lt;'><y>text</y></p:x><y k='2'/><p:x/>text that follows the tags</r>"
     for half in [0u64, 60u64, list.len(input)] {
@@ -331,6 +348,11 @@ fn stream_memory_refusals_are_errors() {
                 let _ = fits(input, half, words * 8, hold)
             }
         }
+    }
+    assert(!tree_fits(input, 0))
+    assert(tree_fits(input, 65536))
+    for words in 0u64 .. 1024 {
+        let _ = tree_fits(input, words * 8)
     }
 }
 

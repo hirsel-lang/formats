@@ -117,12 +117,11 @@ fn plain_prefix(row: Simd[u8, 32], length: u64, escapes: Simd[u8, 16]) -> bool n
 fn escape_range(
     mut out: Output,
     source: Bytes,
-    from: u64,
     to: u64,
     escapes: Simd[u8, 16],
 ) -> Result[(), Error] {
     let size = list.len(source)
-    let mut at = from
+    let mut at = 0u64
     while at < to {
         if list.capacity(out.data) - list.len(out.data) < 64 {
             admit_output(mut out, to - at, 64)?
@@ -179,17 +178,18 @@ fn emit_attribute(
     } else {
         put_range(mut out.data, names.data, key, size + 3)
     }
-    let text = onward(doc, attribute.from)
+    let text = string.as_bytes(doc.text)
+    let from: u64 = int.widen(attribute.from)
     let length: u64 = int.widen(attribute.to - attribute.from)
-    if length <= 32 && list.len(text) >= 32 {
-        let value: Simd[u8, 32] = list.lanes(text, 0)
+    if length <= 32 && from + 32 <= list.len(text) {
+        let value: Simd[u8, 32] = list.lanes(text, from)
         if plain_prefix(value, length, simd.from(ESCAPE_ALL)) {
             list.put_lanes(mut out.data, value, length)
             list.push(mut out.data, b'"')
             return Ok(())
         }
     }
-    escape_range(mut out, text, 0, length, simd.from(ESCAPE_ALL))?
+    escape_range(mut out, onward(doc, attribute.from), length, simd.from(ESCAPE_ALL))?
     list.push(mut out.data, b'"')
     Ok(())
 }
@@ -330,18 +330,19 @@ fn render_document(doc: Document, limits: Limits, canonical_form: bool) -> Resul
                 depth += 1
             },
             Characters => {
-                let text = onward(doc, row.from)
+                let text = string.as_bytes(doc.text)
+                let from: u64 = int.widen(row.from)
                 let length: u64 = int.widen(row.to - row.from)
                 if length <= 32
-                    && list.len(text) >= 32
+                    && from + 32 <= list.len(text)
                     && list.capacity(out.data) - list.len(out.data) >= 32 {
-                    let value: Simd[u8, 32] = list.lanes(text, 0)
+                    let value: Simd[u8, 32] = list.lanes(text, from)
                     if plain_prefix(value, length, escapes) {
                         list.put_lanes(mut out.data, value, length)
                         continue
                     }
                 }
-                escape_range(mut out, text, 0, length, escapes)?
+                escape_range(mut out, onward(doc, row.from), length, escapes)?
             },
             Remark => if !canonical_form {
                 emit_literal(mut out, doc, row, b"<!--", b"-->")?

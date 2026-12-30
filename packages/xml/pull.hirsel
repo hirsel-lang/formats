@@ -100,6 +100,7 @@ pub opaque type Parser {
     names_bytes: u64,
     serials: u64,
     stamp: u64,
+    spare: Bytes,
     held: Held
 }
 
@@ -138,6 +139,7 @@ fn new_parser(take input: Bytes, limits: Limits) -> Parser {
         names_bytes: 0,
         serials: 0,
         stamp: 0,
+        spare: list.new(),
         held: Held(
             name: None,
             ended: list.new(),
@@ -442,7 +444,7 @@ fn scan_value(mut p: Parser) -> Result[String, Error] {
 }
 
 fn character_data(mut p: Parser, end: u64) -> Result[String, Error] {
-    if let Some(take value) = quick_characters(mut p, end, false) {
+    if let Some(take value) = quick_characters(mut p, end, IN_TEXT) {
         return Ok(take value)
     }
     let mut out: Bytes = list.new()
@@ -487,7 +489,7 @@ fn literal_end(p: Parser, start: u64, end: Bytes, comment: bool) -> Option[u64] 
 
 fn until(mut p: Parser, end: Bytes, comment: bool) -> Result[String, Error] {
     if let Some(at) = literal_end(p, p.at, end, comment) {
-        if let Some(take value) = quick_characters(mut p, at, true) {
+        if let Some(take value) = quick_characters(mut p, at, IN_LITERAL) {
             expect(mut p, end)?
             return Ok(take value)
         }

@@ -131,7 +131,7 @@ fn read_document(mut p: Parser, direct: bool) -> Result[Document, Error] {
     // A row can be read from the start of every decoded value.
     if !list.is_empty(side) {
         reserve(mut side, 32)?
-        list.append(mut side, [0; 32])
+        let _ = list.fill_within(mut side, 32, 0)
     }
     let input = if direct {
         replace(mut p.input, list.new())
