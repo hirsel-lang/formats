@@ -359,6 +359,40 @@ pub fn field(mut w: Writer, mut out: String, value: String) {
     }
 }
 
+/// Appends one CSV field to a caller-owned byte buffer. This is the byte-buffer
+/// counterpart of `field` and avoids the temporary list used by string assembly.
+/// The existing prefix is preserved.
+pub fn write_quoted_into(value: String, delimiter: u8, mut out: Bytes) {
+    check_delimiter(Dialect(delimiter, crlf: false))
+    let b = string.as_bytes(value)
+    let n = list.len(b)
+    let mut special = false
+    for x in b {
+        if x == delimiter || x == b'"' || x == 13 || x == 10 {
+            special = true
+            break
+        }
+    }
+    if !special {
+        list.append(mut out, b)
+        return
+    }
+    list.push(mut out, b'"')
+    let mut start = 0u64
+    let mut at = 0u64
+    while at < n {
+        if b[at] == b'"' {
+            list.append(mut out, list.slice(b, start, at))
+            list.push(mut out, b'"')
+            list.push(mut out, b'"')
+            start = at + 1
+        }
+        at += 1
+    }
+    list.append(mut out, list.slice(b, start, n))
+    list.push(mut out, b'"')
+}
+
 fn long_field(mut out: String, value: String, delimiter: u8) {
     let b = string.as_bytes(value)
     let n = list.len(b)

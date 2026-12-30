@@ -100,6 +100,29 @@ fn write_is(rows: List[List[String]], d: csv.Dialect, expected: String) -> bool 
     result.unwrap(write_rows(rows, d)) == expected
 }
 
+fn write_into_is(value: String, d: csv.Dialect) -> bool {
+    let mut expected = string.new()
+    let mut w = csv.writer(d)
+    csv.field(mut w, mut expected, value)
+    let mut raw: Bytes = [b'p', b'r', b'e', b':']
+    csv.write_quoted_into(value, d.delimiter, mut raw)
+    if list.slice(raw, 0, 4) != b"pre:" {
+        return false
+    }
+    let got = result.unwrap(string.from_utf8(list.slice(raw, 4, list.len(raw))))
+    got == expected
+}
+
+@test
+fn caller_buffer_field_matches_writer() -> Result[(), ()] {
+    for value in ["", "plain", "a,b", "quote\"inside", "line\nfeed", "carriage\rreturn"] {
+        if !write_into_is(value, dialect(44, false)) {
+            fail("caller_buffer_field_matches_writer")
+        }
+    }
+    Ok(())
+}
+
 // C6. README.md, Resumption, and csv-core 0.1.13 src/reader.rs:551-591.
 // Mutant: reject a final CR before the next chunk can supply its LF.
 @test
