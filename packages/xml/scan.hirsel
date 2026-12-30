@@ -745,7 +745,10 @@ fn literal_run(input: Bytes, from: u64, token: u32) -> Option[u64] {
 fn scan_literal(p: Parser, mut d: Draft, mut c: Cursor) -> bool {
     let size = list.len(p.input)
     let start = c.at
-    if size - start < SCAN_MARGIN || !scan_room(mut d, start) {
+    if size - start < SCAN_MARGIN {
+        return false
+    }
+    if list.capacity(d.rows) == list.len(d.rows) && !scan_room(mut d, start) {
         return false
     }
     let opening: u64 = list.word_le(p.input, start)

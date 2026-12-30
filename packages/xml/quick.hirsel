@@ -900,41 +900,33 @@ fn quick_named(word: u64) -> u64 noalloc {
 
 /// The character and end of a numeric reference after `&`.
 fn quick_number(input: Bytes, from: u64, end: u64) -> Option[(u32, u64)] {
-    let rest = list.slice(input, from, end)
-    if list.is_empty(rest) || rest[0] != b'#' {
+    if end - from < 3 || input[from] != b'#' {
         return None
     }
-    let hex = list.len(rest) > 1 && rest[1] == b'x'
-    let first: u64 = if hex {
-        2
+    let (base, first): (u32, u64) = if input[from + 1] == b'x' {
+        (16, from + 2)
     } else {
-        1
+        (10, from + 1)
     }
     let mut value = 0u32
-    for i in first .. list.len(rest) {
-        let byte = rest[i]
-        if byte == b';' {
-            return if i != first && xml_char(value) {
-                Some((value, from + i + 1))
-            } else {
-                None
+    for at in first .. end {
+        let byte = input[at]
+        let mut digit: u32 = int.widen(int.wrapping_sub(byte, b'0'))
+        if digit > 9 {
+            if byte == b';' {
+                return if at != first && xml_char(value) {
+                    Some((value, at + 1))
+                } else {
+                    None
+                }
             }
+            digit = int.widen(int.wrapping_sub(byte | 32, b'a'))
+            digit += 10
         }
-        let lower = byte | 32
-        let digit_value: u32 = if byte >= b'0' && byte <= b'9' {
-            int.widen(byte - b'0')
-        } else if hex && lower >= b'a' && lower <= b'f' {
-            int.widen(lower - b'a' + 10)
-        } else {
+        if digit >= base {
             return None
         }
-        value = value
-            * if hex {
-                16
-            } else {
-                10
-            }
-            + digit_value
+        value = value * base + digit
         if value > 0x10ffff {
             return None
         }
