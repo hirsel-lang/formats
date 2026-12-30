@@ -2,12 +2,13 @@
 pub type NodeKind = Tag | Characters | Remark | InstructionNode
 
 /// A node, in document order, so an element's first child comes right after
-/// it. `from` and `to` bound its text, or its attributes when it is a Tag.
+/// it. `end` is the index after the last node in it. `from` and `to` bound its
+/// text, or its attributes when it is a Tag.
 type Row {
     kind: NodeKind,
     name: u32,
     parent: u32,
-    next: u32,
+    end: u32,
     from: u32,
     to: u32
 }
@@ -21,35 +22,33 @@ type AttributeRow {
 pub opaque type Document {
     root_index: u64,
     text: String,
+    side: String,
     names: List[Rc[Name]],
     rows: List[Row],
     attributes: List[AttributeRow]
 }
 
-/// Input bytes for each node there is room for at first.
-const ROW_BYTES: u64 = 64
-
 /// No node. Every index and offset in a document is below it.
 const NOWHERE: u32 = 0xffffffff
 
 /// A document being read. Text that stands in the input as it reads is a range
-/// of the input. Other text goes to `side`, which will follow the first `base`
-/// bytes.
+/// of the input. Other text goes to `side`, and offsets into that follow the
+/// first `base`. In a finished document 32 zeros end the side.
 type Draft {
     rows: List[Row],
     attributes: List[AttributeRow],
     side: Bytes,
     base: u64,
     parent: u32,
-    last: u32,
     root: u32,
     open: List[Open],
+    rough: List[Rough],
     kept: List[Rc[Name]],
     names: List[Interned],
+    met: List[Met],
+    homes: List[u32],
     interned: u64,
-    tag: u32,
-    tags: u64,
-    uses: List[Use]
+    tags: u64
 }
 
 /// Parse a complete document, retaining document order including trailing
@@ -89,76 +88,70 @@ fn read_document(mut p: Parser, direct: bool) -> Result[Document, Error] {
             0
         },
         parent: NOWHERE,
-        last: NOWHERE,
         root: NOWHERE,
         open: list.new(),
+        rough: list.new(),
         kept: list.new(),
         names: list.new(),
+        met: list.new(),
+        homes: list.new(),
         interned: 0,
-        tag: NOWHERE,
         tags: 0,
-        uses: list.new(),
     )
     side_room(mut d, 0)?
-    if direct {
-        reserve(mut d.rows, d.base / ROW_BYTES)?
-    }
     loop {
-        if direct {
-            scan_nodes(mut p, mut d)
+        if direct && !scan_nodes(mut p, mut d) {
+            return Error(StepLimit)
         }
         restack(mut p, d)?
         match pull(mut p)? {
-            Some(take event) => add_event(p, mut d, take event)?,
+            Some(take event) => add_event(mut d, take event)?,
             None => break,
         }
+    }
+    if direct && !settle_rough(p.input, mut d) {
+        return Error(BadCharacter)
     }
     let Draft(
         rows: take rows,
         attributes: take attributes,
-        side: take side,
+        side: take mut side,
         base: _,
         parent: _,
-        last: _,
         root: root_row,
         open: _,
+        rough: _,
         kept: take kept,
         names: _,
+        met: _,
+        homes: _,
         interned: _,
-        tag: _,
         tags: _,
-        uses: _,
     ) = take d
-    let mut data = take side
-    if direct {
-        let more = take data
-        reserve(mut p.input, list.len(more))?
-        let size = list.len(p.input)
-        list.append(mut p.input, more)
-        match string.from_utf8(replace(mut p.input, list.new())) {
-            Ok(
-                take whole,
-            ) => return Ok(Document(
-                root_index: int.widen(root_row),
-                text: take whole,
-                names: take kept,
-                rows: take rows,
-                attributes: take attributes,
-            )),
-            Error(take back) => {
-                p.input = take back
-                list.truncate(mut p.input, size)
-                return Error(BadEncoding)
-            },
-        }
+    // A row can be read from the start of every decoded value.
+    if !list.is_empty(side) {
+        reserve(mut side, 32)?
+        list.append(mut side, [0; 32])
     }
-    Ok(Document(
-        root_index: int.widen(root_row),
-        text: text(take data)?,
-        names: take kept,
-        rows: take rows,
-        attributes: take attributes,
-    ))
+    let input = if direct {
+        replace(mut p.input, list.new())
+    } else {
+        list.new()
+    }
+    match string.from_utf8(take input) {
+        Ok(take whole) => Ok(Document(
+            root_index: int.widen(root_row),
+            text: take whole,
+            side: text(take side)?,
+            names: take kept,
+            rows: take rows,
+            attributes: take attributes,
+        )),
+        Error(take back) => {
+            p.input = take back
+            Error(BadEncoding)
+        },
+    }
 }
 
 /// Make room for more decoded text, within the offsets a row can hold.
@@ -182,28 +175,11 @@ fn side_text(mut d: Draft, value: String) -> Result[(u32, u32), Error] {
 
 /// Add a node as the last child of the open element. Its row has room.
 fn add_row(mut d: Draft, kind: NodeKind, name: u32, from: u32, to: u32) {
-    let at: u32 = int.truncate(list.len(d.rows))
-    if d.last != NOWHERE {
-        d.rows[int.widen(d.last)].next = at
-    }
+    let end: u32 = int.truncate(list.len(d.rows) + 1)
     list.push(
         mut d.rows,
-        Row(kind: kind, name: name, parent: d.parent, next: NOWHERE, from: from, to: to),
+        Row(kind: kind, name: name, parent: d.parent, end: end, from: from, to: to),
     )
-    d.last = at
-}
-
-/// Make the last node the innermost open element. There is room for it.
-fn descend(mut d: Draft, element: Open) {
-    list.push(mut d.open, element)
-    d.parent = d.last
-    d.last = NOWHERE
-}
-
-fn ascend(mut d: Draft) {
-    let _ = list.pop(mut d.open)
-    d.last = d.parent
-    d.parent = d.rows[int.widen(d.parent)].parent
 }
 
 /// Number a name.
@@ -214,7 +190,7 @@ fn keep(mut d: Draft, name: Rc[Name]) -> Result[u32, Error] {
     Ok(id)
 }
 
-fn add_event(p: Parser, mut d: Draft, take event: Event) -> Result[(), Error] {
+fn add_event(mut d: Draft, take event: Event) -> Result[(), Error] {
     reserve(mut d.rows, 1)?
     reserve(mut d.open, 1)?
     match event {
@@ -228,13 +204,19 @@ fn add_event(p: Parser, mut d: Draft, take event: Event) -> Result[(), Error] {
             }
             let id = keep(mut d, element.name)?
             add_row(mut d, Tag, id, first, int.truncate(list.len(d.attributes)))
+            let row: u32 = int.truncate(list.len(d.rows) - 1)
             if d.parent == NOWHERE {
-                d.root = d.last
+                d.root = row
             }
-            let scope = p.stack[list.len(p.stack) - 1].scope
-            descend(mut d, Open(name: int.widen(id), scope: scope, from: 0, size: 0))
+            list.push(mut d.open, Open(row: row, from: 0, size: 0))
+            d.parent = row
         },
-        End(_) => ascend(mut d),
+        End(_) => {
+            let row: u64 = int.widen(d.parent)
+            let _ = list.pop(mut d.open)
+            d.rows[row].end = int.truncate(list.len(d.rows))
+            d.parent = d.rows[row].parent
+        },
         Text(value) => {
             let (from, to) = side_text(mut d, value)?
             add_row(mut d, Characters, NOWHERE, from, to)
@@ -288,7 +270,12 @@ pub fn node_parent(doc: Document, at: u64) -> Option[u64] {
 }
 
 pub fn node_next(doc: Document, at: u64) -> Option[u64] {
-    node_at(doc.rows[at].next)
+    let next: u64 = int.widen(doc.rows[at].end)
+    if next < list.len(doc.rows) && doc.rows[next].parent == doc.rows[at].parent {
+        Some(next)
+    } else {
+        None
+    }
 }
 
 pub fn node_child(doc: Document, at: u64) -> Option[u64] {
@@ -311,7 +298,31 @@ pub fn node_text(doc: Document, at: u64) -> View[String] in doc {
     if let Tag = row.kind {
         fail("an element has no text")
     }
-    string.slice(doc.text, int.widen(row.from), int.widen(row.to))
+    text_between(doc, row.from, row.to)
+}
+
+/// The bytes of a document from an offset on, to the end of what it points into.
+fn onward(doc: Document, offset: u32) -> View[Bytes] in doc {
+    let at: u64 = int.widen(offset)
+    let text = string.as_bytes(doc.text)
+    let base = list.len(text)
+    if at < base {
+        list.slice(text, at, base)
+    } else {
+        let side = string.as_bytes(doc.side)
+        list.slice(side, at - base, list.len(side))
+    }
+}
+
+fn text_between(doc: Document, from: u32, to: u32) -> View[String] in doc {
+    let at: u64 = int.widen(from)
+    let end: u64 = int.widen(to)
+    let base = string.byte_len(doc.text)
+    if at < base {
+        string.slice(doc.text, at, end)
+    } else {
+        string.slice(doc.side, at - base, end - base)
+    }
 }
 
 /// How many attributes a node has, with namespace declarations.
@@ -337,5 +348,5 @@ pub fn node_attribute_name(doc: Document, at: u64, index: u64) -> View[Name] in 
 
 pub fn node_attribute_value(doc: Document, at: u64, index: u64) -> View[String] in doc {
     let row = attribute_row(doc, at, index)
-    string.slice(doc.text, int.widen(row.from), int.widen(row.to))
+    text_between(doc, row.from, row.to)
 }

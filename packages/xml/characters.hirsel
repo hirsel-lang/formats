@@ -1,25 +1,83 @@
-// A byte stops a plain run of text when the classes of its two halves meet:
-// `&`, `]`, controls other than tab and line feed, and the lead byte that
-// U+FFFE and U+FFFF share. `<` has a class of its own.
-const STOP_LOW: Inline[u8, 16] = [12, 12, 12, 12, 12, 12, 13, 12, 12, 8, 8, 12, 44, 14, 12, 28]
+// A byte does not stand for itself when the classes of its two halves meet:
+// `&`, `]`, controls other than tab and line feed (two classes), the lead byte
+// that U+FFFE and U+FFFF share, `<`, both quotes, and tab and line feed.
+const CLASS_LOW: Inline[
+    u8,
+    16,
+] = [12, 12, 76, 12, 12, 12, 13, 76, 12, 136, 136, 12, 44, 14, 12, 28]
 
-const STOP_HIGH: Inline[u8, 16] = [4, 8, 1, 32, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0]
+const CLASS_HIGH: Inline[u8, 16] = [132, 8, 65, 32, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0]
 
-fn text_stop(byte: u8) -> bool noalloc {
-    byte == b'&'
-        || byte == b']'
-        || byte == b'<'
-        || byte == 0xef
-        || (byte < 32 && byte != b'\t' && byte != b'\n')
+/// The classes that matter in character data, in text without markup, and in
+/// an attribute value.
+const IN_TEXT: u8 = 0x3f
+
+const IN_LITERAL: u8 = 0x1c
+
+const IN_VALUE: u8 = 0xfd
+
+const QUOTES: u8 = 0x40
+
+/// The bytes of a short row that stand for themselves.
+fn plain_short(row: Simd[u8, 16], kind: u8) -> u64 noalloc {
+    let low_half: Simd[u8, 16] = simd.splat(15)
+    let none: Simd[u8, 16] = simd.splat(0)
+    let kinds: Simd[u8, 16] = simd.splat(kind)
+    let class = simd.swizzle(simd.from(CLASS_LOW), row & low_half)
+        & simd.swizzle(simd.from(CLASS_HIGH), row >> 4)
+        & kinds
+    simd.bitmask(simd.eq(class, none))
 }
 
-/// The bytes of a row that stop plain text.
-fn text_stops(row: Simd[u8, 32]) -> u64 noalloc {
+/// The bytes of a row that stand for themselves.
+fn plain_bytes(row: Simd[u8, 32], kind: u8) -> u64 noalloc {
     let low_half: Simd[u8, 32] = simd.splat(15)
     let none: Simd[u8, 32] = simd.splat(0)
-    let class = simd.swizzle(simd.from(STOP_LOW), row & low_half)
-        & simd.swizzle(simd.from(STOP_HIGH), row >> 4)
-    simd.bitmask(simd.eq(class, none)) ^ 0xffffffff
+    let kinds: Simd[u8, 32] = simd.splat(kind)
+    let class = simd.swizzle(simd.from(CLASS_LOW), row & low_half)
+        & simd.swizzle(simd.from(CLASS_HIGH), row >> 4)
+        & kinds
+    simd.bitmask(simd.eq(class, none))
+}
+
+fn plain_byte(byte: u8, kind: u8) -> bool {
+    CLASS_LOW[int.widen(byte & 15)] & CLASS_HIGH[int.widen(byte >> 4)] & kind == 0
+}
+
+/// Whether the byte at a position only looks like the start of `]]>` or of a
+/// character XML refuses.
+fn harmless(input: Bytes, at: u64) -> bool {
+    let byte = input[at]
+    let more = list.len(input) - at >= 3
+    if byte == b']' {
+        !(more && input[at + 1] == b']' && input[at + 2] == b'>')
+    } else {
+        byte == 0xef && !(more && input[at + 1] == 0xbf && input[at + 2] >= 0xbe)
+    }
+}
+
+/// The first byte from a position that does not stand for itself, or the end.
+fn run_end(input: Bytes, from: u64, end: u64, kind: u8) -> u64 {
+    let size = list.len(input)
+    let mut at = from
+    while at < end {
+        if size - at >= 32 {
+            let row: Simd[u8, 32] = list.lanes(input, at)
+            let stops = plain_bytes(row, kind) ^ 0xffffffff
+            at += int.widen(int.trailing_zeros(stops | 0x100000000))
+            if stops == 0 {
+                continue
+            }
+        } else if plain_byte(input[at], kind) {
+            at += 1
+            continue
+        }
+        if at < end && !harmless(input, at) {
+            return at
+        }
+        at += 1
+    }
+    end
 }
 
 /// Text up to a position with no `<` before it. None leaves the parser as it
@@ -43,128 +101,43 @@ fn quick_characters(mut p: Parser, end: u64, literal: bool) -> Option[String] {
 /// Append that text to an output with room for it, or refuse with the parser
 /// as it was.
 fn quick_copy(mut p: Parser, end: u64, literal: bool, mut out: String) -> bool {
-    match p.enc {
-        Utf8 => {},
-        Utf8Bom => {},
-        xml.Utf16Be
-            | xml.Utf16Le
-            | xml.Bare16Be
-            | xml.Bare16Le
-            | xml.Latin1
-            | xml.Ascii => return false,
-    }
     let start = p.at
-    let total = list.len(p.input)
-    if end <= start || end - start > p.steps {
+    if !in_utf8(p) || end <= start || end - start > p.steps {
         return false
     }
     let Some(source) = string.view_utf8(list.slice(p.input, start, end)) else {
         return false
     }
-    let mut copied = start
-    let mut at = start
-    while at < end {
-        let base = at
-        let mut stops = 0u64
-        if total - at >= 32 {
-            let row: Simd[u8, 32] = list.lanes(p.input, at)
-            stops = text_stops(row)
-            if end - at < 32 {
-                stops = stops & ((1u64 << (end - at)) - 1)
-            }
-            at += 32
-        } else {
-            let mut bit = 1u64
-            for i in at .. end {
-                if text_stop(p.input[i]) {
-                    stops = stops | bit
-                }
-                bit = bit << 1
-            }
-            at = end
+    let kind = if literal {
+        IN_LITERAL
+    } else {
+        IN_TEXT
+    }
+    let mut from = start
+    loop {
+        let at = run_end(p.input, from, end, kind)
+        string.push(mut out, string.slice(source, from - start, at - start))
+        if at == end {
+            break
         }
-        while stops != 0 {
-            let i = base + int.widen(int.trailing_zeros(stops))
-            stops = stops & (stops - 1)
-            let byte = p.input[i]
-            if literal && (byte == b']' || byte == b'&' || byte == b'<') {
-                continue
+        let byte = p.input[at]
+        if byte == b'\r' {
+            string.push_char(mut out, '\n')
+            from = at + 1
+            if from < end && p.input[from] == b'\n' {
+                from += 1
             }
-            if byte == b']' {
-                if total - i >= 3 && p.input[i + 1] == b']' && p.input[i + 2] == b'>' {
-                    return false
-                }
-            } else if byte == 0xef {
-                if total - i >= 3 && p.input[i + 1] == 0xbf && p.input[i + 2] >= 0xbe {
-                    return false
-                }
-            } else if byte == b'\r' {
-                string.push(mut out, string.slice(source, copied - start, i - start))
-                string.push_char(mut out, '\n')
-                copied = i + 1
-                if copied < end && p.input[copied] == b'\n' {
-                    copied += 1
-                }
-            } else if byte == b'&' {
-                let Some((cp, next_at)) = quick_reference(p.input, i + 1, end) else {
-                    return false
-                }
-                string.push(mut out, string.slice(source, copied - start, i - start))
-                string.push_char(mut out, option.unwrap(char.from_u32(cp)))
-                copied = next_at
-            } else {
+        } else if byte == b'&' {
+            let Some((cp, next_at)) = quick_reference(p.input, at + 1, end) else {
                 return false
             }
+            string.push_char(mut out, option.unwrap(char.from_u32(cp)))
+            from = next_at
+        } else {
+            return false
         }
     }
-    string.push(mut out, string.slice(source, copied - start, end - start))
     p.steps -= end - start
     p.at = end
     true
-}
-
-/// Where text from a position first needs more than a copy: at `<`, `&`, a
-/// carriage return, `]]>` or a character XML refuses. In literal text only
-/// a carriage return and refused characters count. The end when nothing does.
-fn plain_end(input: Bytes, from: u64, end: u64, literal: bool) -> u64 noalloc {
-    let size = list.len(input)
-    let mut at = from
-    while at < end {
-        let base = at
-        let mut stops = 0u64
-        if size - at >= 32 {
-            let row: Simd[u8, 32] = list.lanes(input, at)
-            stops = text_stops(row)
-            at += 32
-        } else {
-            if text_stop(input[at]) {
-                stops = 1
-            }
-            at += 1
-        }
-        while stops != 0 {
-            let i = base + int.widen(int.trailing_zeros(stops))
-            stops = stops & (stops - 1)
-            if i >= end {
-                return end
-            }
-            let byte = input[i]
-            if byte == b'<' || byte == b'&' {
-                if !literal {
-                    return i
-                }
-            } else if byte == b']' {
-                if !literal && size - i >= 3 && input[i + 1] == b']' && input[i + 2] == b'>' {
-                    return i
-                }
-            } else if byte == 0xef {
-                if size - i >= 3 && input[i + 1] == 0xbf && input[i + 2] >= 0xbe {
-                    return i
-                }
-            } else {
-                return i
-            }
-        }
-    }
-    end
 }

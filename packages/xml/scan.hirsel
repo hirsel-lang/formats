@@ -2,253 +2,890 @@
 // into its rows. Names, open elements and attributes are plain values here, so
 // nothing is counted or allocated per node. Whatever is uncommon stays for the
 // general parser, which alone decides every refusal.
-/// An open element. Its name stands at `from` when the scan read it. Otherwise
-/// `size` is zero and the general parser reads the end tag.
+/// An open element: its row, and where its name stands when the scan read it.
+/// Otherwise `size` is zero and the general parser reads the end tag.
 type Open {
-    name: u64,
-    scope: u64,
-    from: u64,
-    size: u64
-}
-
-/// A name the scan has met, in a table without removal. While the stamp is the
-/// parser's, its binding and charge still hold. `key` is twice the size, plus
-/// one for an attribute without a prefix, which has no namespace. `used` is the
-/// number of the last tag that had such an attribute of this name. `tag` is the
-/// slot of the tag that came after this tag last time. `attribute` is a slot
-/// that `attribute_guess` found here, for some tag and place in it. Both are
-/// guesses, which a comparison confirms before use.
-type Interned {
-    row: Simd[u8, 32],
-    stamp: u64,
-    cost: u64,
-    hash: u64,
-    key: u64,
-    used: u64,
-    id: u32,
-    tag: u32,
-    attribute: u32
-}
-
-/// An attribute of the tag being read: its name and the size of that.
-type Use {
-    id: u32,
+    row: u32,
+    from: u32,
     size: u32
 }
 
-const INTERNED_PROBES: u64 = 8
+/// A name the scan has met, under its number in the document. `row` has its first
+/// bytes and `more` its last, `head` and `tail` its first and last eight, or all of
+/// a shorter one. `key` is its size, and more for the name of an attribute or
+/// instruction. Names that only the general parser has met have none. While the
+/// stamp is the parser's, its binding and charge still hold.
+/// `skip` has the bits of a row past a name that fits in one, or one bit past any row.
+/// `local` is one bit that depends on what follows the prefix of an attribute's
+/// name. An attribute without a prefix has none, and no namespace.
+type Interned {
+    row: Simd[u8, 16],
+    more: Simd[u8, 16],
+    head: u64,
+    tail: u64,
+    key: u64,
+    skip: u64,
+    stamp: u64,
+    cost: u64,
+    local: u64
+}
+
+/// Where a name was met last. `used` is the number of the last tag whose attributes
+/// had it when they were compared. `follow` is a guess: the name of the tag that came
+/// after the last of this name. That one has `count` attributes from `first`, which
+/// `cost` so much and are known to differ while the stamp is the parser's.
+type Met {
+    used: u64,
+    stamp: u64,
+    cost: u64,
+    count: u64,
+    first: u32,
+    follow: u32
+}
+
+fn never_met() -> Met {
+    Met(used: 0, stamp: UNKNOWN, cost: 0, count: 0, first: NOWHERE, follow: 0)
+}
+
+/// A text, or the value of an attribute, that may not read as it stands.
+type Rough {
+    index: u32,
+    value: bool
+}
+
+const ATTRIBUTE: u64 = 32
+
+/// How many places of the table of names one may be in.
+const PROBES: u64 = 8
 
 /// The scan stops this far before the end, so it can read whole rows anywhere.
-const SCAN_MARGIN: u64 = 80
+const SCAN_MARGIN: u64 = 128
+
+/// Where a scan is. `at` is where the next node starts. `extra` is what the nodes
+/// cost beyond their bytes, at least. So many of the `attributes` and the `rough`
+/// are of whole nodes. `tag` is the name of the last tag. `open`
+/// has `depth` elements, and had `lowest` at least, and `parent` is the row of the
+/// last of them.
+///
+/// `tags` numbers the tags whose attributes were compared. In the last of them,
+/// `pairs` counts what comparing the names costs that have one of the `sizes` met
+/// before, `wide` those with a prefix, and `locals` has one bit for each of these.
+type Cursor {
+    at: u64,
+    extra: u64,
+    attributes: u64,
+    rough: u64,
+    tag: u64,
+    depth: u64,
+    lowest: u64,
+    held: Open,
+    stamp: u64,
+    max_depth: u64,
+    max_attributes: u64,
+    tags: u64,
+    pairs: u64,
+    sizes: u64,
+    wide: u64,
+    locals: u64
+}
+
+/// Why a scan stopped: at a node that is uncommon, at a name it does not know, or
+/// for want of room.
+type Halt = Uncommon | Unknown | Full
 
 /// Give the general parser the elements the scan has opened since it last ran.
+/// It ran no declaration since, so what is declared now held for all of them.
 fn restack(mut p: Parser, d: Draft) -> Result[(), Error] {
     while list.len(p.stack) < list.len(d.open) {
         let element = d.open[list.len(p.stack)]
+        let name = d.rows[int.widen(element.row)].name
         reserve(mut p.stack, 1)?
         list.push(
             mut p.stack,
-            Frame(name: rc.share(d.kept[element.name]), scope: element.scope, id: UNKNOWN),
+            Frame(
+                name: rc.share(d.kept[int.widen(name)]),
+                scope: list.len(p.bindings),
+                id: UNKNOWN,
+            ),
         )
     }
     Ok(())
 }
 
-/// Add nodes until one is uncommon or the end is near.
-fn scan_nodes(mut p: Parser, mut d: Draft) {
+/// Add nodes until one is uncommon or the end is near. False when the steps ran
+/// out or the document is refused, which leaves the parser of no use.
+fn scan_nodes(mut p: Parser, mut d: Draft) -> bool {
     let InRoot = p.phase else {
-        return
-    }
-    if p.empty_end || list.len(p.input) < SCAN_MARGIN {
-        return
-    }
-    let last = list.len(p.input) - SCAN_MARGIN
-    while p.at <= last {
-        if list.len(d.rows) == list.capacity(d.rows) {
-            if let Error(_) = list.try_reserve(mut d.rows, 1) {
-                return
-            }
-        }
-        if 2 * d.interned >= list.len(d.names) && !intern_room(mut d) {
-            return
-        }
-        let at = p.at
-        let pair: u16 = list.word_le(p.input, at)
-        let read = if pair == 0x2f3c {
-            scan_end(mut p, mut d)
-        } else if pair & 0xff != 0x3c {
-            scan_text(mut p, mut d)
-        } else if pair == 0x213c {
-            scan_marked(mut p, mut d)
-        } else if pair == 0x3f3c {
-            scan_instruction(mut p, mut d)
-        } else {
-            scan_start(mut p, mut d)
-        }
-        if !read {
-            return
-        }
-    }
-}
-
-fn scan_end(mut p: Parser, mut d: Draft) -> bool {
-    let depth = list.len(d.open)
-    if depth < 2 {
-        return false
-    }
-    let element = d.open[depth - 1]
-    let size = element.size
-    let from = p.at + 2
-    let cost = 2 * size + 4
-    let mask = (1u64 << size) - 1
-    let opened: Simd[u8, 32] = list.lanes(p.input, element.from)
-    let closed: Simd[u8, 32] = list.lanes(p.input, from)
-    if size == 0
-        || p.input[from + size] != b'>'
-        || simd.bitmask(simd.eq(opened, closed)) & mask != mask
-        || cost > p.steps {
-        return false
-    }
-    p.steps -= cost
-    p.at = from + size + 1
-    leave(mut p, element.scope)
-    if list.len(p.stack) == depth {
-        let _ = list.pop(mut p.stack)
-    }
-    ascend(mut d)
-    true
-}
-
-fn scan_text(mut p: Parser, mut d: Draft) -> bool {
-    let start = p.at
-    let size = list.len(p.input)
-    let row: Simd[u8, 32] = list.lanes(p.input, start)
-    let stops = text_stops(row)
-    let mut stop = start + int.widen(int.trailing_zeros(stops | 0x100000000))
-    if p.input[stop] != b'<' {
-        stop = plain_end(p.input, stop, size, false)
-    }
-    if stop == size || stop - start > p.steps {
-        return false
-    }
-    if p.input[stop] == b'<' {
-        p.steps -= stop - start
-        p.at = stop
-        add_row(mut d, Characters, NOWHERE, int.truncate(start), int.truncate(stop))
         return true
     }
-    let from = list.len(d.side)
-    let Some(end) = scan_decoded(p.input, stop, start, mut d) else {
-        list.truncate(mut d.side, from)
-        return false
+    if p.empty_end || p.at < 8 || list.len(p.input) - p.at < SCAN_MARGIN || !name_room(mut d) {
+        return true
     }
-    if end - start > p.steps {
-        list.truncate(mut d.side, from)
-        return false
-    }
-    p.steps -= end - start
-    p.at = end
-    let to = side_at(d)
-    add_row(mut d, Characters, NOWHERE, int.truncate(d.base + from), to)
-    true
-}
-
-/// Append text with references or carriage returns to the side, given the
-/// first of them. The position of the `<` after it.
-fn scan_decoded(input: Bytes, first: u64, start: u64, mut d: Draft) -> Option[u64] {
-    let size = list.len(input)
-    let mut from = start
-    let mut stop = first
+    let mut c = Cursor(
+        at: p.at,
+        extra: 0,
+        attributes: list.len(d.attributes),
+        rough: list.len(d.rough),
+        tag: 0,
+        depth: list.len(d.open),
+        lowest: list.len(d.open),
+        held: d.open[list.len(d.open) - 1],
+        stamp: p.stamp,
+        max_depth: p.limits.max_depth,
+        max_attributes: p.limits.max_attributes,
+        tags: d.tags,
+        pairs: 0,
+        sizes: 0,
+        wide: 0,
+        locals: 0,
+    )
+    let mut met = NO_BINDING
     loop {
-        if stop == size || result.is_err(side_room(mut d, stop - from + 4)) {
-            return None
+        c.depth = list.len(d.open)
+        let halt = scan_run(
+            p.input,
+            mut c,
+            d.homes,
+            d.names,
+            mut d.met,
+            mut d.rows,
+            mut d.attributes,
+            mut d.open,
+            mut d.rough,
+        )
+        d.parent = c.held.row
+        list.truncate(mut d.attributes, c.attributes)
+        list.truncate(mut d.rough, c.rough)
+        match halt {
+            Uncommon => {
+                if !scan_literal(p, mut d, mut c) {
+                    break
+                }
+            },
+            Unknown => {
+                if met == c.at || !scan_names(p, mut d, c.at + 1) {
+                    break
+                }
+                met = c.at
+            },
+            Full => {
+                if !scan_room(mut d, c.at) {
+                    break
+                }
+            },
         }
-        put_range(mut d.side, input, from, stop - from)
-        let byte = input[stop]
-        if byte == b'<' {
-            return Some(stop)
+    }
+    d.tags = c.tags
+    list.truncate(mut p.stack, c.lowest)
+    // An end tag costs its size once more at most, for comparing the name.
+    let cost = 2 * (c.at - p.at) + c.extra
+    if cost > p.steps {
+        return false
+    }
+    p.steps -= cost
+    p.at = c.at
+    true
+}
+
+/// Add common nodes. Nothing in here calls or allocates, so that values stay in
+/// registers: what needs more is a reason to stop. Rows are short, for the names
+/// and texts that are, and loops start only where a first look was not enough.
+/// One turn reads a start tag, a text and an end tag, or those of them that are
+/// there. The innermost element is `held` here until it has an element of its own.
+fn scan_run(
+    whole: Bytes,
+    mut c: Cursor,
+    table: List[u32],
+    known: List[Interned],
+    mut met: List[Met],
+    mut rows: List[Row],
+    mut attributes: List[AttributeRow],
+    mut open: List[Open],
+    mut rough: List[Rough],
+) -> Halt noalloc {
+    let input = list.slice(whole, 0, list.len(whole))
+    let homes = list.slice(table, 0, list.len(table))
+    let names = list.slice(known, 0, list.len(known))
+    let last = list.len(input) - SCAN_MARGIN
+    let places = list.len(homes) - 1
+    let mut row_count = list.len(rows)
+    c.held = open[c.depth - 1]
+    let mut held = false
+    let mut at = c.at
+    let mut halt: Halt = Uncommon
+    // There is always room to open the element that is held.
+    if list.capacity(open) == c.depth {
+        return Full
+    }
+    while at <= last {
+        if input[at] == b'<' && input[at + 1] != b'/' {
+            let start = at + 1
+            if held {
+                let _ = list.push_within(
+                    mut open,
+                    c.held,
+                )
+                c.depth += 1
+                held = false
+                if list.capacity(open) == c.depth {
+                    halt = Full
+                    break
+                }
+            }
+            let row: Simd[u8, 16] = list.lanes(input, start)
+            let mut id: u64 = int.widen(met[c.tag].follow)
+            let mut size = names[id].key
+            if simd.bitmask(simd.eq(row, names[id].row)) | names[id].skip != 0xffff
+                || !ends_name(input[start + size]) {
+                let ends = simd.bitmask(
+                    simd.lt(row, simd.splat(b'!'))
+                        | simd.eq(row, simd.splat(b'>'))
+                        | simd.eq(row, simd.splat(b'/')),
+                )
+                size = int.widen(int.trailing_zeros(ends | 0x10000))
+                if ends == 0 {
+                    size = long_name(list.lanes(input, start + 16), b'>')
+                }
+                let head: u64 = list.word_le(input, start)
+                let tail: u64 = list.word_le(input, start + size - 8)
+                let first_word = head << beyond(size)
+                let last_word = tail >> beyond(size)
+                let mut place = name_home(first_word, last_word, size) & places
+                let mut number = homes[place]
+                while number != 0 {
+                    id = int.widen(number - 1)
+                    if names[id].head == first_word
+                        && names[id].tail == last_word
+                        && names[id].key == size
+                        && (
+                            size <= 16
+                                || simd.bitmask(
+                                    simd.eq(row, names[id].row)
+                                        & simd.eq(
+                                            list.lanes(input, start + size - 16),
+                                            names[id].more,
+                                        ),
+                                )
+                                    == 0xffff
+                        ) {
+                        break
+                    }
+                    place = (place + 1) & places
+                    number = homes[place]
+                }
+                if number == 0 {
+                    if input[start] != b'!' && input[start] != b'?' {
+                        halt = Unknown
+                    }
+                    break
+                }
+                met[c.tag].follow = int.truncate(id)
+            }
+            if names[id].stamp != c.stamp {
+                halt = Unknown
+                break
+            }
+            if c.depth >= c.max_depth {
+                break
+            }
+            c.tag = id
+            let first = c.attributes
+            let mut count = first
+            let mut next = start + size
+            let mut empty = false
+            let mut cost = 0u64
+            if input[next] == b'>' {
+                next += 1
+            } else {
+                let like: u64 = int.widen(met[id].first)
+                let mut alike = met[id].stamp == c.stamp
+                let mut whole = false
+                while next <= last {
+                    let joint: u16 = list.word_le(input, next)
+                    if joint & 0xff == 0x20 && joint > 0x3eff {
+                        next += 1
+                    } else {
+                        let blank = next
+                        while next <= last && quick_space(input[next]) {
+                            next += 1
+                        }
+                        let byte = input[next]
+                        if byte == b'>' {
+                            next += 1
+                            whole = true
+                            break
+                        }
+                        if byte == b'/' {
+                            next += 2
+                            empty = true
+                            whole = input[next - 1] == b'>'
+                            break
+                        }
+                        if blank == next || next > last {
+                            break
+                        }
+                    }
+                    let before = count - first
+                    if before >= c.max_attributes {
+                        break
+                    }
+                    let row: Simd[u8, 16] = list.lanes(input, next)
+                    // The name is likely that of the last such tag in the same place.
+                    let mut name = 0u64
+                    if like + before < count {
+                        name = int.widen(attributes[like + before].name)
+                    }
+                    let mut size = names[name].key ^ ATTRIBUTE
+                    let mut joint: u16 = list.word_le(input, next + size)
+                    if simd.bitmask(simd.eq(row, names[name].row)) | names[name].skip != 0xffff
+                        || joint & 0xff != 0x3d {
+                        let ends = simd.bitmask(
+                            simd.lt(row, simd.splat(b'!')) | simd.eq(row, simd.splat(b'=')),
+                        )
+                        size = int.widen(int.trailing_zeros(ends | 0x10000))
+                        if ends == 0 {
+                            size = long_name(list.lanes(input, next + 16), b'=')
+                        }
+                        let head: u64 = list.word_le(input, next)
+                        let tail: u64 = list.word_le(input, next + size - 8)
+                        let first_word = head << beyond(size)
+                        let last_word = tail >> beyond(size)
+                        let key = size + ATTRIBUTE
+                        let mut place = name_home(first_word, last_word, key) & places
+                        let mut number = homes[place]
+                        while number != 0 {
+                            name = int.widen(number - 1)
+                            if names[name].head == first_word
+                                && names[name].tail == last_word
+                                && names[name].key == key
+                                && (
+                                    size <= 16
+                                        || simd.bitmask(
+                                            simd.eq(row, names[name].row)
+                                                & simd.eq(
+                                                    list.lanes(input, next + size - 16),
+                                                    names[name].more,
+                                                ),
+                                        )
+                                            == 0xffff
+                                ) {
+                                break
+                            }
+                            place = (place + 1) & places
+                            number = homes[place]
+                        }
+                        if number == 0 {
+                            halt = Unknown
+                            break
+                        }
+                        joint = list.word_le(input, next + size)
+                        alike = false
+                    }
+                    next += size
+                    let mut mark = b'"'
+                    if joint != 0x223d {
+                        while next <= last && quick_space(input[next]) {
+                            next += 1
+                        }
+                        if input[next] != b'=' {
+                            break
+                        }
+                        while next < last && quick_space(input[next + 1]) {
+                            next += 1
+                        }
+                        mark = input[next + 1]
+                        if mark != b'"' && mark != b'\'' {
+                            break
+                        }
+                    }
+                    let value = next + 2
+                    let row: Simd[u8, 16] = list.lanes(input, value)
+                    let plain = plain_short(row, IN_VALUE)
+                    next = value + int.widen(int.trailing_zeros(plain + 1))
+                    if input[next] != mark {
+                        let marks: Simd[u8, 32] = simd.splat(mark)
+                        let mut stops = 0u64
+                        while next <= last {
+                            let row: Simd[u8, 32] = list.lanes(input, next)
+                            let ends = simd.bitmask(simd.eq(row, marks))
+                            let odd = plain_bytes(row, IN_VALUE) ^ 0xffffffff
+                            if ends != 0 {
+                                stops |= odd & (ends ^ int.wrapping_sub(ends, 1)) >> 1
+                                next += int.widen(int.trailing_zeros(ends))
+                                break
+                            }
+                            stops |= odd
+                            next += 32
+                        }
+                        if next > last {
+                            break
+                        }
+                        if stops != 0 {
+                            if !list.push_within(
+                                mut rough,
+                                Rough(index: int.truncate(count), value: true),
+                            ) {
+                                halt = Full
+                                break
+                            }
+                        }
+                    }
+                    let read = AttributeRow(
+                        name: int.truncate(name),
+                        from: int.truncate(value),
+                        to: int.truncate(next),
+                    )
+                    if !list.push_within(mut attributes, read) {
+                        halt = Full
+                        break
+                    }
+                    count += 1
+                    next += 1
+                }
+                if !whole {
+                    break
+                }
+                let many = count - first
+                cost = met[id].cost
+                if !alike || many != met[id].count {
+                    // Not the names of the last such tag, so compare them.
+                    c.tags += 1
+                    c.pairs = 0
+                    c.sizes = 0
+                    c.wide = 0
+                    c.locals = 0
+                    cost = 0
+                    let mut compared = 0u64
+                    while compared < many {
+                        let name: u64 = int.widen(attributes[first + compared].name)
+                        if met[name].used == c.tags {
+                            break
+                        }
+                        met[name].used = c.tags
+                        let size = names[name].key ^ ATTRIBUTE
+                        let local = names[name].local
+                        if local != 0 {
+                            if names[name].stamp != c.stamp {
+                                halt = Unknown
+                                break
+                            }
+                            if c.locals & local != 0 {
+                                break
+                            }
+                            c.locals |= local
+                            c.wide += 2 * size + 1
+                            cost += names[name].cost
+                        }
+                        c.pairs += (c.sizes >> size & 1) * size * compared
+                        c.sizes |= 1u64 << size
+                        compared += 1
+                    }
+                    if compared < many {
+                        break
+                    }
+                    cost += 2 * c.pairs + (c.wide + many) * many
+                }
+            }
+            let tag = Row(
+                kind: Tag,
+                name: int.truncate(id),
+                parent: c.held.row,
+                end: int.truncate(row_count + 1),
+                from: int.truncate(first),
+                to: int.truncate(count),
+            )
+            if !list.push_within(mut rows, tag) {
+                halt = Full
+                break
+            }
+            if !empty {
+                c.held = Open(
+                    row: int.truncate(row_count),
+                    from: int.truncate(start),
+                    size: int.truncate(size),
+                )
+                held = true
+            }
+            row_count += 1
+            c.extra += names[id].cost + cost
+            if count != first {
+                met[id].stamp = c.stamp
+                met[id].cost = cost
+                met[id].count = count - first
+                met[id].first = int.truncate(first)
+                c.attributes = count
+                c.rough = list.len(rough)
+            }
+            at = next
         }
+        if input[at] != b'<' {
+            let row: Simd[u8, 16] = list.lanes(input, at)
+            let plain = plain_short(row, IN_TEXT)
+            let mut stop = at + int.widen(int.trailing_zeros(plain + 1))
+            if input[stop] != b'<' {
+                let marks: Simd[u8, 32] = simd.splat(b'<')
+                let mut stops = 0u64
+                while stop <= last {
+                    let row: Simd[u8, 32] = list.lanes(input, stop)
+                    let ends = simd.bitmask(simd.eq(row, marks))
+                    let odd = plain_bytes(row, IN_TEXT) ^ 0xffffffff
+                    if ends != 0 {
+                        stops |= odd & (ends ^ int.wrapping_sub(ends, 1)) >> 1
+                        stop += int.widen(int.trailing_zeros(ends))
+                        break
+                    }
+                    stops |= odd
+                    stop += 32
+                }
+                if stop > last {
+                    break
+                }
+                if stops != 0 {
+                    let entry = Rough(index: int.truncate(row_count), value: false)
+                    if list.capacity(rows) == row_count || !list.push_within(mut rough, entry) {
+                        halt = Full
+                        break
+                    }
+                    c.rough += 1
+                }
+            }
+            let text = Row(
+                kind: Characters,
+                name: NOWHERE,
+                parent: c.held.row,
+                end: int.truncate(row_count + 1),
+                from: int.truncate(at),
+                to: int.truncate(stop),
+            )
+            if !list.push_within(mut rows, text) {
+                halt = Full
+                break
+            }
+            row_count += 1
+            at = stop
+        }
+        if input[at + 1] == b'/' {
+            // The size is zero, too, where only the general parser may close.
+            let opened_at: u64 = int.widen(c.held.from)
+            let opened_size: u64 = int.widen(c.held.size)
+            let close = at + 2 + opened_size
+            if opened_size == 0 || input[close] != b'>' {
+                break
+            }
+            let opened: Simd[u8, 16] = list.lanes(input, opened_at)
+            let closed: Simd[u8, 16] = list.lanes(input, at + 2)
+            let same = simd.bitmask(simd.eq(opened, closed)) | (0xffffffff << opened_size)
+            if same & 0xffff != 0xffff {
+                break
+            }
+            if opened_size > 16 {
+                let opened: Simd[u8, 16] = list.lanes(input, opened_at + opened_size - 16)
+                let closed: Simd[u8, 16] = list.lanes(input, close - 16)
+                if simd.bitmask(simd.eq(opened, closed)) != 0xffff {
+                    break
+                }
+            }
+            rows[int.widen(c.held.row)].end = int.truncate(row_count)
+            if held {
+                held = false
+            } else {
+                let _ = list.pop(mut open)
+                c.depth -= 1
+                if c.depth < c.lowest {
+                    c.lowest = c.depth
+                }
+            }
+            at = close + 1
+            c.held = open[c.depth - 1]
+        }
+    }
+    if held {
+        let _ = list.push_within(
+            mut open,
+            c.held,
+        )
+    }
+    c.at = at
+    halt
+}
+
+/// How many bits of eight bytes a shorter name leaves.
+fn beyond(size: u64) -> u64 noalloc {
+    let left = int.wrapping_sub(8, size)
+    int.wrapping_mul(left, 8) & 63 & int.wrapping_sub(left >> 63, 1)
+}
+
+/// Whether the name of a tag ends at a byte.
+fn ends_name(byte: u8) -> bool noalloc {
+    byte == b'>' || byte <= b' ' || byte == b'/'
+}
+
+/// The size of a name from the bytes after its first sixteen, or 32 for more than
+/// any name in the table has.
+fn long_name(row: Simd[u8, 16], end: u8) -> u64 noalloc {
+    let space: Simd[u8, 16] = simd.splat(b'!')
+    let slash: Simd[u8, 16] = simd.splat(b'/')
+    let mark: Simd[u8, 16] = simd.splat(end)
+    let ends = simd.bitmask(simd.lt(row, space) | simd.eq(row, slash) | simd.eq(row, mark))
+    16 + int.widen(int.trailing_zeros(ends | 0x10000))
+}
+
+/// Make room for more nodes, for as many as the input so far would lead to.
+fn scan_room(mut d: Draft, at: u64) -> bool {
+    result.is_ok(list.try_reserve(mut d.open, 2))
+        && scan_reserve(mut d.rows, d.base, at)
+        && scan_reserve(mut d.attributes, d.base, at)
+        && scan_reserve(mut d.rough, d.base, at)
+}
+
+fn scan_reserve[T: plain](mut xs: List[T], size: u64, at: u64) -> bool {
+    let count = list.len(xs)
+    if list.capacity(xs) - count > 16 {
+        return true
+    }
+    let expected = count * size / (at + 1)
+    let more = order.max(count / 2, int.saturating_sub(expected + expected / 16, count)) + 64
+    result.is_ok(list.try_reserve(mut xs, order.min(more, 4 * count + 64)))
+}
+
+/// Read the texts and values that may not read as they stand. What differs goes to
+/// the side. False refuses one, or there is no room.
+fn settle_rough(input: Bytes, mut d: Draft) -> bool {
+    // What a text reads as is never longer than what it stands as.
+    let mut size = 32u64
+    for rough in d.rough {
+        let at: u64 = int.widen(rough.index)
+        size += int.widen(
+            if rough.value {
+                d.attributes[at].to - d.attributes[at].from
+            } else {
+                d.rows[at].to - d.rows[at].from
+            },
+        )
+    }
+    let mut to = list.len(d.side)
+    if d.base + to + size >= int.widen(NOWHERE) || result.is_err(list.try_reserve(mut d.side, size)) {
+        return false
+    }
+    let _ = list.fill_within(mut d.side, size, 0)
+    for i in 0 .. list.len(d.rough) {
+        let rough = d.rough[i]
+        let at: u64 = int.widen(rough.index)
+        // The other kind of quote stands for itself in a value.
+        let (from, end, kind) = if rough.value {
+            (d.attributes[at].from, d.attributes[at].to, IN_VALUE & (0xff ^ QUOTES))
+        } else {
+            (d.rows[at].from, d.rows[at].to, IN_TEXT)
+        }
+        let after = decode(input, int.widen(from), int.widen(end), kind, mut d.side, to)
+        if after == UNKNOWN {
+            return false
+        }
+        if after == to {
+            continue
+        }
+        let (from, end): (u32, u32) = (int.truncate(d.base + to), int.truncate(d.base + after))
+        if rough.value {
+            d.attributes[at].from = from
+            d.attributes[at].to = end
+        } else {
+            d.rows[at].from = from
+            d.rows[at].to = end
+        }
+        to = after
+    }
+    list.truncate(mut d.side, to)
+    true
+}
+
+/// Write a range as XML reads it to a place in an output, from which on there is
+/// room for the range and 32 bytes more. The input goes on for a row after it,
+/// which starts with a byte no reference has. The
+/// end of what was written, which is the place itself if the range reads as it
+/// stands, or UNKNOWN to refuse it.
+fn decode(input: Bytes, from: u64, end: u64, kind: u8, mut out: Bytes, place: u64) -> u64 {
+    let mut at = from
+    let mut to = place
+    let mut same = true
+    loop {
+        let row: Simd[u8, 32] = list.lanes(input, at)
+        list.set_lanes(mut out, to, row)
+        let plain = plain_bytes(row, kind)
+        if plain == 0xffffffff && end - at > 32 {
+            at += 32
+            to += 32
+            continue
+        }
+        let size = order.min(int.widen(int.trailing_zeros(plain + 1)), end - at)
+        at += size
+        to += size
+        if at == end {
+            return if same {
+                place
+            } else {
+                to
+            }
+        }
+        let byte = input[at]
         if byte == b'&' {
-            let (cp, after) = quick_reference(input, stop + 1, size)?
-            if result.is_err(append_scalar(mut d.side, cp)) {
-                return None
+            same = false
+            let named = quick_named(list.word_le(input, at + 1))
+            if named != 0 {
+                out[to] = int.truncate(named >> 8)
+                to += 1
+                at += 1 + (named & 0xff)
+                continue
             }
-            from = after
-        } else if byte == b'\r' {
-            list.push(mut d.side, b'\n')
-            from = stop + 1
-            if from < size && input[from] == b'\n' {
-                from += 1
+            let Some((cp, after)) = quick_reference(input, at + 1, end) else {
+                return UNKNOWN
             }
+            list.set_word_le(mut out, to, utf8_word(cp))
+            to += utf8_width(cp)
+            at = after
+        } else if byte == b'\r' || byte == b'\n' || byte == b'\t' {
+            out[to] = if kind == IN_TEXT {
+                b'\n'
+            } else {
+                b' '
+            }
+            to += 1
+            at += 1
+            if byte == b'\r' && at < end && input[at] == b'\n' {
+                at += 1
+            }
+            same = false
+        } else if harmless(input, at) {
+            // The row had it already.
+            to += 1
+            at += 1
         } else {
+            return UNKNOWN
+        }
+    }
+}
+
+/// Where the token that ends a literal starts, if what stands before it reads
+/// as it is. The token is two or three bytes, given as a little-endian word.
+fn literal_run(input: Bytes, from: u64, token: u32) -> Option[u64] {
+    let first: Simd[u8, 32] = simd.splat(int.truncate(token))
+    let second: Simd[u8, 32] = simd.splat(int.truncate(token >> 8))
+    let third: Simd[u8, 32] = simd.splat(int.truncate(token >> 16))
+    // Two hyphens may only stand at the end, so the third byte is looked at later.
+    let any: Simd[u8, 32] = simd.splat(
+        if token == 0x3e5d5d {
+            0
+        } else {
+            0xff
+        },
+    )
+    let mut at = from
+    while list.len(input) - at >= 34 {
+        let row: Simd[u8, 32] = list.lanes(input, at)
+        let ends = simd.bitmask(
+            simd.eq(row, first)
+                & simd.eq(list.lanes(input, at + 1), second)
+                & (simd.eq(list.lanes(input, at + 2), third) | any),
+        )
+        let odd = plain_bytes(row, IN_LITERAL) ^ 0xffffffff
+        if ends | odd == 0 {
+            at += 32
+            continue
+        }
+        let stop: u64 = int.widen(int.trailing_zeros(ends | odd))
+        at += stop
+        if ends >> stop & 1 != 0 {
+            return if token == 0x3e2d2d && input[at + 2] != b'>' {
+                None
+            } else {
+                Some(at)
+            }
+        }
+        if !harmless(input, at) {
             return None
         }
-        stop = plain_end(input, from, size, false)
+        at += 1
     }
+    None
 }
 
-/// A comment or CDATA section that reads as it stands.
-fn scan_marked(mut p: Parser, mut d: Draft) -> bool {
-    let start = p.at
-    let comment = starts(p, b"<!--")
-    if !comment && !starts(p, b"<![CDATA[") {
+/// Add a comment, CDATA section or processing instruction that reads as it stands.
+fn scan_literal(p: Parser, mut d: Draft, mut c: Cursor) -> bool {
+    let size = list.len(p.input)
+    let start = c.at
+    if size - start < SCAN_MARGIN || !scan_room(mut d, start) {
         return false
     }
-    let from = start
-        + if comment {
-            4
-        } else {
-            9
+    let opening: u64 = list.word_le(p.input, start)
+    let mut from = start + 4
+    let mut token = 0x3e2d2du32
+    let mut kind: NodeKind = Remark
+    let mut name = NOWHERE
+    if opening & 0xffff == 0x3f3c {
+        let Some((colon, to)) = quick_name(p.input, start + 2, p.limits.max_name_bytes) else {
+            return false
         }
-    let mark: Bytes = if comment {
-        b"-->"
-    } else {
-        b"]]>"
-    }
-    let Some(end) = literal_end(p, from, mark, comment) else {
+        if colon != to || ascii_equal(list.slice(p.input, start + 2, to), b"xml") {
+            return false
+        }
+        from = quick_skip(p.input, to)
+        if from == to && p.input[from] != b'?' {
+            return false
+        }
+        let id = intern(p, mut d, start + 2, colon, to, true)
+        if id == UNKNOWN {
+            return false
+        }
+        token = 0x3e3f
+        kind = InstructionNode
+        name = int.truncate(id)
+    } else if opening == 0x41544144435b213c && p.input[start + 8] == b'[' {
+        from = start + 9
+        token = 0x3e5d5d
+        kind = Characters
+    } else if opening & 0xffffffff != 0x2d2d213c {
         return false
     }
-    let cost = end + 3 - start
-    if cost > p.steps || plain_end(p.input, from, end, true) != end {
+    let Some(end) = literal_run(p.input, from, token) else {
         return false
     }
-    p.steps -= cost
-    p.at = end + 3
-    let kind: NodeKind = if comment {
-        Remark
+    add_row(mut d, kind, name, int.truncate(from), int.truncate(end))
+    c.at = if token == 0x3e3f {
+        end + 2
     } else {
-        Characters
+        end + 3
     }
-    add_row(mut d, kind, NOWHERE, int.truncate(from), int.truncate(end))
     true
 }
 
-/// A processing instruction whose data reads as it stands.
-fn scan_instruction(mut p: Parser, mut d: Draft) -> bool {
-    let start = p.at
-    let Some((colon, to)) = quick_name(p.input, start + 2, p.limits.max_name_bytes) else {
-        return false
+/// Learn the names of a tag from its first byte on, until one is uncommon.
+fn scan_names(p: Parser, mut d: Draft, start: u64) -> bool {
+    let size = list.len(p.input)
+    let mut from = start
+    while let Some((colon, to)) = quick_name(p.input, from, p.limits.max_name_bytes) {
+        let attribute = from != start
+        if attribute && to - from == 5 && list.slice(p.input, from, to) == b"xmlns" {
+            return false
+        }
+        if intern(p, mut d, from, colon, to, attribute) == UNKNOWN {
+            return false
+        }
+        let mut at = quick_skip(p.input, to)
+        if attribute {
+            if at >= size || p.input[at] != b'=' {
+                return true
+            }
+            at = quick_skip(p.input, at + 1)
+            if at >= size || (p.input[at] != b'"' && p.input[at] != b'\'') {
+                return true
+            }
+            let Some(close) = list.find_byte(p.input, at + 1, size, p.input[at]) else {
+                return true
+            }
+            at = quick_skip(p.input, close + 1)
+        }
+        from = at
     }
-    if colon != to || ascii_equal(list.slice(p.input, start + 2, to), b"xml") {
-        return false
-    }
-    let from = quick_skip(p.input, to)
-    let Some(end) = literal_end(p, from, b"?>", false) else {
-        return false
-    }
-    let cost = end + 2 - start
-    if (from == to && end != to) || cost > p.steps || plain_end(p.input, from, end, true) != end {
-        return false
-    }
-    let slot = intern(p, mut d, start + 2, colon, to, true)
-    if slot == UNKNOWN {
-        return false
-    }
-    p.steps -= cost
-    p.at = end + 2
-    let id = d.names[slot].id
-    add_row(mut d, InstructionNode, id, int.truncate(from), int.truncate(end))
-    true
+    from != start
 }
 
 fn quick_skip(input: Bytes, from: u64) -> u64 {
@@ -259,516 +896,163 @@ fn quick_skip(input: Bytes, from: u64) -> u64 {
     at
 }
 
-fn scan_start(mut p: Parser, mut d: Draft) -> bool {
-    let start = p.at
-    let depth = list.len(d.open)
-    if depth >= p.limits.max_depth {
+/// Make room for one more name, and for its number in the table.
+fn name_room(mut d: Draft) -> bool {
+    // The general parser numbers names by itself.
+    let count = list.len(d.kept)
+    let more = count + 1 - list.len(d.names)
+    if result.is_err(list.try_reserve(mut d.names, more))
+        || result.is_err(list.try_reserve(mut d.met, more)) {
         return false
     }
-    let before: u64 = int.widen(d.tag)
-    let mut slot = UNKNOWN
-    let mut to = 0u64
-    if before < list.len(d.names) {
-        let guess = d.names[before].tag
-        if guessed(p, d, guess, start + 1) {
-            to = start + 1 + (d.names[int.widen(guess)].key >> 1)
-            if p.input[to] == b'>' || p.input[to] == b' ' {
-                slot = int.widen(guess)
-            }
-        }
+    while list.len(d.names) < count {
+        list.push(mut d.names, unknown_name())
+        list.push(mut d.met, never_met())
     }
-    if slot == UNKNOWN {
-        let Some((colon, end)) = quick_name(p.input, start + 1, p.limits.max_name_bytes) else {
-            return false
-        }
-        to = end
-        slot = intern(p, mut d, start + 1, colon, to, false)
-        if slot == UNKNOWN {
-            return false
-        }
-        if before < list.len(d.names) {
-            d.names[before].tag = int.truncate(slot)
-        }
-    }
-    d.tag = int.truncate(slot)
-    let id = d.names[slot].id
-    let mut cost = d.names[slot].cost
-    let first = list.len(d.attributes)
-    let mut at = to
-    let mut empty = false
-    if p.input[at] == b'>' {
-        at += 1
-    } else {
-        let decoded = list.len(d.side)
-        let Some((after, single)) = scan_attributes(p, mut d, slot, to, mut cost) else {
-            list.truncate(mut d.attributes, first)
-            list.truncate(mut d.side, decoded)
-            return false
-        }
-        at = after
-        empty = single
-    }
-    cost += at - start
-    if cost > p.steps {
-        return false
-    }
-    if list.len(d.open) == list.capacity(d.open) {
-        if let Error(_) = list.try_reserve(mut d.open, 1) {
-            return false
-        }
-    }
-    p.steps -= cost
-    p.at = at
-    let end: u32 = int.truncate(list.len(d.attributes))
-    add_row(mut d, Tag, id, int.truncate(first), end)
-    if !empty {
-        let size = to - start - 1
-        if !scan_leaf(mut p, mut d, start + 1, size) {
-            let element = Open(
-                name: int.widen(id),
-                scope: list.len(p.bindings),
-                from: start + 1,
-                size: size,
-            )
-            descend(mut d, element)
-        }
-    }
-    true
-}
-
-/// Read the plain text and end tag of the element whose row is the last, if
-/// they follow at once. It then never becomes the open element. The name
-/// stands at `from`.
-fn scan_leaf(mut p: Parser, mut d: Draft, from: u64, size: u64) -> bool {
-    let start = p.at
-    let total = list.len(p.input)
-    if list.is_empty(d.open)
-        || total - start < SCAN_MARGIN
-        || list.len(d.rows) == list.capacity(d.rows) {
-        return false
-    }
-    let row: Simd[u8, 32] = list.lanes(p.input, start)
-    let stops = text_stops(row)
-    let mut stop = start + int.widen(int.trailing_zeros(stops | 0x100000000))
-    if stops == 0 {
-        stop = plain_end(p.input, stop, total, false)
-    }
-    if total - stop < SCAN_MARGIN {
-        return false
-    }
-    let mark: u16 = list.word_le(p.input, stop)
-    let cost = stop - start + 2 * size + 4
-    let mask = (1u64 << size) - 1
-    let opened: Simd[u8, 32] = list.lanes(p.input, from)
-    let closed: Simd[u8, 32] = list.lanes(p.input, stop + 2)
-    if mark != 0x2f3c
-        || p.input[stop + 2 + size] != b'>'
-        || simd.bitmask(simd.eq(opened, closed)) & mask != mask
-        || cost > p.steps {
-        return false
-    }
-    p.steps -= cost
-    p.at = stop + size + 3
-    if stop != start {
-        let element = d.last
-        list.push(
-            mut d.rows,
-            Row(
-                kind: Characters,
-                name: NOWHERE,
-                parent: element,
-                next: NOWHERE,
-                from: int.truncate(start),
-                to: int.truncate(stop),
-            ),
-        )
-    }
-    true
-}
-
-/// Add the attributes that follow the name of the tag in a slot. The end of the
-/// tag, and whether it is an empty element.
-fn scan_attributes(
-    p: Parser,
-    mut d: Draft,
-    tag: u64,
-    from: u64,
-    mut cost: u64,
-) -> Option[(u64, bool)] {
-    let size = list.len(p.input)
-    let mut at = from
-    let mut empty = false
-    let mut prefixed = false
-    let mut pairs = 0u64
-    let mut sizes: Inline[u32, 32] = [0; 32]
-    d.tags += 1
-    list.clear(mut d.uses)
-    loop {
-        let mut start = at
-        if p.input[start] == b' ' {
-            start += 1
-        }
-        if quick_space(p.input[start]) {
-            start = quick_skip(p.input, start)
-        }
-        if size - start < SCAN_MARGIN {
-            return None
-        }
-        let byte = p.input[start]
-        if byte == b'>' {
-            at = start + 1
-            break
-        }
-        if byte == b'/' {
-            if p.input[start + 1] != b'>' {
-                return None
-            }
-            empty = true
-            at = start + 2
-            break
-        }
-        let count = list.len(d.uses)
-        if start == at || count >= p.limits.max_attributes {
-            return None
-        }
-        let place = attribute_guess(tag, count, list.len(d.names))
-        let guess = d.names[place].attribute
-        let mut slot = UNKNOWN
-        let mut value = 0u64
-        if guessed(p, d, guess, start) {
-            value = start + (d.names[int.widen(guess)].key >> 1) + 2
-            let assigned: u16 = list.word_le(p.input, value - 2)
-            if assigned == 0x223d || assigned == 0x273d {
-                slot = int.widen(guess)
-            }
-        }
-        if slot == UNKNOWN {
-            let (found, open_quote) = scan_key(p, mut d, start)?
-            slot = found
-            value = open_quote + 1
-            d.names[place].attribute = int.truncate(slot)
-        }
-        let id = d.names[slot].id
-        let key = d.names[slot].key
-        let length: u32 = int.truncate(key >> 1)
-        cost += d.names[slot].cost
-        if key & 1 == 1 {
-            if d.names[slot].used == d.tags {
-                return None
-            }
-            d.names[slot].used = d.tags
-            // Two for each name before it, and its own size twice for each as long.
-            let alike: u64 = int.widen(sizes[(key >> 1) & 31])
-            pairs += 2 * count + (key & 0xfffffffffffffffe) * alike
-        } else {
-            prefixed = true
-        }
-        let mark = p.input[value - 1]
-        let mut close = ordinary_end(p.input, value, mark)
-        let mut value_from: u32 = int.truncate(value)
-        let mut value_to: u32 = int.truncate(close)
-        if p.input[close] != mark {
-            let (end, plain, ascii) = quick_value(p.input, close, mark)?
-            close = end
-            if !ascii && quick_noncharacter(p.input, value, close) {
-                return None
-            }
-            value_to = int.truncate(close)
-            if !plain {
-                value_from = side_at(d)
-                if result.is_err(side_room(mut d, close - value))
-                    || !quick_decode(p.input, value, close, mut d.side) {
-                    return None
-                }
-                value_to = side_at(d)
-            }
-        }
-        if list.len(d.attributes) == list.capacity(d.attributes)
-            && result.is_err(reserve(mut d.attributes, 1)) {
-            return None
-        }
-        if count == list.capacity(d.uses) && result.is_err(reserve(mut d.uses, 1)) {
-            return None
-        }
-        list.push(mut d.attributes, AttributeRow(name: id, from: value_from, to: value_to))
-        list.push(mut d.uses, Use(id: id, size: length))
-        sizes[(key >> 1) & 31] += 1
-        at = close + 1
-    }
-    if !prefixed {
-        cost += pairs
-    } else if !scan_distinct(d, mut cost) {
-        return None
-    }
-    Some((at, empty))
-}
-
-/// Where the guess for an attribute stands, given the slot of its tag and how
-/// many came before it.
-fn attribute_guess(tag: u64, count: u64, slots: u64) -> u64 {
-    (tag + 13 * count) & (slots - 1)
-}
-
-/// The slot of the attribute name at a position, and its value's open quote.
-fn scan_key(p: Parser, mut d: Draft, start: u64) -> Option[(u64, u64)] {
-    let size = list.len(p.input)
-    let (colon, to) = quick_name(p.input, start, p.limits.max_name_bytes)?
-    if p.input[start] == b'x'
-        && (colon == start + 5 || to == start + 5)
-        && list.slice(p.input, start, start + 5) == b"xmlns" {
-        return None
-    }
-    let sign = quick_skip(p.input, to)
-    if sign >= size || p.input[sign] != b'=' {
-        return None
-    }
-    let at = quick_skip(p.input, sign + 1)
-    if at >= size || (p.input[at] != b'"' && p.input[at] != b'\'') {
-        return None
-    }
-    let slot = intern(p, mut d, start, colon, to, colon == to)
-    if slot == UNKNOWN {
-        None
-    } else {
-        Some((slot, at))
-    }
-}
-
-/// The first byte from a position that is a quote, `<`, `&`, a control or not
-/// ASCII. Near the end of the input it may stop earlier.
-fn ordinary_end(input: Bytes, from: u64, mark: u8) -> u64 {
-    let quote_row: Simd[u8, 32] = simd.splat(mark)
-    let open_row: Simd[u8, 32] = simd.splat(b'<')
-    let reference_row: Simd[u8, 32] = simd.splat(b'&')
-    let control_row: Simd[u8, 32] = simd.splat(32)
-    let mut at = from
-    while list.len(input) - at > 32 {
-        let row: Simd[u8, 32] = list.lanes(input, at)
-        let stops = simd.bitmask(
-            simd.eq(row, quote_row)
-                | simd.eq(row, open_row)
-                | simd.eq(row, reference_row)
-                | simd.lt(row, control_row)
-                | row,
-        )
-        if stops != 0 {
-            return at + int.widen(int.trailing_zeros(stops))
-        }
-        at += 32
-    }
-    at
-}
-
-/// Whether qualified and expanded names are all distinct, charged like
-/// `quick_distinct`.
-fn scan_distinct(d: Draft, mut cost: u64) -> bool {
-    for i in 1u64 .. list.len(d.uses) {
-        let a = d.uses[i]
-        for j in 0u64 .. i {
-            let b = d.uses[j]
-            if a.id == b.id {
-                return false
-            }
-            cost += 2
-            if a.size == b.size {
-                cost += int.widen(a.size)
-            }
-            let first = view d.kept[int.widen(a.id)]
-            let second = view d.kept[int.widen(b.id)]
-            let size = string.byte_len(first.local)
-            if size != string.byte_len(second.local) {
-                continue
-            }
-            cost += size
-            if first.local != second.local {
-                continue
-            }
-            cost += 1
-            if string.byte_len(first.namespace_uri) == string.byte_len(second.namespace_uri) {
-                cost += string.byte_len(first.namespace_uri)
-                if first.namespace_uri == second.namespace_uri {
-                    return false
-                }
-            }
-        }
-    }
-    true
-}
-
-/// Make room for more names between tags. A name that finds no slot again is
-/// numbered anew, which within a tag would hide a duplicate.
-fn intern_room(mut d: Draft) -> bool {
-    let size = list.len(d.names)
-    if 2 * d.interned < size {
+    // Few names have a home that another took while the table is this empty.
+    let size = list.len(d.homes)
+    if 8 * d.interned < size {
         return true
     }
-    let wanted = order.max(64, 2 * size)
-    let mut names: List[Interned] = list.new()
-    if let Error(_) = list.try_reserve(mut names, wanted) {
+    let wanted = order.max(256, 4 * size)
+    let mut homes: List[u32] = list.new()
+    if let Error(_) = list.try_reserve(mut homes, wanted) {
         return false
     }
-    let free = Interned(
-        row: simd.splat(0),
-        stamp: 0,
-        cost: 0,
-        hash: 0,
-        key: 0,
-        used: 0,
-        id: 0,
-        tag: NOWHERE,
-        attribute: NOWHERE,
-    )
-    for _ in 0u64 .. wanted {
-        list.push(mut names, free)
-    }
+    let _ = list.fill_within(mut homes, wanted, 0)
     d.interned = 0
-    for name in d.names {
-        if name.key == 0 {
+    for number in d.homes {
+        if number == 0 {
             continue
         }
-        for i in 0u64 .. INTERNED_PROBES {
-            let slot = (name.hash + i) & (wanted - 1)
-            if names[slot].key == 0 {
-                names[slot] = name
-                names[slot].tag = NOWHERE
-                names[slot].attribute = NOWHERE
+        let name = d.names[int.widen(number - 1)]
+        let home = name_home(name.head, name.tail, name.key)
+        for i in 0u64 .. PROBES {
+            let place = (home + i) & (wanted - 1)
+            if homes[place] == 0 {
+                homes[place] = number
                 d.interned += 1
                 break
             }
         }
     }
-    d.names = take names
-    d.tag = NOWHERE
+    d.homes = take homes
     true
 }
 
-/// A hash of a name scanned by `quick_name`, which a full row can be read at.
-fn intern_hash(input: Bytes, from: u64, to: u64) -> u64 {
-    let size = to - from
-    let first: u64 = list.word_le(input, from)
-    let mut mixed = first
-    if size < 8 {
-        mixed = first & ((1u64 << (8 * size)) - 1)
-    } else {
-        let last: u64 = list.word_le(input, to - 8)
-        mixed = int.wrapping_mul(first, 0x9e3779b97f4a7c15) ^ last
-        if size > 16 {
-            let second: u64 = list.word_le(input, from + 8)
-            let third: u64 = list.word_le(input, to - 16)
-            mixed = int.wrapping_mul(
-                int.wrapping_mul(mixed, 0x9e3779b97f4a7c15) ^ second,
-                0x9e3779b97f4a7c15,
-            )
-                ^ third
-        }
-    }
-    int.wrapping_mul(mixed ^ size, 0x9e3779b97f4a7c15) >> 32
+/// What is known of a name that only the general parser has met. The root's is one,
+/// so number 0 is no guess.
+fn unknown_name() -> Interned {
+    Interned(
+        row: simd.splat(0),
+        more: simd.splat(0),
+        head: 0,
+        tail: 0,
+        key: 0,
+        skip: 0x10000,
+        stamp: UNKNOWN,
+        cost: 0,
+        local: 0,
+    )
 }
 
-/// The slot of a name, resolved under the current declarations. UNKNOWN when
-/// it has no binding or no slot.
-fn intern(p: Parser, mut d: Draft, from: u64, colon: u64, to: u64, bare: bool) -> u64 {
+/// A hash of a name's key and its first and last eight bytes.
+fn name_home(head: u64, tail: u64, key: u64) -> u64 noalloc {
+    int.wrapping_mul(int.wrapping_mul(tail, 0x9e3779b97f4a7c15) ^ head ^ key, 0x9e3779b97f4a7c15)
+        >> 32
+}
+
+/// The number of a name, resolved under the current declarations. UNKNOWN when it
+/// has no binding or no place.
+fn intern(p: Parser, mut d: Draft, from: u64, colon: u64, to: u64, attribute: bool) -> u64 {
     let size = to - from
-    let key = 2 * size
-        + if bare {
-            1
-        } else {
-            0
-        }
-    let mask = (1u64 << size) - 1
-    let row: Simd[u8, 32] = list.lanes(p.input, from)
-    let hash = intern_hash(p.input, from, to)
-    let count = list.len(d.names)
-    for i in 0u64 .. INTERNED_PROBES {
-        let slot = (hash + i) & (count - 1)
-        let found = d.names[slot].key
-        if found == key && simd.bitmask(simd.eq(row, d.names[slot].row)) & mask == mask {
-            if bare
-                || d.names[slot].stamp == p.stamp
-                || intern_again(p, mut d, slot, from, colon, to) {
-                return slot
+    if size > ATTRIBUTE || !name_room(mut d) {
+        return UNKNOWN
+    }
+    let key = if attribute {
+        size + ATTRIBUTE
+    } else {
+        size
+    }
+    let bare = attribute && colon == to
+    let first: u64 = list.word_le(p.input, from)
+    let last: u64 = list.word_le(p.input, to - 8)
+    let mut name = unknown_name()
+    name.row = list.lanes(p.input, from)
+    name.more = list.lanes(p.input, int.saturating_sub(to, 16))
+    name.head = first << beyond(size)
+    name.tail = last >> beyond(size)
+    name.key = key
+    if size <= 16 {
+        name.skip = 0xffff << size & 0xffff
+    }
+    name.stamp = p.stamp
+    if attribute && !bare {
+        name.local = local_bit(p.input, colon + 1, to)
+    }
+    let home = name_home(name.head, name.tail, key)
+    let count = list.len(d.homes)
+    for i in 0u64 .. PROBES {
+        let place = (home + i) & (count - 1)
+        let number = d.homes[place]
+        let mut known = UNKNOWN
+        if number != 0 {
+            known = int.widen(number - 1)
+            let met = d.names[known]
+            if met.key != key
+                || met.head != name.head
+                || met.tail != name.tail
+                || size > 16
+                    && simd.bitmask(simd.eq(met.row, name.row) & simd.eq(met.more, name.more))
+                        != 0xffff {
+                continue
             }
+            if bare || met.stamp == p.stamp {
+                return known
+            }
+        }
+        // A new name, or one to resolve again after a declaration came or went.
+        let mut binding = NO_BINDING
+        if !bare {
+            let prefix = if colon == to {
+                from
+            } else {
+                colon
+            }
+            let Some(found) = quick_binding(p, from, prefix, mut name.cost) else {
+                return UNKNOWN
+            }
+            binding = found
+        }
+        if known != UNKNOWN && quick_uri_is(p, binding, d.kept[known].namespace_uri) {
+            d.names[known].stamp = p.stamp
+            d.names[known].cost = name.cost
+            return known
+        }
+        let Some(take text) = quick_name_text(p, from, colon, to, binding) else {
             return UNKNOWN
         }
-        if found == 0 {
-            return if intern_new(p, mut d, slot, from, colon, to, bare) {
-                d.names[slot].row = row
-                d.names[slot].hash = hash
-                d.names[slot].key = key
-                d.interned += 1
-                slot
-            } else {
-                UNKNOWN
-            }
+        let Ok(take shared) = counted(take text) else {
+            return UNKNOWN
         }
+        if result.is_err(keep(mut d, shared)) {
+            return UNKNOWN
+        }
+        let id = list.len(d.names)
+        list.push(mut d.names, name)
+        list.push(mut d.met, never_met())
+        d.homes[place] = int.truncate(id + 1)
+        if known == UNKNOWN {
+            d.interned += 1
+        }
+        return id
     }
     UNKNOWN
 }
 
-/// Whether the name in a slot is the one at a position, which then ends there.
-fn guessed(p: Parser, d: Draft, slot: u32, from: u64) -> bool {
-    let at: u64 = int.widen(slot)
-    if at >= list.len(d.names) {
-        return false
-    }
-    let held = view d.names[at]
-    let row: Simd[u8, 32] = list.lanes(p.input, from)
-    let mask = (1u64 << (held.key >> 1)) - 1
-    simd.bitmask(simd.eq(row, held.row)) & mask == mask
-        && (held.stamp == p.stamp || held.key & 1 == 1)
-}
-
-/// Resolve a known name again after a declaration came or went.
-fn intern_again(p: Parser, mut d: Draft, slot: u64, from: u64, colon: u64, to: u64) -> bool {
-    let mut cost = 0u64
-    let Some(binding) = quick_binding(p, from, prefix_end(from, colon, to), mut cost) else {
-        return false
-    }
-    if !quick_uri_is(p, binding, d.kept[int.widen(d.names[slot].id)].namespace_uri) {
-        return intern_new(p, mut d, slot, from, colon, to, false)
-    }
-    d.names[slot].stamp = p.stamp
-    d.names[slot].cost = cost
-    true
-}
-
-fn prefix_end(from: u64, colon: u64, to: u64) -> u64 {
-    if colon == to {
-        from
-    } else {
-        colon
-    }
-}
-
-/// Number a name and put its binding in a slot.
-fn intern_new(
-    p: Parser,
-    mut d: Draft,
-    slot: u64,
-    from: u64,
-    colon: u64,
-    to: u64,
-    bare: bool,
-) -> bool {
-    let mut cost = 0u64
-    let mut found = NO_BINDING
-    if !bare {
-        let Some(binding) = quick_binding(p, from, prefix_end(from, colon, to), mut cost) else {
-            return false
-        }
-        found = binding
-    }
-    let Some(take text) = quick_name_text(p, from, colon, to, found) else {
-        return false
-    }
-    let Ok(take name) = counted(take text) else {
-        return false
-    }
-    let Ok(id) = keep(mut d, name) else {
-        return false
-    }
-    d.names[slot].stamp = p.stamp
-    d.names[slot].cost = cost
-    d.names[slot].id = id
-    true
+/// One bit that names with the same local part share.
+fn local_bit(input: Bytes, from: u64, to: u64) -> u64 {
+    let first: u64 = list.word_le(input, from)
+    let last: u64 = list.word_le(input, to - 8)
+    1u64 << (name_home(first << beyond(to - from), last >> beyond(to - from), to - from) & 63)
 }

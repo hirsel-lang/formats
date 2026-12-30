@@ -179,19 +179,17 @@ fn emit_attribute(
     } else {
         put_range(mut out.data, names.data, key, size + 3)
     }
-    let text = string.as_bytes(doc.text)
-    let from: u64 = int.widen(attribute.from)
-    let to: u64 = int.widen(attribute.to)
-    let length = to - from
-    if length <= 32 && list.len(text) - from >= 32 {
-        let value: Simd[u8, 32] = list.lanes(text, from)
+    let text = onward(doc, attribute.from)
+    let length: u64 = int.widen(attribute.to - attribute.from)
+    if length <= 32 && list.len(text) >= 32 {
+        let value: Simd[u8, 32] = list.lanes(text, 0)
         if plain_prefix(value, length, simd.from(ESCAPE_ALL)) {
             list.put_lanes(mut out.data, value, length)
             list.push(mut out.data, b'"')
             return Ok(())
         }
     }
-    escape_range(mut out, text, from, to, simd.from(ESCAPE_ALL))?
+    escape_range(mut out, text, 0, length, simd.from(ESCAPE_ALL))?
     list.push(mut out.data, b'"')
     Ok(())
 }
@@ -281,11 +279,10 @@ fn emit_literal(
     before: Bytes,
     after: Bytes,
 ) -> Result[(), Error] {
-    let from: u64 = int.widen(row.from)
     let size: u64 = int.widen(row.to - row.from)
     admit_output(mut out, list.len(before) + size + list.len(after), 32)?
     list.append(mut out.data, before)
-    put_range(mut out.data, string.as_bytes(doc.text), from, size)
+    put_range(mut out.data, onward(doc, row.from), 0, size)
     list.append(mut out.data, after)
     Ok(())
 }
@@ -305,7 +302,7 @@ fn emit_instruction(mut out: Output, doc: Document, row: Row) -> Result[(), Erro
 fn render_document(doc: Document, limits: Limits, canonical_form: bool) -> Result[Bytes, Error] {
     let names = spell(doc, limits)?
     let mut out = Output(data: list.new(), limit: limits.max_bytes, canonical: canonical_form)
-    reserve(mut out.data, order.min(limits.max_bytes, string.byte_len(doc.text) + 1024))?
+    reserve(mut out.data, order.min(limits.max_bytes, string.byte_len(doc.text) + string.byte_len(doc.side) + 1024))?
     let count = list.len(doc.rows)
     let escapes: Simd[u8, 16] = simd.from(
         if canonical_form {
@@ -333,20 +330,18 @@ fn render_document(doc: Document, limits: Limits, canonical_form: bool) -> Resul
                 depth += 1
             },
             Characters => {
-                let text = string.as_bytes(doc.text)
-                let from: u64 = int.widen(row.from)
-                let to: u64 = int.widen(row.to)
-                let length = to - from
+                let text = onward(doc, row.from)
+                let length: u64 = int.widen(row.to - row.from)
                 if length <= 32
-                    && list.len(text) - from >= 32
+                    && list.len(text) >= 32
                     && list.capacity(out.data) - list.len(out.data) >= 32 {
-                    let value: Simd[u8, 32] = list.lanes(text, from)
+                    let value: Simd[u8, 32] = list.lanes(text, 0)
                     if plain_prefix(value, length, escapes) {
                         list.put_lanes(mut out.data, value, length)
                         continue
                     }
                 }
-                escape_range(mut out, text, from, to, escapes)?
+                escape_range(mut out, text, 0, length, escapes)?
             },
             Remark => if !canonical_form {
                 emit_literal(mut out, doc, row, b"<!--", b"-->")?

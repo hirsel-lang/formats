@@ -178,7 +178,7 @@ fn quick_name(input: Bytes, from: u64, limit: u64) -> Option[(u64, u64)] {
     Some((from + colon, from + size))
 }
 
-fn quick_space(byte: u8) -> bool {
+fn quick_space(byte: u8) -> bool noalloc {
     byte == b' ' || byte == b'\n' || byte == b'\t' || byte == b'\r'
 }
 
@@ -970,75 +970,76 @@ fn quick_name_text(p: Parser, from: u64, colon: u64, to: u64, binding: u64) -> O
     ))
 }
 
+/// The five references with names, each in the place that two of its bits' groups
+/// give: the bytes after `&`, how many they are, and the character.
+const REFERENCES: Inline[
+    u64,
+    8,
+] = [0x1, 0x27053b736f7061, 0x1, 0x22053b746f7571, 0x1, 0x3e0300003b7467, 0x3c0300003b746c, 0x2604003b706d61]
+
+/// The size and character of the reference that eight bytes start with, as the low
+/// byte and the one after it. Zero for any other.
+fn quick_named(word: u64) -> u64 noalloc {
+    let entry = REFERENCES[(word ^ (word >> 9)) & 7]
+    let size = entry >> 40 & 0xff
+    if word & ((1u64 << (8 * size & 63)) - 1) == entry & 0xffffffffff {
+        entry >> 40
+    } else {
+        0
+    }
+}
+
 /// The character and end of a predefined or numeric reference after `&`.
 fn quick_reference(input: Bytes, from: u64, end: u64) -> Option[(u32, u64)] {
-    if list.len(input) - from >= 8 && end - from >= 5 {
-        let word: u64 = list.word_le(input, from)
-        if word & 0xffffffff == 0x3b706d61 {
-            return Some((38, from + 4))
+    let rest = list.slice(input, from, end)
+    if list.is_empty(rest) || rest[0] != b'#' {
+        let mut word = 0u64
+        for i in 0 .. order.min(8, list.len(rest)) {
+            word |= int.widen(rest[i]) << (8 * i)
         }
-        if word & 0xffffffffff == 0x3b746f7571 {
-            return Some((34, from + 5))
-        }
-        if word & 0xffffff == 0x3b746c {
-            return Some((60, from + 3))
-        }
-        if word & 0xffffff == 0x3b7467 {
-            return Some((62, from + 3))
-        }
-    }
-    let Some(close) = list.find_byte(input, from, order.min(end, from + 12), b';') else {
-        return None
-    }
-    let body = list.slice(input, from, close)
-    let size = close - from
-    if size >= 2 && body[0] == b'#' {
-        let hex = body[1] == b'x'
-        let first: u64 = if hex {
-            2
+        let named = quick_named(word)
+        return if named == 0 {
+            None
         } else {
-            1
+            Some((int.truncate(named >> 8), from + (named & 0xff)))
         }
-        if first == size {
+    }
+    let hex = list.len(rest) > 1 && rest[1] == b'x'
+    let first: u64 = if hex {
+        2
+    } else {
+        1
+    }
+    let mut value = 0u32
+    for i in first .. list.len(rest) {
+        let byte = rest[i]
+        if byte == b';' {
+            return if i != first && xml_char(value) {
+                Some((value, from + i + 1))
+            } else {
+                None
+            }
+        }
+        let lower = byte | 32
+        let digit_value: u32 = if byte >= b'0' && byte <= b'9' {
+            int.widen(byte - b'0')
+        } else if hex && lower >= b'a' && lower <= b'f' {
+            int.widen(lower - b'a' + 10)
+        } else {
             return None
         }
-        let mut value = 0u32
-        for i in first .. size {
-            let byte = body[i]
-            let lower = byte | 32
-            let digit_value: u32 = if byte >= b'0' && byte <= b'9' {
-                int.widen(byte - b'0')
-            } else if hex && lower >= b'a' && lower <= b'f' {
-                int.widen(lower - b'a' + 10)
+        value = value
+            * if hex {
+                16
             } else {
-                return None
+                10
             }
-            value = value
-                * if hex {
-                    16
-                } else {
-                    10
-                }
-                + digit_value
-            if value > 0x10ffff {
-                return None
-            }
-        }
-        return if xml_char(value) {
-            Some((value, close + 1))
-        } else {
-            None
+            + digit_value
+        if value > 0x10ffff {
+            return None
         }
     }
-    let value: u32 = match body {
-        b"amp" => 38,
-        b"lt" => 60,
-        b"gt" => 62,
-        b"quot" => 34,
-        b"apos" => 39,
-        _ => return None,
-    }
-    Some((value, close + 1))
+    None
 }
 
 /// Whether text that is otherwise valid UTF-8 holds U+FFFE or U+FFFF.

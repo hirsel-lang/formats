@@ -105,7 +105,7 @@ fn record_like(mut p: Parser, place: u64, name: u64, child: u64) -> bool {
             return false
         }
         let row: Simd[u8, 32] = list.lanes(p.input, at)
-        let stops = text_stops(row) | simd.bitmask(simd.eq(row, open_row))
+        let stops = plain_bytes(row, IN_TEXT) ^ 0xffffffff
         if stops != 0 {
             at += int.widen(int.trailing_zeros(stops))
             break

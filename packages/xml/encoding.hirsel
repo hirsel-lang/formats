@@ -229,25 +229,26 @@ fn utf8_width(cp: u32) -> u64 {
     }
 }
 
+/// The bytes of a scalar in UTF-8, the first one lowest.
+fn utf8_word(cp: u32) -> u32 noalloc {
+    if cp < 0x80 {
+        cp
+    } else if cp < 0x800 {
+        0x80c0 | (cp >> 6) | ((cp & 63) << 8)
+    } else if cp < 0x10000 {
+        0x8080e0 | (cp >> 12) | ((cp >> 6 & 63) << 8) | ((cp & 63) << 16)
+    } else {
+        0x808080f0 | (cp >> 18) | ((cp >> 12 & 63) << 8) | ((cp >> 6 & 63) << 16) | ((cp & 63) << 24)
+    }
+}
+
 fn append_scalar(mut out: Bytes, cp: u32) -> Result[(), Error] {
     let width = utf8_width(cp)
     reserve(mut out, width)?
-    if width == 1 {
-        list.push(mut out, int.truncate(cp))
-        return Ok(())
+    let word = utf8_word(cp)
+    for i in 0u64 .. width {
+        list.push(mut out, int.truncate(word >> int.truncate(8 * i)))
     }
-    if width == 2 {
-        list.push(mut out, int.truncate(0xc0 | (cp >> 6)))
-    } else if width == 3 {
-        list.push(mut out, int.truncate(0xe0 | (cp >> 12)))
-    } else {
-        list.push(mut out, int.truncate(0xf0 | (cp >> 18)))
-        list.push(mut out, int.truncate(0x80 | ((cp >> 12) & 63)))
-    }
-    if width >= 3 {
-        list.push(mut out, int.truncate(0x80 | ((cp >> 6) & 63)))
-    }
-    list.push(mut out, int.truncate(0x80 | (cp & 63)))
     Ok(())
 }
 
