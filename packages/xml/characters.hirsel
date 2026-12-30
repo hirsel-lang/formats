@@ -130,16 +130,24 @@ fn decode_spare(mut p: Parser, from: u64, end: u64, kind: u8) -> u64 {
     if list.len(p.input) - end >= 32 {
         decode(p.input, from, end, kind, mut p.spare, 0)
     } else {
-        decode_last(p.input, from, end, kind, mut p.spare)
+        decode_last(p.input, from, end, kind, mut p.last, mut p.spare)
     }
 }
 
 /// Decode a range near the end of the input from a copy that goes on with zeros.
 /// The copy has the bytes after the range too, as `]]>` may start inside it.
-cold fn decode_last(input: Bytes, from: u64, end: u64, kind: u8, mut out: Bytes) -> u64 {
+cold fn decode_last(
+    input: Bytes,
+    from: u64,
+    end: u64,
+    kind: u8,
+    mut last: Bytes,
+    mut out: Bytes,
+) -> u64 {
     let rest = list.slice(input, from, list.len(input))
-    let mut last: Bytes = list.new()
-    if let Error(_) = list.try_reserve(mut last, list.len(rest) + 32) {
+    list.truncate(mut last, 0)
+    if list.capacity(last) < list.len(rest) + 32
+        && result.is_err(list.try_reserve(mut last, list.len(rest) + 32)) {
         return UNKNOWN
     }
     list.append(mut last, rest)

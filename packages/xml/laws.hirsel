@@ -216,6 +216,30 @@ fn stream_refusals() {
     if let UnknownEntity = split_error(b"<r>&other;</r>", 6, caps) {} else {
         fail("entity")
     }
+    // No character has more than three bytes after its first, so eight bytes tell.
+    for bad in [
+        b"\x80\x80\x80\x80\x80\x80\x80\x80",
+        b"\xc3\xa9\x80\x80\x80\x80\x80\x80",
+        b"\xf0\x9f\x8d\x80\x80\x80\x80\x80",
+        b"\xf0\x9f\x8dxxxxx",
+        b"\xc3xxxxxxx",
+        b"\xffxxxxxxx",
+    ] {
+        let mut s = xml.stream(caps)
+        let _ = result.unwrap(xml.feed(mut s, b"<r>text"))
+        let mut refused = false
+        for i in 0u64 .. list.len(bad) {
+            match xml.feed(mut s, list.slice(bad, i, i + 1)) {
+                Ok(_) => {},
+                Error(e) => {
+                    assert(class(e) == "encoding")
+                    refused = true
+                    break
+                },
+            }
+        }
+        assert(refused)
+    }
     for damaged in [
         b"",
         b"<r",
@@ -1498,6 +1522,28 @@ fn fuzz_differential_pull_stream_dom_and_roundtrip() -> Result[(), String] {
                 check_xml_differential(raw, caps)?
             }
         }
+    }
+    // 6. Two names that differ in one byte at every place, about as long as words and rows.
+    for size in [7u64, 8u64, 9u64, 15u64, 16u64, 17u64, 31u64, 32u64, 33u64] {
+        for at in 0u64 .. size {
+            let (mut a, mut b) = ("", "")
+            string.push_fill(mut a, 'n', size)
+            string.push_fill(mut b, 'n', at)
+            string.push(mut b, "m")
+            string.push_fill(mut b, 'n', size - at - 1)
+            for raw in [
+                "<r>some text<\(a)></\(a)><\(b)/><r \(a)='1'/><r \(b)='2'/><r \(a)='' \(b)=''/></r>", "<r>some text<\(a)></\(a)><\(a)></\(b)></r>",
+            ] {
+                check_xml_differential(string.as_bytes(raw), caps)?
+            }
+        }
+    }
+    // 7. As many attributes as there may be, and one more, all of them met before.
+    let (mut each, mut all) = ("", "")
+    for i in 0u64 .. caps.max_attributes + 1 {
+        string.push(mut each, "<a k\(i)=''/>")
+        string.push(mut all, " k\(i)=''")
+        check_xml_differential(string.as_bytes("<r>some text\(each)<a\(all)/></r>"), caps)?
     }
     Ok(())
 }

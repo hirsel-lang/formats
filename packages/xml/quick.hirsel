@@ -690,12 +690,7 @@ fn quick_resolve(p: Parser, from: u64, colon: u64, to: u64, bare: bool) -> Optio
     let number = if bare {
         NO_BINDING
     } else {
-        let prefix = if colon == to {
-            from
-        } else {
-            colon
-        }
-        binding(p, list.slice(p.input, from, prefix), mut cost)?
+        binding(p, prefix_of(p, from, colon, to), mut cost)?
     }
     Some((number, Resolved(slot: UNKNOWN, serial: 0, cost: cost, bare: bare)))
 }
@@ -728,25 +723,26 @@ fn quick_distinct(p: Parser, mut cost: u64) -> bool {
             if a.to - a_local == b.to - b_local {
                 cost += a.to - a_local
                 if quick_same(p.input, a_local, a.to, b_local, b.to) {
-                    let size = string.byte_len(uri_of(p, a.binding))
                     cost += 1
-                    if size == string.byte_len(uri_of(p, b.binding)) {
-                        cost += size
-                        // No declaration can give another prefix the XML namespace.
-                        if a.binding == b.binding
-                            || (
-                                a.binding < list.len(p.bindings)
-                                    && b.binding < list.len(p.bindings)
-                                    && p.bindings[a.binding].uri == p.bindings[b.binding].uri
-                            ) {
-                            return false
-                        }
+                    if same_uri(p, a.binding, b.binding, mut cost) {
+                        return false
                     }
                 }
             }
         }
     }
     true
+}
+
+/// Whether two bindings have one URI. Comparing those of one size costs it.
+cold fn same_uri(p: Parser, a: u64, b: u64, mut cost: u64) -> bool {
+    let uri = uri_of(p, a)
+    let other = uri_of(p, b)
+    if string.byte_len(uri) != string.byte_len(other) {
+        return false
+    }
+    cost += string.byte_len(uri)
+    uri == other
 }
 
 fn quick_same(input: Bytes, a: u64, a_end: u64, b: u64, b_end: u64) -> bool {

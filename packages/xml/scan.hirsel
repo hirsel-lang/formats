@@ -61,14 +61,16 @@ const PROBES: u64 = 8
 /// The scan stops this far before the end, so it can read whole rows anywhere.
 const SCAN_MARGIN: u64 = 128
 
+/// The least room to make for nodes, attributes or texts, at first.
+const SCAN_ROOM: u64 = 16
+
 /// The most input to copy so that it has a margin of zeros.
 const SCAN_COPY: u64 = 16384
 
 /// Where a scan is. `at` is where the next node starts. `extra` is what the nodes
 /// cost beyond their bytes, at least. So many of the `attributes` and the `rough`
-/// are of whole nodes. `tag` is the name of the last tag. `open`
-/// has `depth` elements, and had `lowest` at least, and `parent` is the row of the
-/// last of them.
+/// are of whole nodes. `tag` is the name of the last tag. `open` has `depth`
+/// elements, and had `lowest` at least, and `held` is the last of them.
 ///
 /// `tags` numbers the tags whose attributes were compared. In the last of them,
 /// `pairs` counts what comparing the names costs that have one of the `sizes` met
@@ -143,6 +145,7 @@ fn scan_nodes(mut p: Parser, mut d: Draft) -> bool {
         locals: 0,
     )
     let mut met = NO_BINDING
+    let (mut full, mut least) = (NO_BINDING, SCAN_ROOM)
     loop {
         c.depth = list.len(d.open)
         let halt = scan_run(
@@ -172,7 +175,14 @@ fn scan_nodes(mut p: Parser, mut d: Draft) -> bool {
                 met = c.at
             },
             Full => {
-                if !scan_room(mut d, c.at) {
+                // One tag may need more than any share of the room so far.
+                least = if full == c.at {
+                    4 * least
+                } else {
+                    SCAN_ROOM
+                }
+                full = c.at
+                if !scan_room(mut d, c.at, least) {
                     break
                 }
             },
@@ -195,6 +205,8 @@ fn scan_nodes(mut p: Parser, mut d: Draft) -> bool {
 /// and texts that are, and loops start only where a first look was not enough.
 /// One turn reads a start tag, a text and an end tag, or those of them that are
 /// there. The innermost element is `held` here until it has an element of its own.
+/// Tags and attributes each look their names up in place: one function for both is
+/// a call, for which everything would leave its register.
 fn scan_run(
     whole: Bytes,
     mut c: Cursor,
@@ -252,6 +264,7 @@ fn scan_run(
                 let last_word = tail >> beyond(size)
                 let mut place = name_home(first_word, last_word, size) & places
                 let mut number = homes[place]
+                let mut probes = 0u64
                 while number != 0 {
                     id = int.widen(number - 1)
                     if names[id].head == first_word
@@ -272,6 +285,10 @@ fn scan_run(
                     }
                     place = (place + 1) & places
                     number = homes[place]
+                    probes += 1
+                    if probes == PROBES {
+                        number = 0
+                    }
                 }
                 if number == 0 {
                     if input[start] != b'!' && input[start] != b'?' {
@@ -353,6 +370,7 @@ fn scan_run(
                         let key = size + ATTRIBUTE
                         let mut place = name_home(first_word, last_word, key) & places
                         let mut number = homes[place]
+                        let mut probes = 0u64
                         while number != 0 {
                             name = int.widen(number - 1)
                             if names[name].head == first_word
@@ -373,6 +391,10 @@ fn scan_run(
                             }
                             place = (place + 1) & places
                             number = homes[place]
+                            probes += 1
+                            if probes == PROBES {
+                                number = 0
+                            }
                         }
                         if number == 0 {
                             halt = Unknown
@@ -628,22 +650,24 @@ fn long_name(row: Simd[u8, 16], end: u8) -> u64 noalloc {
     16 + int.widen(int.trailing_zeros(ends | 0x10000))
 }
 
-/// Make room for more nodes, for as many as the input so far would lead to.
-fn scan_room(mut d: Draft, at: u64) -> bool {
+/// Make room for more nodes, for as many as the input so far would lead to, and for
+/// more than `least` rows, attributes and texts to settle.
+fn scan_room(mut d: Draft, at: u64, least: u64) -> bool {
     result.is_ok(list.try_reserve(mut d.open, 2))
-        && scan_reserve(mut d.rows, d.base, at)
-        && scan_reserve(mut d.attributes, d.base, at)
-        && scan_reserve(mut d.rough, d.base, at)
+        && scan_reserve(mut d.rows, d.base, at, least)
+        && scan_reserve(mut d.attributes, d.base, at, least)
+        && scan_reserve(mut d.rough, d.base, at, least)
 }
 
-fn scan_reserve[T: plain](mut xs: List[T], size: u64, at: u64) -> bool {
+fn scan_reserve[T: plain](mut xs: List[T], size: u64, at: u64, least: u64) -> bool {
     let count = list.len(xs)
-    if list.capacity(xs) - count > 16 {
+    if list.capacity(xs) - count > least {
         return true
     }
     let expected = count * size / (at + 1)
     let more = order.max(count / 2, int.saturating_sub(expected + expected / 16, count)) + 64
-    result.is_ok(list.try_reserve(mut xs, order.min(more, 4 * count + 64)))
+    let room = order.max(order.min(more, 4 * count + 64), least + 1)
+    result.is_ok(list.try_reserve(mut xs, room))
 }
 
 /// Read the texts and values that may not read as they stand. What differs goes to
@@ -748,7 +772,7 @@ fn scan_literal(p: Parser, mut d: Draft, mut c: Cursor) -> bool {
     if size - start < SCAN_MARGIN {
         return false
     }
-    if list.capacity(d.rows) == list.len(d.rows) && !scan_room(mut d, start) {
+    if list.capacity(d.rows) == list.len(d.rows) && !scan_room(mut d, start, SCAN_ROOM) {
         return false
     }
     let opening: u64 = list.word_le(p.input, start)
@@ -952,12 +976,7 @@ fn intern(p: Parser, mut d: Draft, from: u64, colon: u64, to: u64, attribute: bo
         // A new name, or one to resolve again after a declaration came or went.
         let mut number = NO_BINDING
         if !bare {
-            let prefix = if colon == to {
-                from
-            } else {
-                colon
-            }
-            let Some(found) = binding(p, list.slice(p.input, from, prefix), mut name.cost) else {
+            let Some(found) = binding(p, prefix_of(p, from, colon, to), mut name.cost) else {
                 return UNKNOWN
             }
             number = found

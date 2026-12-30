@@ -101,6 +101,7 @@ pub opaque type Parser {
     serials: u64,
     stamp: u64,
     spare: Bytes,
+    last: Bytes,
     held: Held
 }
 
@@ -140,6 +141,7 @@ fn new_parser(take input: Bytes, limits: Limits) -> Parser {
         serials: 0,
         stamp: 0,
         spare: list.new(),
+        last: list.new(),
         held: Held(
             name: None,
             ended: list.new(),
@@ -595,6 +597,16 @@ fn binding(p: Parser, prefix: Bytes, mut cost: u64) -> Option[u64] {
     } else {
         None
     }
+}
+
+/// The prefix of the name in the input that ends at `to`, empty without a colon.
+fn prefix_of(p: Parser, from: u64, colon: u64, to: u64) -> View[Bytes] in p {
+    let end = if colon == to {
+        from
+    } else {
+        colon
+    }
+    list.slice(p.input, from, end)
 }
 
 fn uri_of(p: Parser, binding: u64) -> View[String] in p {
