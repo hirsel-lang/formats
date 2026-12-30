@@ -680,3 +680,126 @@ fn fuzz_posix_tz_rules_and_lookup_oracle() -> Result[(), String] {
     }
     Ok(())
 }
+
+/// bug: Mis-resolve fixed-offset footers, pre-first or post-2100 transitions, gaps/folds, or unspecified intervals after packed table or binary search changes.
+/// oracle: jiff 1.1.1 over the embedded IANA tzdata archive and RFC 9636 unspecified `-00` / empty-footer semantics.
+@test
+fn jiff_oracle_boundaries_fixed_footers_and_gaps_folds() -> Result[(), String] {
+    // 1. Fixed-offset footers folded into the final table slot: before first change,
+    //    across the last listed transition, and past 2100, plus local_at abbreviation/season.
+    let tokyo = result.unwrap(zone.lookup("Asia/Tokyo"))
+    forward(tokyo, -2587798800, civil(1887, 12, 31, 0, 18, 59, 0), 33539)
+    forward(tokyo, -2587712401, civil(1888, 1, 1, 0, 18, 58, 0), 33539)
+    forward(tokyo, -2587712400, civil(1888, 1, 1, 0, 0, 0, 0), 32400)
+    forward(tokyo, -577962001, civil(1951, 9, 9, 0, 59, 59, 0), 36000)
+    forward(tokyo, -577962000, civil(1951, 9, 9, 0, 0, 0, 0), 32400)
+    forward(tokyo, 4102444800, civil(2100, 1, 1, 9, 0, 0, 0), 32400)
+    forward(tokyo, 4200000000, civil(2103, 2, 4, 11, 40, 0, 0), 32400)
+    inverse(tokyo, civil(2100, 1, 1, 9, 0, 0, 0), Unique(instant(4102444800, 0)))
+    let tokyo_local = result.unwrap(zone.local_at(tokyo, instant(4200000000, 0)))
+    if (tokyo_local.offset, tokyo_local.daylight, clone(tokyo_local.name))
+        != (32400, false, "JST") {
+        return Error("Asia/Tokyo fixed-footer local_at mismatch")
+    }
+
+    let shanghai = result.unwrap(zone.lookup("Asia/Shanghai"))
+    forward(shanghai, 684867599, civil(1991, 9, 15, 1, 59, 59, 0), 32400)
+    forward(shanghai, 684867600, civil(1991, 9, 15, 1, 0, 0, 0), 28800)
+    forward(shanghai, 4102444800, civil(2100, 1, 1, 8, 0, 0, 0), 28800)
+    inverse(
+        shanghai,
+        civil(1991, 9, 15, 1, 30, 0, 0),
+        Ambiguous(early: instant(684865800, 0), late: instant(684869400, 0)),
+    )
+    let shanghai_local = result.unwrap(zone.local_at(shanghai, instant(4200000000, 0)))
+    if (shanghai_local.offset, shanghai_local.daylight, clone(shanghai_local.name))
+        != (28800, false, "CST") {
+        return Error("Asia/Shanghai fixed-footer local_at mismatch")
+    }
+
+    let kolkata = result.unwrap(zone.lookup("Asia/Kolkata"))
+    forward(kolkata, -764145001, civil(1945, 10, 14, 23, 59, 59, 0), 23400)
+    forward(kolkata, -764145000, civil(1945, 10, 14, 23, 0, 0, 0), 19800)
+    forward(kolkata, 4200000000, civil(2103, 2, 4, 8, 10, 0, 0), 19800)
+
+    let honolulu = result.unwrap(zone.lookup("Pacific/Honolulu"))
+    forward(honolulu, -712150201, civil(1947, 6, 8, 1, 59, 59, 0), -37800)
+    forward(honolulu, -712150200, civil(1947, 6, 8, 2, 30, 0, 0), -36000)
+    forward(honolulu, 4102444800, civil(2099, 12, 31, 14, 0, 0, 0), -36000)
+    inverse(honolulu, civil(1947, 6, 8, 2, 15, 0, 0), Gap)
+    inverse(honolulu, civil(2099, 12, 31, 14, 0, 0, 0), Unique(instant(4102444800, 0)))
+
+    let utc = result.unwrap(zone.lookup("Etc/UTC"))
+    forward(utc, -2208988800, civil(1900, 1, 1, 0, 0, 0, 0), 0)
+    forward(utc, 4200000000, civil(2103, 2, 4, 2, 40, 0, 0), 0)
+    inverse(utc, civil(2103, 2, 4, 2, 40, 0, 0), Unique(instant(4200000000, 0)))
+
+    // 2. Seasonal DST zones: pre-first-change, 2099/2100 footer boundary, and 2100 gaps/folds.
+    let ny = result.unwrap(zone.lookup("America/New_York"))
+    forward(ny, -2717737200, civil(1883, 11, 17, 12, 3, 58, 0), -17762)
+    forward(ny, -2717650801, civil(1883, 11, 18, 12, 3, 57, 0), -17762)
+    forward(ny, -2717650800, civil(1883, 11, 18, 12, 0, 0, 0), -18000)
+    forward(ny, 4102444799, civil(2099, 12, 31, 18, 59, 59, 0), -18000)
+    forward(ny, 4102444800, civil(2099, 12, 31, 19, 0, 0, 0), -18000)
+    forward(ny, 4108690799, civil(2100, 3, 14, 1, 59, 59, 0), -18000)
+    forward(ny, 4108690800, civil(2100, 3, 14, 3, 0, 0, 0), -14400)
+    inverse(ny, civil(2100, 3, 14, 2, 30, 0, 0), Gap)
+    inverse(
+        ny,
+        civil(2100, 11, 7, 1, 0, 0, 0),
+        Ambiguous(early: instant(4129246800, 0), late: instant(4129250400, 0)),
+    )
+
+    let dublin = result.unwrap(zone.lookup("Europe/Dublin"))
+    forward(dublin, 4109878799, civil(2100, 3, 28, 0, 59, 59, 0), 0)
+    forward(dublin, 4109878800, civil(2100, 3, 28, 2, 0, 0, 0), 3600)
+    inverse(dublin, civil(2100, 3, 28, 1, 30, 0, 0), Gap)
+    inverse(
+        dublin,
+        civil(2100, 10, 31, 1, 0, 0, 0),
+        Ambiguous(early: instant(4128624000, 0), late: instant(4128627600, 0)),
+    )
+
+    let chatham = result.unwrap(zone.lookup("Pacific/Chatham"))
+    forward(chatham, 4110443999, civil(2100, 4, 4, 3, 44, 59, 0), 49500)
+    forward(chatham, 4110444000, civil(2100, 4, 4, 2, 45, 0, 0), 45900)
+    inverse(
+        chatham,
+        civil(2100, 4, 4, 3, 15, 0, 0),
+        Ambiguous(early: instant(4110442200, 0), late: instant(4110445800, 0)),
+    )
+
+    let howe = result.unwrap(zone.lookup("Australia/Lord_Howe"))
+    forward(howe, 4110447599, civil(2100, 4, 4, 1, 59, 59, 0), 39600)
+    forward(howe, 4110447600, civil(2100, 4, 4, 1, 30, 0, 0), 37800)
+    inverse(
+        howe,
+        civil(2100, 4, 4, 1, 45, 0, 0),
+        Ambiguous(early: instant(4110446700, 0), late: instant(4110448500, 0)),
+    )
+
+    // 3. RFC 9636 unspecified `-00` and empty-footer post-transition Unspecified.
+    let cambridge = result.unwrap(zone.lookup("America/Cambridge_Bay"))
+    if let Error(Unspecified) = zone.offset_at(cambridge, instant(-1577923201, 0)) {} else {
+        return Error("America/Cambridge_Bay pre-1920 `-00` was not Unspecified")
+    }
+    forward(cambridge, -1577923200, civil(1919, 12, 31, 17, 0, 0, 0), -25200)
+    inverse(cambridge, civil(1919, 12, 31, 17, 0, 0, 0), Unique(instant(-1577923200, 0)))
+
+    let no_footer = result
+        .unwrap(zone
+        .parse(build_tzif_v2(b'3', [1000i64], [0], [(3600i32, 0u8, 0)], b"CET\x00", b"")))
+    forward(no_footer, 999, civil(1970, 1, 1, 1, 16, 39, 0), 3600)
+    if let Error(Unspecified) = zone.offset_at(no_footer, instant(1000, 0)) {} else {
+        return Error("empty-footer TZif at final transition was not Unspecified")
+    }
+    if let Error(Unspecified) = zone.local_at(no_footer, instant(1000, 0)) {} else {
+        return Error("empty-footer TZif local_at at final transition was not Unspecified")
+    }
+    if let Error(
+        Unspecified,
+    ) = zone.from_local(no_footer, civil(1970, 1, 1, 1, 16, 40, 0)) {} else {
+        return Error("empty-footer TZif from_local at final transition was not Unspecified")
+    }
+    Ok(())
+}
