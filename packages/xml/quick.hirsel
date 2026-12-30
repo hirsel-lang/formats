@@ -38,6 +38,8 @@ const NO_BINDING: u64 = 0xffffffffffffffff
 
 const XML_BINDING: u64 = 0xfffffffffffffffe
 
+const XMLNS_BINDING: u64 = 0xfffffffffffffffd
+
 // A byte is an ASCII name character when the classes of its two halves meet.
 const NAME_LOW: Inline[u8, 16] = [10, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 4, 4, 5, 5, 12]
 
@@ -144,8 +146,8 @@ fn quick_name_start(byte: u8) -> bool {
     (lower >= b'a' && lower <= b'z') || byte == b'_'
 }
 
-/// The colon and end of the qualified name at a position. Without a prefix
-/// both are the end.
+/// The colon and end of the ASCII qualified name at a position. Without a prefix
+/// both are the end. A name that goes on with other characters is none.
 fn quick_name(input: Bytes, from: u64, limit: u64) -> Option[(u64, u64)] {
     if from >= list.len(input) || list.len(input) - from < 32 || !quick_name_start(input[from]) {
         return None
@@ -161,7 +163,7 @@ fn quick_name(input: Bytes, from: u64, limit: u64) -> Option[(u64, u64)] {
         return None
     }
     let size: u64 = int.widen(int.trailing_zeros(outside))
-    if size > limit {
+    if size > limit || input[from + size] >= 128 {
         return None
     }
     let colons = simd.bitmask(simd.eq(row, mark)) & (outside ^ (outside - 1))
@@ -685,70 +687,17 @@ fn quick_resolve(p: Parser, from: u64, colon: u64, to: u64, bare: bool) -> Optio
         }
     }
     let mut cost = 0u64
-    let binding = if bare {
+    let number = if bare {
         NO_BINDING
     } else {
-        quick_binding(
-            p,
-            from,
-            if colon == to {
-                from
-            } else {
-                colon
-            },
-            mut cost,
-        )?
-    }
-    Some((binding, Resolved(slot: UNKNOWN, serial: 0, cost: cost, bare: bare)))
-}
-
-/// The binding a prefix refers to, charged as the general lookup charges it.
-fn quick_binding(p: Parser, from: u64, to: u64, mut cost: u64) -> Option[u64] {
-    let size = to - from
-    if size == 3 && list.slice(p.input, from, to) == b"xml" {
-        return Some(XML_BINDING)
-    }
-    if size == 5 && list.slice(p.input, from, to) == b"xmlns" {
-        return None
-    }
-    let mut i = list.len(p.bindings)
-    while i != 0 {
-        i -= 1
-        cost += 1
-        if string.byte_len(p.bindings[i].prefix) == size {
-            cost += size
-            if size == 0 || string.as_bytes(p.bindings[i].prefix) == list.slice(p.input, from, to) {
-                cost += string.byte_len(p.bindings[i].uri)
-                return Some(i)
-            }
+        let prefix = if colon == to {
+            from
+        } else {
+            colon
         }
+        binding(p, list.slice(p.input, from, prefix), mut cost)?
     }
-    if size == 0 {
-        Some(NO_BINDING)
-    } else {
-        None
-    }
-}
-
-fn quick_uri_size(p: Parser, binding: u64) -> u64 {
-    if binding < list.len(p.bindings) {
-        string.byte_len(p.bindings[binding].uri)
-    } else if binding == XML_BINDING {
-        string.byte_len(XML_URI)
-    } else {
-        0
-    }
-}
-
-fn quick_uri(p: Parser, binding: u64) -> Option[String] {
-    if binding < list.len(p.bindings) {
-        let uri = string.as_bytes(p.bindings[binding].uri)
-        quick_text(uri, 0, list.len(uri))
-    } else if binding == XML_BINDING {
-        Some(XML_URI)
-    } else {
-        Some("")
-    }
+    Some((number, Resolved(slot: UNKNOWN, serial: 0, cost: cost, bare: bare)))
 }
 
 /// Whether qualified and expanded names are all distinct. Every pair costs what
@@ -779,9 +728,9 @@ fn quick_distinct(p: Parser, mut cost: u64) -> bool {
             if a.to - a_local == b.to - b_local {
                 cost += a.to - a_local
                 if quick_same(p.input, a_local, a.to, b_local, b.to) {
-                    let size = quick_uri_size(p, a.binding)
+                    let size = string.byte_len(uri_of(p, a.binding))
                     cost += 1
-                    if size == quick_uri_size(p, b.binding) {
+                    if size == string.byte_len(uri_of(p, b.binding)) {
                         cost += size
                         // No declaration can give another prefix the XML namespace.
                         if a.binding == b.binding
@@ -861,7 +810,7 @@ fn quick_shared(
             }
             if string.byte_len(held.name.qualified) == size
                 && string.as_bytes(held.name.qualified) == list.slice(p.input, from, to)
-                && quick_uri_is(p, binding, held.name.namespace_uri) {
+                && uri_of(p, binding) == held.name.namespace_uri {
                 let stamp = p.stamp
                 if let Some(mut same) = p.names[at] {
                     same.stamp = stamp
@@ -873,14 +822,14 @@ fn quick_shared(
             }
         }
     }
-    let Some(take text) = quick_name_text(p, from, colon, to, binding) else {
+    let Some(text) = string.view_utf8(list.slice(p.input, from, to)) else {
         return None
     }
-    let added = name_bytes(text)
-    let short = string.byte_len(text.namespace_uri) <= NAME_URI_BYTES
-    let Ok(take name) = counted(take text) else {
+    let Ok(take name) = shared_name(text, colon - from, uri_of(p, binding)) else {
         return None
     }
+    let added = name_bytes(name)
+    let short = string.byte_len(name.namespace_uri) <= NAME_URI_BYTES
     let id = p.serials
     p.serials += 1
     if short && added <= p.limits.max_bytes {
@@ -921,48 +870,21 @@ fn name_bytes(name: Name) -> u64 {
         + string.byte_len(name.namespace_uri)
 }
 
-fn quick_uri_is(p: Parser, binding: u64, uri: String) -> bool {
-    if binding < list.len(p.bindings) {
-        p.bindings[binding].uri == uri
-    } else if binding == XML_BINDING {
-        uri == XML_URI
-    } else {
-        uri == ""
-    }
-}
-
-fn quick_name_text(p: Parser, from: u64, colon: u64, to: u64, binding: u64) -> Option[Name] {
-    let Some(take qualified) = quick_text(p.input, from, to) else {
-        return None
-    }
-    let (prefix_end, local_from) = if colon == to {
-        (from, from)
-    } else {
-        (colon, colon + 1)
-    }
-    let Some(take prefix) = quick_text(p.input, from, prefix_end) else {
-        return None
-    }
-    let Some(take local) = quick_text(p.input, local_from, to) else {
-        return None
-    }
-    let Some(take namespace_uri) = quick_uri(p, binding) else {
-        return None
-    }
-    Some(Name(
-        qualified: take qualified,
-        prefix: take prefix,
-        local: take local,
-        namespace_uri: take namespace_uri,
-    ))
-}
-
 /// The five references with names, each in the place that two of its bits' groups
 /// give: the bytes after `&`, how many they are, and the character.
 const REFERENCES: Inline[
     u64,
     8,
-] = [0x1, 0x27053b736f7061, 0x1, 0x22053b746f7571, 0x1, 0x3e0300003b7467, 0x3c0300003b746c, 0x2604003b706d61]
+] = [
+    0x1,
+    0x27053b736f7061,
+    0x1,
+    0x22053b746f7571,
+    0x1,
+    0x3e0300003b7467,
+    0x3c0300003b746c,
+    0x2604003b706d61,
+]
 
 /// The size and character of the reference that eight bytes start with, as the low
 /// byte and the one after it. Zero for any other.

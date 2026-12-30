@@ -73,10 +73,10 @@ type Binding {
     uri: String
 }
 
+/// An attribute as it stands. Without a prefix the colon is at the end of its name.
 type RawAttribute {
     qualified: String,
-    prefix: String,
-    local: String,
+    colon: u64,
     value: String
 }
 
@@ -348,6 +348,18 @@ fn declaration(mut p: Parser) -> Result[(), Error] {
 }
 
 fn scan_name(mut p: Parser, qname: bool) -> Result[String, Error] {
+    if in_utf8(p) {
+        let from = p.at
+        let room = order.min(p.steps, p.limits.max_name_bytes)
+        if let Some((colon, to)) = quick_name(p.input, from, room) {
+            if qname || colon == to {
+                if let Some(take name) = quick_text(p.input, from, to) {
+                    advance(mut p, to - from)?
+                    return Ok(take name)
+                }
+            }
+        }
+    }
     let mut cp = peek(p)
     if !name_start(cp) {
         return Error(Syntax)
@@ -427,6 +439,17 @@ fn reference(mut p: Parser) -> Result[u32, Error] {
 
 fn scan_value(mut p: Parser) -> Result[String, Error] {
     let mark = quote(mut p)?
+    if in_utf8(p) {
+        let from = p.at
+        if let Some((end, plain)) = quick_value(p.input, from, int.truncate(mark)) {
+            if end - from < p.steps {
+                if let Some(take value) = decoded(mut p, from, end, IN_QUOTES, plain) {
+                    advance(mut p, end - from + 1)?
+                    return Ok(take value)
+                }
+            }
+        }
+    }
     let mut out: Bytes = list.new()
     while peek(p) != mark {
         let cp = read(mut p)?
@@ -529,26 +552,10 @@ fn instruction(mut p: Parser) -> Result[Instruction, Error] {
     Ok(Instruction(target: take target, data: take data))
 }
 
-fn colon_at(qualified: String) -> Option[u64] {
+/// Where the prefix of a name ends, or the name when it has none.
+fn colon_at(qualified: String) -> u64 {
     let data = string.as_bytes(qualified)
-    for i in 0u64 .. list.len(data) {
-        if data[i] == b':' {
-            return Some(i)
-        }
-    }
-    None
-}
-
-fn split_name(qualified: String) -> Result[(String, String), Error] {
-    match colon_at(qualified) {
-        Some(
-            i,
-        ) => Ok((
-            copy_text(string.slice(qualified, 0, i))?,
-            copy_text(string.slice(qualified, i + 1, string.byte_len(qualified)))?,
-        )),
-        None => Ok(("", copy_text(qualified)?)),
-    }
+    option.unwrap_or(list.find_byte(data, 0, list.len(data), b':'), list.len(data))
 }
 
 fn same(mut p: Parser, a: String, b: String) -> Result[bool, Error] {
@@ -561,39 +568,45 @@ fn same(mut p: Parser, a: String, b: String) -> Result[bool, Error] {
     Ok(a == b)
 }
 
-fn binding(mut p: Parser, prefix: String) -> Result[String, Error] {
-    if prefix == "xml" {
-        return Ok(XML_URI)
+/// The number of the declaration that a prefix has now. None when it has none.
+/// Every declaration looked at costs a step, and its prefix and URI when they fit.
+fn binding(p: Parser, prefix: Bytes, mut cost: u64) -> Option[u64] {
+    let size = list.len(prefix)
+    if size == 3 && prefix == b"xml" {
+        return Some(XML_BINDING)
     }
-    if list.is_empty(p.bindings) {
-        return if prefix == "" {
-            Ok("")
-        } else {
-            Error(BadNamespace)
-        }
-    }
-    if prefix == "xmlns" {
-        return Error(BadNamespace)
+    if size == 5 && prefix == b"xmlns" {
+        return None
     }
     let mut i = list.len(p.bindings)
     while i != 0 {
         i -= 1
-        // Borrow the list only for the comparison and debit before the next lookup.
-        let len = string.byte_len(p.bindings[i].prefix)
-        charge(mut p, 1)?
-        if len == string.byte_len(prefix) {
-            charge(mut p, len)?
-            if p.bindings[i].prefix == prefix {
-                let size = string.byte_len(p.bindings[i].uri)
-                charge(mut p, size)?
-                return copy_text(p.bindings[i].uri)
+        cost += 1
+        if string.byte_len(p.bindings[i].prefix) == size {
+            cost += size
+            if size == 0 || string.as_bytes(p.bindings[i].prefix) == prefix {
+                cost += string.byte_len(p.bindings[i].uri)
+                return Some(i)
             }
         }
     }
-    if prefix == "" {
-        return Ok("")
+    if size == 0 {
+        Some(NO_BINDING)
+    } else {
+        None
     }
-    Error(BadNamespace)
+}
+
+fn uri_of(p: Parser, binding: u64) -> View[String] in p {
+    if binding < list.len(p.bindings) {
+        p.bindings[binding].uri
+    } else if binding == XML_BINDING {
+        XML_URI
+    } else if binding == XMLNS_BINDING {
+        XMLNS_URI
+    } else {
+        ""
+    }
 }
 
 fn declare(mut p: Parser, prefix: String, uri: String) -> Result[(), Error] {
@@ -620,47 +633,66 @@ fn leave(mut p: Parser, scope: u64) {
     }
 }
 
-fn namespace_decl(prefix: String, local: String) -> bool {
-    prefix == "xmlns" || (prefix == "" && local == "xmlns")
-}
-
 fn resolved(
     mut p: Parser,
-    take qualified: String,
-    take prefix: String,
-    take local: String,
+    qualified: String,
+    colon: u64,
     attribute: bool,
 ) -> Result[Rc[Name], Error] {
-    let uri = if attribute && namespace_decl(prefix, local) {
-        XMLNS_URI
-    } else if attribute && prefix == "" {
-        ""
+    let bare = colon == string.byte_len(qualified)
+    let number = if attribute
+        && (qualified == "xmlns" || string.slice(qualified, 0, colon) == "xmlns") {
+        XMLNS_BINDING
+    } else if attribute && bare {
+        NO_BINDING
     } else {
-        binding(mut p, prefix)?
+        let prefix = if bare {
+            0
+        } else {
+            colon
+        }
+        let mut cost = 0u64
+        let found = binding(p, list.slice(string.as_bytes(qualified), 0, prefix), mut cost)
+        charge(mut p, cost)?
+        let Some(number) = found else {
+            return Error(BadNamespace)
+        }
+        number
     }
-    match counted(Name(
-        qualified: take qualified,
-        prefix: take prefix,
-        local: take local,
-        namespace_uri: take uri,
-    )) {
-        Ok(take name) => Ok(take name),
-        Error(c) => Error(Resources(c)),
-    }
+    let name = shared_name(qualified, colon, uri_of(p, number)) ?=> Resources
+    Ok(take name)
 }
 
-/// The charge of a counted name: four strings and the count.
-const COUNTED_NAME: u64 = 104
+/// The charge of a shared name without its text: four strings and the count.
+const SHARED_NAME: u64 = 104
 
-/// A shared name. `rc.new` would raise a refusal, so ask for its room first and
-/// return the refusal as an error.
-fn counted(take name: Name) -> Result[Rc[Name], Capacity] {
+/// The charge of a text: whole words.
+fn words(size: u64) -> u64 noalloc {
+    (size + 7) & 0xfffffffffffffff8
+}
+
+/// A shared name, from its spelling with a colon at `colon` or none. Allocating
+/// would raise a refusal, so ask for all the room first and return it as an error.
+fn shared_name(qualified: String, colon: u64, uri: String) -> Result[Rc[Name], Capacity] {
+    let size = string.byte_len(qualified)
+    let (prefix, local) = if colon == size {
+        (0u64, 0u64)
+    } else {
+        (colon, colon + 1)
+    }
+    let text = words(size) + words(prefix) + words(size - local) + words(string.byte_len(uri))
     let _ = (
-        bound bytes COUNTED_NAME {
+        bound bytes SHARED_NAME + text {
             ()
         }
     )?
-    Ok(rc.new(take name))
+    Ok(rc
+        .new(Name(
+        qualified: string.from(qualified),
+        prefix: string.from(string.slice(qualified, 0, prefix)),
+        local: string.from(string.slice(qualified, local, size)),
+        namespace_uri: string.from(uri),
+    )))
 }
 
 const LINEAR_ATTRIBUTES: u64 = 8
@@ -804,22 +836,14 @@ fn read_attributes(mut p: Parser) -> Result[List[RawAttribute], Error] {
         check_raw(mut p, raw, mut raw_seen, qualified)?
         equals(mut p)?
         let value = scan_value(mut p)?
-        let (take prefix, take local) = split_name(qualified)?
-        if prefix == "xmlns" {
-            declare(mut p, local, value)?
-        } else if prefix == "" && local == "xmlns" {
+        let colon = colon_at(qualified)
+        if qualified == "xmlns" {
             declare(mut p, "", value)?
+        } else if string.slice(qualified, 0, colon) == "xmlns" {
+            declare(mut p, string.slice(qualified, colon + 1, string.byte_len(qualified)), value)?
         }
         reserve(mut raw, 1)?
-        list.push(
-            mut raw,
-            RawAttribute(
-                qualified: take qualified,
-                prefix: take prefix,
-                local: take local,
-                value: take value,
-            ),
-        )
+        list.push(mut raw, RawAttribute(qualified: take qualified, colon: colon, value: take value))
         if tag_end(mut p)? {
             return Ok(take raw)
         }
@@ -837,13 +861,8 @@ fn resolve_attributes(
     let wide = list.len(raw) > LINEAR_ATTRIBUTES
     reserve(mut attributes, list.len(raw))?
     while let Some(take item) = list.pop(mut raw) {
-        let RawAttribute(
-            qualified: take raw_name,
-            prefix: take raw_prefix,
-            local: take raw_local,
-            value: take value,
-        ) = take item
-        let name = resolved(mut p, take raw_name, take raw_prefix, take raw_local, true)?
+        let RawAttribute(qualified: take qualified, colon: colon, value: take value) = take item
+        let name = resolved(mut p, qualified, colon, true)?
         if wide {
             check_expanded(mut p, attributes, mut locals, mut spaces, name)?
         } else {
@@ -872,8 +891,7 @@ fn start_tag(mut p: Parser) -> Result[Event, Error] {
     } else {
         read_attributes(mut p)?
     }
-    let (take prefix, take local) = split_name(tag)?
-    let element_name = resolved(mut p, take tag, take prefix, take local, false)?
+    let element_name = resolved(mut p, tag, colon_at(tag), false)?
     let attributes = if list.is_empty(raw) {
         list.new()
     } else {

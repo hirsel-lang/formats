@@ -1,10 +1,7 @@
 // A byte does not stand for itself when the classes of its two halves meet:
 // `&`, `]`, controls other than tab and line feed (two classes), the lead byte
 // that U+FFFE and U+FFFF share, `<`, both quotes, and tab and line feed.
-const CLASS_LOW: Inline[
-    u8,
-    16,
-] = [12, 12, 76, 12, 12, 12, 13, 76, 12, 136, 136, 12, 44, 14, 12, 28]
+const CLASS_LOW: Inline[u8, 16] = [12, 12, 76, 12, 12, 12, 13, 76, 12, 136, 136, 12, 44, 14, 12, 28]
 
 const CLASS_HIGH: Inline[u8, 16] = [132, 8, 65, 32, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0]
 

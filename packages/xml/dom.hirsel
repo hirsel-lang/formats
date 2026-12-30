@@ -99,9 +99,20 @@ fn read_document(mut p: Parser, direct: bool) -> Result[Document, Error] {
         tags: 0,
     )
     side_room(mut d, 0)?
+    // Zeros after the input let the scan read up to its end. A large one would be
+    // copied for them, and its last nodes are few.
+    if direct && list.len(p.input) <= SCAN_COPY {
+        reserve(mut p.input, SCAN_MARGIN)?
+    }
+    let size = list.len(p.input)
     loop {
-        if direct && !scan_nodes(mut p, mut d) {
-            return Error(StepLimit)
+        if direct {
+            let _ = list.fill_within(mut p.input, SCAN_MARGIN, 0)
+            let read = scan_nodes(mut p, mut d)
+            list.truncate(mut p.input, size)
+            if !read {
+                return Error(StepLimit)
+            }
         }
         restack(mut p, d)?
         match pull(mut p)? {
@@ -109,8 +120,13 @@ fn read_document(mut p: Parser, direct: bool) -> Result[Document, Error] {
             None => break,
         }
     }
-    if direct && !settle_rough(p.input, mut d) {
-        return Error(BadCharacter)
+    if direct {
+        let _ = list.fill_within(mut p.input, SCAN_MARGIN, 0)
+        let settled = settle_rough(p.input, mut d)
+        list.truncate(mut p.input, size)
+        if !settled {
+            return Error(BadCharacter)
+        }
     }
     let Draft(
         rows: take rows,
@@ -139,7 +155,9 @@ fn read_document(mut p: Parser, direct: bool) -> Result[Document, Error] {
         list.new()
     }
     match string.from_utf8(take input) {
-        Ok(take whole) => Ok(Document(
+        Ok(
+            take whole,
+        ) => Ok(Document(
             root_index: int.widen(root_row),
             text: take whole,
             side: text(take side)?,
@@ -227,13 +245,7 @@ fn add_event(mut d: Draft, take event: Event) -> Result[(), Error] {
         },
         ProcessingInstruction(pi) => {
             let (from, to) = side_text(mut d, pi.data)?
-            let target = counted(Name(
-                qualified: copy_text(pi.target)?,
-                prefix: "",
-                local: copy_text(pi.target)?,
-                namespace_uri: "",
-            ))
-                ?=> Resources
+            let target = shared_name(pi.target, string.byte_len(pi.target), "") ?=> Resources
             let id = keep(mut d, target)?
             add_row(mut d, InstructionNode, id, from, to)
         },

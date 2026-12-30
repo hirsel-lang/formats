@@ -302,7 +302,10 @@ fn emit_instruction(mut out: Output, doc: Document, row: Row) -> Result[(), Erro
 fn render_document(doc: Document, limits: Limits, canonical_form: bool) -> Result[Bytes, Error] {
     let names = spell(doc, limits)?
     let mut out = Output(data: list.new(), limit: limits.max_bytes, canonical: canonical_form)
-    reserve(mut out.data, order.min(limits.max_bytes, string.byte_len(doc.text) + string.byte_len(doc.side) + 1024))?
+    reserve(
+        mut out.data,
+        order.min(limits.max_bytes, string.byte_len(doc.text) + string.byte_len(doc.side) + 1024),
+    )?
     let count = list.len(doc.rows)
     let escapes: Simd[u8, 16] = simd.from(
         if canonical_form {

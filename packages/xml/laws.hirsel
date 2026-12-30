@@ -1010,7 +1010,9 @@ fn deep_namespace_shadowing() {
 
 @test
 fn name_and_index_refusals() {
-    for room in 16u64 .. 120 {
+    // The spelling is read first, into a word. The name asks for a node of four
+    // strings and a count and for a word each for its two texts.
+    for room in 8u64 .. 128 {
         let mut p = result.unwrap(xml.reader(b"<r/>", xml.defaults()))
         let read = bound bytes room {
             match xml.next(mut p) {
@@ -1035,7 +1037,7 @@ fn name_and_index_refusals() {
             }
         }
         let (req, avail) = result.unwrap(read)
-        if req != 104 || avail != room - 16 {
+        if req != 4 * 24 + 8 + 2 * 8 || avail != room - 8 {
             fail("room=\(room) req=\(req) avail=\(avail)")
         }
     }
@@ -1482,6 +1484,20 @@ fn fuzz_differential_pull_stream_dom_and_roundtrip() -> Result[(), String] {
         b"<r><ab>]]></ab></r>",
     ] {
         check_xml_differential(raw, caps)?
+    }
+    // 5. One byte more, or another one, at every place of a document with every kind of node.
+    let whole =
+        b"<r xmlns:p='u'><ab k=\"1\" p:k='2'>t&amp;</ab><ab/><!--n--><?pi d?><![CDATA[x]]><?q?>]] </r>"
+    for at in 0u64 .. list.len(whole) {
+        for byte in b"<>/=\"&;!?-[]: \r\x00\x80a" {
+            for rest in at .. at + 2 {
+                let mut raw: Bytes = list.new()
+                list.append(mut raw, list.slice(whole, 0, at))
+                list.push(mut raw, byte)
+                list.append(mut raw, list.slice(whole, rest, list.len(whole)))
+                check_xml_differential(raw, caps)?
+            }
+        }
     }
     Ok(())
 }

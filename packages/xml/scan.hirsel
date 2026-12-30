@@ -61,6 +61,9 @@ const PROBES: u64 = 8
 /// The scan stops this far before the end, so it can read whole rows anywhere.
 const SCAN_MARGIN: u64 = 128
 
+/// The most input to copy so that it has a margin of zeros.
+const SCAN_COPY: u64 = 16384
+
 /// Where a scan is. `at` is where the next node starts. `extra` is what the nodes
 /// cost beyond their bytes, at least. So many of the `attributes` and the `rough`
 /// are of whole nodes. `tag` is the name of the last tag. `open`
@@ -221,10 +224,7 @@ fn scan_run(
         if input[at] == b'<' && input[at + 1] != b'/' {
             let start = at + 1
             if held {
-                let _ = list.push_within(
-                    mut open,
-                    c.held,
-                )
+                let _ = list.push_within(mut open, c.held)
                 c.depth += 1
                 held = false
                 if list.capacity(open) == c.depth {
@@ -499,7 +499,8 @@ fn scan_run(
                 break
             }
             if !empty {
-                c.held = Open(
+                c
+                    .held = Open(
                     row: int.truncate(row_count),
                     from: int.truncate(start),
                     size: int.truncate(size),
@@ -600,10 +601,7 @@ fn scan_run(
         }
     }
     if held {
-        let _ = list.push_within(
-            mut open,
-            c.held,
-        )
+        let _ = list.push_within(mut open, c.held)
     }
     c.at = at
     halt
@@ -664,7 +662,8 @@ fn settle_rough(input: Bytes, mut d: Draft) -> bool {
         )
     }
     let mut to = list.len(d.side)
-    if d.base + to + size >= int.widen(NOWHERE) || result.is_err(list.try_reserve(mut d.side, size)) {
+    if d.base + to + size >= int.widen(NOWHERE)
+        || result.is_err(list.try_reserve(mut d.side, size)) {
         return false
     }
     let _ = list.fill_within(mut d.side, size, 0)
@@ -762,7 +761,7 @@ fn scan_literal(p: Parser, mut d: Draft, mut c: Cursor) -> bool {
             return false
         }
         from = quick_skip(p.input, to)
-        if from == to && p.input[from] != b'?' {
+        if from == to && (p.input[from] != b'?' || p.input[from + 1] != b'>') {
             return false
         }
         let id = intern(p, mut d, start + 2, colon, to, true)
@@ -834,10 +833,12 @@ fn quick_skip(input: Bytes, from: u64) -> u64 {
 fn name_room(mut d: Draft) -> bool {
     // The general parser numbers names by itself.
     let count = list.len(d.kept)
-    let more = count + 1 - list.len(d.names)
-    if result.is_err(list.try_reserve(mut d.names, more))
-        || result.is_err(list.try_reserve(mut d.met, more)) {
-        return false
+    if list.capacity(d.names) <= count || list.capacity(d.met) <= count {
+        let more = count + 16 - list.len(d.names)
+        if result.is_err(list.try_reserve(mut d.names, more))
+            || result.is_err(list.try_reserve(mut d.met, more)) {
+            return false
+        }
     }
     while list.len(d.names) < count {
         list.push(mut d.names, unknown_name())
@@ -946,27 +947,28 @@ fn intern(p: Parser, mut d: Draft, from: u64, colon: u64, to: u64, attribute: bo
             }
         }
         // A new name, or one to resolve again after a declaration came or went.
-        let mut binding = NO_BINDING
+        let mut number = NO_BINDING
         if !bare {
             let prefix = if colon == to {
                 from
             } else {
                 colon
             }
-            let Some(found) = quick_binding(p, from, prefix, mut name.cost) else {
+            let Some(found) = binding(p, list.slice(p.input, from, prefix), mut name.cost) else {
                 return UNKNOWN
             }
-            binding = found
+            number = found
         }
-        if known != UNKNOWN && quick_uri_is(p, binding, d.kept[known].namespace_uri) {
+        let uri = uri_of(p, number)
+        if known != UNKNOWN && uri == d.kept[known].namespace_uri {
             d.names[known].stamp = p.stamp
             d.names[known].cost = name.cost
             return known
         }
-        let Some(take text) = quick_name_text(p, from, colon, to, binding) else {
+        let Some(text) = string.view_utf8(list.slice(p.input, from, to)) else {
             return UNKNOWN
         }
-        let Ok(take shared) = counted(take text) else {
+        let Ok(take shared) = shared_name(text, colon - from, uri) else {
             return UNKNOWN
         }
         if result.is_err(keep(mut d, shared)) {

@@ -313,17 +313,7 @@ fn hold(mut p: Parser, take event: Event) -> Result[Token, Error] {
         },
         ProcessingInstruction(take pi) => {
             hold_text(mut p.held, pi.data)?
-            p
-                .held
-                .name = Some(
-                counted(Name(
-                    qualified: copy_text(pi.target)?,
-                    prefix: "",
-                    local: copy_text(pi.target)?,
-                    namespace_uri: "",
-                ))
-                    ?=> Resources,
-            )
+            p.held.name = Some(shared_name(pi.target, string.byte_len(pi.target), "") ?=> Resources)
             p.held.open = false
             Ok(Instructed)
         },
