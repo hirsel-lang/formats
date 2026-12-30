@@ -35,9 +35,13 @@ pub fn raw_blocks() -> Result[(), String] {
             }
         }
     }
+    // The tag says that a length byte follows, not that 61 bytes do.
+    let mut long_form: Bytes = [61, 240]
+    list.fill(mut long_form, 61, 255)
     let invalid: List[
         Bytes,
     ] = [
+        long_form,
         [2, 8, 255, 255, 255],
         [3, 8, 255, 255],
         [1, 240],
@@ -506,22 +510,31 @@ pub fn append_copy_boundaries_and_rollback() -> Result[(), String] {
     for i in 0u64 .. 64 {
         list.push(mut seed, int.narrow(i))
     }
-    let offsets: List[u64] = [0, 1, 2, 15, 16, 17, 31, 32, 63, 64, 65]
-    let rooms: List[u64] = [63, 64, 65]
     for n in 1u64 .. 65 {
-        for offset in offsets {
+        // The copy ends the block, or a literal of these lengths does.
+        let rooms: List[u64] = [n, n + 1, n + 15, n + 16, n + 17, 63, 64, 65, n + 80]
+        for offset in 0u64 .. 66 {
             for room in rooms {
-                let mut block: Bytes = list.new()
-                push_varint(mut block, 64 + room)
-                push_literal_encoded(mut block, seed, 1)
-                list.push(mut block, int.narrow(2 + 4 * (n - 1)))
-                list.push(mut block, int.narrow(offset))
-                list.push(mut block, 0)
+                let mut tags: Bytes = list.new()
+                push_literal_encoded(mut tags, seed, 1)
+                list.push(mut tags, int.narrow(2 + 4 * (n - 1)))
+                list.push(mut tags, int.narrow(offset))
+                list.push(mut tags, 0)
                 if room > n {
-                    push_literal_encoded(mut block, list.slice(seed, 0, room - n), 0)
+                    let mut tail: Bytes = list.new()
+                    for i in n .. room {
+                        list.push(mut tail, int.narrow(i))
+                    }
+                    push_literal_encoded(mut tags, tail, 0)
                 }
-                check_append(block, 64 + room)?
-                check_append(list.slice(block, 0, list.len(block) - 1), 64 + room)?
+                // The last tag ends with the block, or one byte past it.
+                for past in 0u64 .. 2 {
+                    let mut block: Bytes = list.new()
+                    push_varint(mut block, 64 + room - past)
+                    list.append(mut block, tags)
+                    check_append(block, 64 + room)?
+                    check_append(list.slice(block, 0, list.len(block) - 1), 64 + room)?
+                }
             }
         }
     }

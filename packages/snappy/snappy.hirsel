@@ -10,6 +10,42 @@ const MAX_HASH_TABLE_BITS: u64 = 14
 
 const INPUT_MARGIN: u64 = 15
 
+// For the tag of a copy with a one- or two-byte offset: the length in the low
+// byte, above it the offset bits that the tag holds, in their place, and in the
+// upper half the mask of the offset bytes that follow.
+fn tags() -> Inline[u32, 256] noalloc {
+    let mut t: Inline[u32, 256] = [0; 256]
+    for i in 0u64 .. 256 {
+        if i & 3 == 1 {
+            t[i] = int.truncate(4 + ((i >> 2) & 7) + ((i >> 5) << 8) + 0xff0000)
+        } else if i & 3 == 2 {
+            t[i] = int.truncate((i >> 2) + 1 + 0xffff0000)
+        }
+    }
+    t
+}
+
+const TAGS: Inline[u32, 256] = tags()
+
+// Row d repeats the first d bytes of a lane over four lanes. Row 0 counts up.
+fn patterns() -> Inline[u8, 1024] noalloc {
+    let mut t: Inline[u8, 1024] = [0; 1024]
+    for d in 0u64 .. 16 {
+        for i in 0u64 .. 64 {
+            t[d * 64 + i] = int.truncate(
+                if d == 0 {
+                    i
+                } else {
+                    i % d
+                },
+            )
+        }
+    }
+    t
+}
+
+const PATTERN: Inline[u8, 1024] = patterns()
+
 /// Upper bound on the encoded byte length of a single raw Snappy block, or
 /// `None` when `input_len` exceeds the 32-bit Snappy block length limit.
 pub fn max_encoded_len(input_len: u64) -> Option[u64] noalloc {
@@ -237,136 +273,239 @@ pub fn decode_into(data: Bytes, max_output: u64, mut out: Bytes) -> Result[(), F
         return Error(OutputLimit)
     }
     let start = list.len(out)
-    if let Error(fault) = body(data, at, length, start, mut out) {
-        list.truncate(mut out, start)
-        return Error(fault)
+    let end = list.len(data)
+    if at == end {
+        return if length == 0 {
+            Ok(())
+        } else {
+            Error(LengthMismatch)
+        }
     }
-    Ok(())
+    let rest = end - at
+    if rest > length {
+        // Only literals take more input than they give. One may be the whole block.
+        let next = end - length
+        let whole = if length <= 60 {
+            next == at + 1 && int.widen(data[at]) + 4 == length * 4
+        } else {
+            let tag = read_tag(data, at)?
+            tag.offset == 0 && tag.size == length && tag.next == next
+        }
+        if whole {
+            list.append(mut out, list.slice(data, next, end))
+            return Ok(())
+        }
+    }
+    // No tag gives more than 64 bytes for 3 bytes of input, so a longer block
+    // ends with a fault before it fills this much.
+    let room = order.min(length, rest * 64 / 3)
+    // Lanes may run over the end of the block into spare capacity. Only an empty
+    // list grows for that alone, since it has nothing to move.
+    let spare = list.capacity(out) - start
+    if spare < room || (start == 0 && spare < room + LANES) {
+        list.reserve(mut out, room + LANES)
+    }
+    list.fill(mut out, order.min(room + LANES, list.capacity(out) - start), 0)
+    let result = body(data, at, length, start, mut out)
+    list.truncate(
+        mut out,
+        if result == Ok(()) {
+            start + length
+        } else {
+            start
+        },
+    )
+    result
 }
 
-fn grow(mut out: Bytes, start: u64, length: u64, need: u64, chunk: u64) -> Result[(), Fault] {
-    if need > length {
-        return Error(LengthMismatch)
-    }
-    let available = list.len(out) - start
-    list.fill(mut out, order.min(length - available, order.max(need - available, chunk)), 0)
-    Ok(())
+type Tag {
+    // For a literal 0.
+    offset: u64,
+    size: u64,
+    next: u64,
 }
 
-fn body(data: Bytes, first: u64, length: u64, start: u64, mut out: Bytes) -> Result[(), Fault] {
-    let chunk = order.min(list.len(data), 16384) * 4
+fn read_tag(data: Bytes, first: u64) -> Result[Tag, Fault] noalloc {
+    let tag: u64 = int.widen(data[first])
+    let at = first + 1
+    let kind = tag & 3
+    let short = (tag >> 2) + 1
+    // The bytes after the tag that hold the length or the offset.
+    let extra = if kind == 0 {
+        int.saturating_sub(short, 60)
+    } else if kind == 3 {
+        4
+    } else {
+        kind
+    }
+    if extra > list.len(data) - at {
+        return Error(Truncated)
+    }
+    let mut value = 0u64
+    for i in 0u64 .. extra {
+        value |= int.widen(data[at + i]) << (8 * i)
+    }
+    let next = at + extra
+    if kind == 0 {
+        let size = if extra == 0 {
+            short
+        } else {
+            value + 1
+        }
+        if size > list.len(data) - next {
+            return Error(Truncated)
+        }
+        return Ok(Tag(offset: 0, size: size, next: next))
+    }
+    let mut size = short
+    if kind == 1 {
+        value |= (tag >> 5) << 8
+        size = 4 + ((tag >> 2) & 7)
+    }
+    if value == 0 {
+        return Error(InvalidOffset)
+    }
+    Ok(Tag(offset: value, size: size, next: next))
+}
+
+type Cursor {
+    at: u64,
+    pos: u64,
+}
+
+// The most that one turn of the wide loop writes.
+const LANES: u64 = 64
+
+// Decodes in whole lanes while both ends are far away. It stops before the
+// first tag that is long, unusual or refused, which the careful step reads
+// again. Without a call the length of out stays known, so few checks remain.
+fn wide(src: Bytes, mut out: Bytes, low: u64, first: u64, start: u64) -> Cursor noalloc {
     let mut at = first
-    // Only [start, pos) is copy history. Lanes can overwrite the initialized
-    // tail beyond pos, which never extends past the block's declared length.
     let mut pos = start
-    let mut out_len = start
-    while at < list.len(data) {
-        let end = list.len(data)
-        let tag = data[at]
-        at = int.wrapping_add(at, 1)
+    let n = list.len(src)
+    let size = list.len(out)
+    if n < 3 || size < LANES {
+        return Cursor(at: at, pos: pos)
+    }
+    let in_last = n - 3
+    let last = size - LANES
+    while at <= in_last && pos <= last {
+        let tag: u64 = int.widen(src[at])
+        let next = int.wrapping_add(at, 1)
         let kind = tag & 3
-        let short: u64 = int.widen(tag >> 2)
-        let room = int.wrapping_sub(out_len, pos)
         if kind == 0 {
-            if short < 16 && int.wrapping_sub(end, at) >= 16 && room >= 16 {
-                let v: Simd[u8, 16] = list.lanes(data, at)
-                list.set_lanes(mut out, pos, v)
-                at = int.wrapping_add(at, short + 1)
-                pos = int.wrapping_add(pos, short + 1)
+            let length = int.wrapping_add(tag >> 2, 1)
+            let ahead = int.wrapping_sub(n, at)
+            if ahead < 17 {
+                if length >= ahead || n < 16 {
+                    break
+                }
+                // The last lane of the input, moved down to the literal.
+                let v: Simd[u8, 16] = list.lanes(src, int.wrapping_sub(n, 16))
+                let down: Simd[u8, 16] = inline.lanes(PATTERN, 17 - ahead)
+                list.set_lanes(mut out, pos, simd.swizzle(v, down))
+                pos = int.wrapping_add(pos, length)
+                at = int.wrapping_add(next, length)
                 continue
             }
-            let mut n = short + 1
-            if short >= 60 {
-                let extra = short - 59
-                if extra > end - at {
-                    return Error(Truncated)
+            if length > 16 {
+                if length > 60 || ahead < 65 {
+                    break
                 }
-                n = 0
-                for i in 0u64 .. extra {
-                    n |= int.widen(data[at + i]) << (8 * i)
-                }
-                n += 1
-                at += extra
+                let b: Simd[u8, 16] = list.lanes(src, int.wrapping_add(at, 17))
+                let c: Simd[u8, 16] = list.lanes(src, int.wrapping_add(at, 33))
+                let d: Simd[u8, 16] = list.lanes(src, int.wrapping_add(at, 49))
+                list.set_lanes(mut out, int.wrapping_add(pos, 16), b)
+                list.set_lanes(mut out, int.wrapping_add(pos, 32), c)
+                list.set_lanes(mut out, int.wrapping_add(pos, 48), d)
             }
-            if n > end - at {
-                return Error(Truncated)
-            }
-            if n > room {
-                if n == length && pos == start && n == end - at {
-                    list.append(mut out, list.slice(data, at, end))
-                    return Ok(())
-                }
-                grow(mut out, start, length, pos - start + n, chunk)?
-                out_len = list.len(out)
-            }
-            list.copy_from_slice(mut out, pos, list.slice(data, at, at + n))
-            at += n
-            pos += n
+            let a: Simd[u8, 16] = list.lanes(src, int.wrapping_add(at, 1))
+            list.set_lanes(mut out, pos, a)
+            pos = int.wrapping_add(pos, length)
+            at = int.wrapping_add(next, length)
             continue
         }
-        let mut size = short + 1
-        let offset: u64 = if kind == 2 {
-            if int.wrapping_sub(end, at) < 2 {
-                return Error(Truncated)
-            }
-            let v: u16 = list.word_le(data, at)
-            at = int.wrapping_add(at, 2)
-            int.widen(v)
-        } else if kind == 1 {
-            if at == end {
-                return Error(Truncated)
-            }
-            let low: u64 = int.widen(data[at])
-            at = int.wrapping_add(at, 1)
-            size = 4 + (short & 7)
-            ((short >> 3) << 8) | low
-        } else {
-            if end - at < 4 {
-                return Error(Truncated)
-            }
-            let v: u32 = list.word_le(data, at)
-            at += 4
-            int.widen(v)
-        }
-        if int.wrapping_sub(offset, 1) >= int.wrapping_sub(pos, start) {
-            return Error(InvalidOffset)
-        }
+        let entry: u64 = int.widen(TAGS[tag])
+        let word: u16 = list.word_le(src, int.wrapping_add(at, 1))
+        // A four-byte offset gives 0 here.
+        let offset = (int.widen(word) & (entry >> 16)) | (entry & 0x700)
+        let length = entry & 0xff
         let from = int.wrapping_sub(pos, offset)
-        if offset >= 32 && room >= 64 {
-            let a: Simd[u8, 32] = list.lanes(out, from)
-            list.set_lanes(mut out, pos, a)
-            if size > 32 {
-                let b: Simd[u8, 32] = list.lanes(out, int.wrapping_add(from, 32))
-                list.set_lanes(mut out, int.wrapping_add(pos, 32), b)
-            }
-        } else if offset >= 16 && room >= 64 {
+        if from >= pos || from < low {
+            break
+        }
+        if offset >= 16 {
             let a: Simd[u8, 16] = list.lanes(out, from)
             list.set_lanes(mut out, pos, a)
-            let b: Simd[u8, 16] = list.lanes(out, int.wrapping_add(from, 16))
-            list.set_lanes(mut out, int.wrapping_add(pos, 16), b)
-            if size > 32 {
-                let tail = int.wrapping_add(pos, 32)
-                let c: Simd[u8, 32] = list.lanes(out, int.wrapping_sub(tail, offset * 2))
-                list.set_lanes(mut out, tail, c)
+            if length > 16 {
+                let b: Simd[u8, 16] = list.lanes(out, int.wrapping_add(from, 16))
+                list.set_lanes(mut out, int.wrapping_add(pos, 16), b)
+                let c: Simd[u8, 16] = list.lanes(out, int.wrapping_add(from, 32))
+                list.set_lanes(mut out, int.wrapping_add(pos, 32), c)
+                let d: Simd[u8, 16] = list.lanes(out, int.wrapping_add(from, 48))
+                list.set_lanes(mut out, int.wrapping_add(pos, 48), d)
             }
         } else {
-            if size > room {
-                grow(mut out, start, length, pos - start + size, chunk)?
-                out_len = list.len(out)
-            }
-            if offset == 1 {
-                let byte = out[from]
-                list.fill_slice(mut out, pos, size, byte)
-            } else {
-                let mut done = 0u64
-                while done < size {
-                    let n = order.min(int.wrapping_add(offset, done), int.wrapping_sub(size, done))
-                    list.copy_within(mut out, from, int.wrapping_add(pos, done), n)
-                    done = int.wrapping_add(done, n)
-                }
+            let v: Simd[u8, 16] = list.lanes(out, from)
+            let row = (offset & 15) << 6
+            let a: Simd[u8, 16] = inline.lanes(PATTERN, row)
+            let b: Simd[u8, 16] = inline.lanes(PATTERN, row + 16)
+            let c: Simd[u8, 16] = inline.lanes(PATTERN, row + 32)
+            let d: Simd[u8, 16] = inline.lanes(PATTERN, row + 48)
+            list.set_lanes(mut out, pos, simd.swizzle(v, a))
+            list.set_lanes(mut out, int.wrapping_add(pos, 16), simd.swizzle(v, b))
+            list.set_lanes(mut out, int.wrapping_add(pos, 32), simd.swizzle(v, c))
+            list.set_lanes(mut out, int.wrapping_add(pos, 48), simd.swizzle(v, d))
+        }
+        pos = int.wrapping_add(pos, length)
+        at = int.wrapping_add(next, kind)
+    }
+    Cursor(at: at, pos: pos)
+}
+
+// Leaves up to LANES bytes after the block.
+fn body(
+    data: Bytes,
+    first: u64,
+    length: u64,
+    start: u64,
+    mut out: Bytes,
+) -> Result[(), Fault] noalloc {
+    let mut at = first
+    let mut pos = start
+    let end = list.len(data)
+    loop {
+        let far = wide(data, mut out, start, at, pos)
+        at = far.at
+        pos = far.pos
+        if pos - start > length {
+            return Error(LengthMismatch)
+        }
+        if at >= end {
+            break
+        }
+        let tag = read_tag(data, at)?
+        if tag.offset > pos - start {
+            return Error(InvalidOffset)
+        }
+        if tag.size > length - (pos - start) {
+            return Error(LengthMismatch)
+        }
+        at = tag.next
+        if tag.offset == 0 {
+            list.copy_from_slice(mut out, pos, list.slice(data, at, at + tag.size))
+            at += tag.size
+        } else {
+            // Every round doubles what the next one can copy.
+            let from = pos - tag.offset
+            let mut done = 0u64
+            while done < tag.size {
+                let n = order.min(tag.offset + done, tag.size - done)
+                list.copy_within(mut out, from, pos + done, n)
+                done += n
             }
         }
-        pos = int.wrapping_add(pos, size)
+        pos += tag.size
     }
     if pos - start != length {
         return Error(LengthMismatch)

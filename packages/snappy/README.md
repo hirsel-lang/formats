@@ -6,8 +6,9 @@ the upper bound on the encoded block size.
 
 `snappy.decode(data, max_output)` decodes exactly one raw block. It checks
 the unsigned 32-bit length against the caller's byte limit before reserving
-output. Pass the remaining budget when decoding multiple blocks. Handle
-framing and checksums outside this package.
+output, and reserves at most 64 bytes for every 3 bytes of input, plus 64.
+Pass the remaining budget when decoding multiple blocks. Handle framing and
+checksums outside this package.
 
 `snappy.decode_into(data, max_output, mut out)` appends one block. The
 limit applies to the new bytes. Copy offsets stay inside that block, and
