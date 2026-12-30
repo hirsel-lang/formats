@@ -116,12 +116,16 @@ fn plain_prefix(row: Simd[u8, 32], length: u64, escapes: Simd[u8, 16]) -> bool n
 
 fn escape_range(
     mut out: Output,
-    source: Bytes,
-    to: u64,
+    doc: Document,
+    from: u32,
+    end: u32,
     escapes: Simd[u8, 16],
 ) -> Result[(), Error] {
+    let (held, start) = source_at(doc, from)
+    let source = string.as_bytes(held)
     let size = list.len(source)
-    let mut at = 0u64
+    let to = start + int.widen(end - from)
+    let mut at = start
     while at < to {
         if list.capacity(out.data) - list.len(out.data) < 64 {
             admit_output(mut out, to - at, 64)?
@@ -189,7 +193,7 @@ fn emit_attribute(
             return Ok(())
         }
     }
-    escape_range(mut out, onward(doc, attribute.from), length, simd.from(ESCAPE_ALL))?
+    escape_range(mut out, doc, attribute.from, attribute.to, simd.from(ESCAPE_ALL))?
     list.push(mut out.data, b'"')
     Ok(())
 }
@@ -282,7 +286,8 @@ fn emit_literal(
     let size: u64 = int.widen(row.to - row.from)
     admit_output(mut out, list.len(before) + size + list.len(after), 32)?
     list.append(mut out.data, before)
-    put_range(mut out.data, onward(doc, row.from), 0, size)
+    let (source, from) = source_at(doc, row.from)
+    put_range(mut out.data, string.as_bytes(source), from, size)
     list.append(mut out.data, after)
     Ok(())
 }
@@ -345,7 +350,7 @@ fn render_document(doc: Document, limits: Limits, canonical_form: bool) -> Resul
                         continue
                     }
                 }
-                escape_range(mut out, onward(doc, row.from), length, escapes)?
+                escape_range(mut out, doc, row.from, row.to, escapes)?
             },
             Remark => if !canonical_form {
                 emit_literal(mut out, doc, row, b"<!--", b"-->")?

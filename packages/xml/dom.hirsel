@@ -313,28 +313,20 @@ pub fn node_text(doc: Document, at: u64) -> View[String] in doc {
     text_between(doc, row.from, row.to)
 }
 
-/// The bytes of a document from an offset on, to the end of what it points into.
-fn onward(doc: Document, offset: u32) -> View[Bytes] in doc {
+/// What an offset of a document points into, and where.
+fn source_at(doc: Document, offset: u32) -> (View[String], u64) in doc noalloc {
     let at: u64 = int.widen(offset)
-    let text = string.as_bytes(doc.text)
-    let base = list.len(text)
+    let base = string.byte_len(doc.text)
     if at < base {
-        list.slice(text, at, base)
+        (view doc.text, at)
     } else {
-        let side = string.as_bytes(doc.side)
-        list.slice(side, at - base, list.len(side))
+        (view doc.side, at - base)
     }
 }
 
 fn text_between(doc: Document, from: u32, to: u32) -> View[String] in doc {
-    let at: u64 = int.widen(from)
-    let end: u64 = int.widen(to)
-    let base = string.byte_len(doc.text)
-    if at < base {
-        string.slice(doc.text, at, end)
-    } else {
-        string.slice(doc.side, at - base, end - base)
-    }
+    let (source, start) = source_at(doc, from)
+    string.slice(source, start, start + int.widen(to - from))
 }
 
 /// How many attributes a node has, with namespace declarations.
