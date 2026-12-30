@@ -108,6 +108,7 @@ jobs:
         hirsel.ai/csv@1/csv_laws/bad_read_quote
         hirsel.ai/csv@1/csv_laws/bad_write_delimiter
         hirsel.ai/csv@1/csv_laws/binary_field
+        hirsel.ai/csv@1/csv_laws/caller_buffer_field_matches_writer
         hirsel.ai/csv@1/csv_laws/cpython_sniffer_cases
         hirsel.ai/csv@1/csv_laws/csv_spectrum
         hirsel.ai/csv@1/csv_laws/detect_all_four_delimiters_and_multiline_quotes
@@ -290,7 +291,7 @@ jobs:
         hirsel.ai/xml@3/tests/whole_elements_read_as_their_steps
         hirsel.ai/xml@3/tests/writer_escapes_across_rows
         hirsel.ai/yaml@1/laws/quoted_character_ranges_and_byte_offsets
-      floors: '{"packages/brotli": 12, "packages/cbor": 14, "packages/csv": 28, "packages/dotenv": 9, "packages/fasta": 9, "packages/ids": 8, "packages/ini": 8, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 13, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 7, "packages/lz4": 5, "packages/plist": 9, "packages/rrule": 6, "packages/scan": 13, "packages/scan_files": 8, "packages/scan_regex": 5, "packages/schema_codegen": 5, "packages/snappy": 6, "packages/toml": 6, "packages/tz": 5, "packages/xml": 19, "packages/yaml": 6}'
+      floors: '{"packages/brotli": 12, "packages/cbor": 14, "packages/csv": 29, "packages/dotenv": 9, "packages/fasta": 9, "packages/ids": 8, "packages/ini": 8, "packages/json_value --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 13, "packages/jsonl --grant Fs --fixture suite=packages/json_value/fixtures/json_test_suite": 7, "packages/lz4": 5, "packages/plist": 9, "packages/rrule": 6, "packages/scan": 13, "packages/scan_files": 8, "packages/scan_regex": 5, "packages/schema_codegen": 5, "packages/snappy": 6, "packages/toml": 6, "packages/tz": 5, "packages/xml": 19, "packages/yaml": 6}'
       # The W3C archive is not vendored, so only the corpus job downloads it.
       setup: |
         if [ "$GITHUB_JOB" = laws ]; then
