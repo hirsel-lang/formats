@@ -1,4 +1,4 @@
-fn ordered(mut d: scan_files.Discovery) waits {
+fn ordered(mut d: scan_files.Discovery) {
     for expected in [b"a", b"a/b", b"a.txt", b"z", b"\xffodd"] {
         let Ok(Some(path)) = scan_files.next(mut d) else {
             fail("missing file")
@@ -10,7 +10,7 @@ fn ordered(mut d: scan_files.Discovery) waits {
     }
 }
 
-pub fn main(root: Dir, tasks: Tasks, cores: Cores) -> Result[(), Exit] waits {
+pub fn main(root: Dir, tasks: Tasks, cores: Cores) -> Result[(), Exit] {
     let mut name = string.with_capacity(40)
     let d = result.unwrap(std.dir.create_temp(root, mut name))
     result.unwrap(std.file.write(d, "z", b"last"))
@@ -88,7 +88,7 @@ pub fn main(root: Dir, tasks: Tasks, cores: Cores) -> Result[(), Exit] waits {
     Ok(())
 }
 
-fn measured(d: Dir, tasks: Tasks, grant: Cores, jobs: u64) waits {
+fn measured(d: Dir, tasks: Tasks, grant: Cores, jobs: u64) {
     let mut folders: List[Bytes] = [b""]
     let mut found: List[Bytes] = []
     result
@@ -106,7 +106,7 @@ fn measured(d: Dir, tasks: Tasks, grant: Cores, jobs: u64) waits {
             mut queue: List[Bytes],
             i: u64,
             batch: scan_files.Listing,
-        ) -> Result[(), String] waits {
+        ) -> Result[(), String] {
             let mut at = 0u64
             for e in batch.entries {
                 let mut path = clone(queue[i])
@@ -132,7 +132,7 @@ fn measured(d: Dir, tasks: Tasks, grant: Cores, jobs: u64) waits {
     assert(found == [b"a", b"a.txt", b"a/b", b"alias", b"link", b"z", b"\xffodd"])
 }
 
-fn deep(d: Dir) waits {
+fn deep(d: Dir) {
     let mut path = string.new()
     for _ in 0u64 .. 32 {
         string.push(mut path, "branch")
@@ -150,7 +150,7 @@ fn deep(d: Dir) waits {
     }
 }
 
-fn check_skip(mut d: scan_files.Discovery) waits {
+fn check_skip(mut d: scan_files.Discovery) {
     let Ok(Some(std.dir.ByteEntry(kind: Directory, name: name))) = scan_files.next(mut d) else {
         fail("missing directory")
     }
@@ -169,7 +169,7 @@ fn live(
     set: Shared[scan.Literals],
     workers: u64,
     stop: bool,
-) waits {
+) {
     let limits = scan_files.Limits(
         workers,
         open_files: 4,
@@ -191,7 +191,7 @@ fn live(
         fn(path: Bytes) -> bool {
             path != b"ignored"
         },
-        fn(path: Bytes, out: scan_files.Outcome) -> bool waits {
+        fn(path: Bytes, out: scan_files.Outcome) -> bool {
             let Ok(hits) = out else {
                 fail("unexpected file refusal")
             }

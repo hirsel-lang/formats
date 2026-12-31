@@ -58,7 +58,7 @@ fn read_file(
     take path: Bytes,
     take query: Query,
     take files: scan_files.Limits,
-) -> Outcome waits {
+) -> Outcome {
     let mut f = scan_files.open_regular(root, path) ?=> |e| Read(e)
     let mut s = begin(query.pattern, query.limits, files) ?=> |e| Search(e)
     let mut data: Bytes = list.with_capacity(files.chunk_bytes)
@@ -83,8 +83,8 @@ pub fn run(
     limits: Limits,
     files: scan_files.Limits,
     descend: scoped fn(Bytes) -> bool,
-    emit: scoped fn(Bytes, Outcome) -> bool waits,
-) -> Result[scan_files.Finish, scan_files.Refusal] waits {
+    emit: scoped fn(Bytes, Outcome) -> bool,
+) -> Result[scan_files.Finish, scan_files.Refusal] {
     scan_files.run_with(
         root,
         tasks,
@@ -107,8 +107,8 @@ pub fn simulate(
     limits: Limits,
     files: scan_files.Limits,
     descend: scoped fn(Bytes) -> bool,
-    emit: scoped fn(Bytes, Outcome) -> bool waits,
-) -> Result[scan_files.Simulation, scan_files.Refusal] waits {
+    emit: scoped fn(Bytes, Outcome) -> bool,
+) -> Result[scan_files.Simulation, scan_files.Refusal] {
     scan_files.simulate_with(
         take entries,
         recordings,

@@ -137,7 +137,7 @@ fn refused(path: Bytes, error: IoError) -> scan_files.Step {
     Error(std.dir.RawWalkError(path: Some(take at), error: Io(error)))
 }
 
-fn ordered(mut d: scan_files.Discovery) waits {
+fn ordered(mut d: scan_files.Discovery) {
     for expected in [b"a", b"a/b", b"a.txt", b"z"] {
         let Ok(Some(path)) = scan_files.next(mut d) else {
             fail("missing file")
@@ -150,7 +150,7 @@ fn ordered(mut d: scan_files.Discovery) waits {
 }
 
 @test
-fn recorded_walk() -> Result[(), ()] waits {
+fn recorded_walk() -> Result[(), ()] {
     let mut d = scan_files
         .replay([
         entry(b"a", Directory),
@@ -247,7 +247,7 @@ fn scenario(
     cut: u64,
     budget: scan_files.Limits,
     stop: u64,
-) -> scan_files.Simulation waits {
+) -> scan_files.Simulation {
     let walk: List[
         scan_files.Step,
     ] = [
@@ -285,7 +285,7 @@ fn scenario(
         set,
         budget,
         descend,
-        fn(path: Bytes, result: scan_files.Outcome) -> bool waits {
+        fn(path: Bytes, result: scan_files.Outcome) -> bool {
             list.push(mut seen, clone(path))
             match result {
                 Ok(hits) => {
@@ -343,7 +343,7 @@ fn scenario(
 }
 
 @test
-fn scan_chunk_and_worker_invariance() -> Result[(), ()] waits {
+fn scan_chunk_and_worker_invariance() -> Result[(), ()] {
     let set = shared.new(result.unwrap(scan.compile([b"aba", b"bab"], 2, 6)))
     for workers in [1u64, 2u64, 12u64] {
         let budget = limits(workers)
@@ -366,7 +366,7 @@ fn scan_chunk_and_worker_invariance() -> Result[(), ()] waits {
 }
 
 @test
-fn rolling_admission() -> Result[(), ()] waits {
+fn rolling_admission() -> Result[(), ()] {
     let set = shared.new(result.unwrap(scan.compile([b"a"], 1, 1)))
     let paths: List[Bytes] = [b"a", b"b", b"c", b"d", b"e"]
     let mut files: Map[Bytes, scan_files.Recording] = map.new()
@@ -395,7 +395,7 @@ fn rolling_admission() -> Result[(), ()] waits {
                 set,
                 budget,
                 descend,
-                fn(path: Bytes, result: scan_files.Outcome) -> bool waits {
+                fn(path: Bytes, result: scan_files.Outcome) -> bool {
                     let Ok(hits) = result else {
                         fail("unexpected refusal")
                     }
@@ -419,7 +419,7 @@ fn rolling_admission() -> Result[(), ()] waits {
 }
 
 @test
-fn skip_replay_and_empty_walk() -> Result[(), ()] waits {
+fn skip_replay_and_empty_walk() -> Result[(), ()] {
     let mut d = scan_files.replay([directory(b"a"), refused(b"a", Denied), file(b"a.txt")])
     scan_files.skip(mut d)
     let Ok(Some(std.dir.ByteEntry(kind: Directory, name: name))) = scan_files.next(mut d) else {
@@ -440,7 +440,7 @@ fn skip_replay_and_empty_walk() -> Result[(), ()] waits {
             shared.new(result.unwrap(scan.compile([], 0, 0))),
             limits(workers),
             descend,
-            fn(_path: Bytes, _result: scan_files.Outcome) -> bool waits {
+            fn(_path: Bytes, _result: scan_files.Outcome) -> bool {
                 fail("empty tree delivered")
             },
         ))
@@ -450,7 +450,7 @@ fn skip_replay_and_empty_walk() -> Result[(), ()] waits {
 }
 
 @test
-fn head_reservation_and_refusals() -> Result[(), ()] waits {
+fn head_reservation_and_refusals() -> Result[(), ()] {
     let set = shared.new(result.unwrap(scan.compile([b"aba", b"bab"], 2, 6)))
     let mut budget = limits(12)
     budget.open_files = 2
@@ -472,7 +472,7 @@ fn head_reservation_and_refusals() -> Result[(), ()] waits {
         set,
         budget,
         descend,
-        fn(_path: Bytes, _result: scan_files.Outcome) -> bool waits {
+        fn(_path: Bytes, _result: scan_files.Outcome) -> bool {
             fail("admitted oversize")
         },
     ) else {
@@ -492,7 +492,7 @@ fn head_reservation_and_refusals() -> Result[(), ()] waits {
             shared.new(result.unwrap(scan.compile([b"a"], 1, 1))),
             capped,
             descend,
-            fn(path: Bytes, result: scan_files.Outcome) -> bool waits {
+            fn(path: Bytes, result: scan_files.Outcome) -> bool {
                 match result {
                     Error(Search(HitLimit)) => assert(path == b"a" && seen == 0),
                     Ok(

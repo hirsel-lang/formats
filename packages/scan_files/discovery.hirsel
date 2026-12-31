@@ -19,7 +19,7 @@ pub fn replay(take entries: List[Step]) -> Discovery {
     Discovery(source: Recorded(take pending, None))
 }
 
-fn entry(mut d: Discovery) -> Result[Option[std.dir.ByteEntry], std.dir.RawWalkError] waits {
+fn entry(mut d: Discovery) -> Result[Option[std.dir.ByteEntry], std.dir.RawWalkError] {
     match d.source {
         Live(mut w) => std.dir.next_raw(mut w),
         Recorded(mut rows, mut parent) => {
@@ -39,14 +39,14 @@ fn entry(mut d: Discovery) -> Result[Option[std.dir.ByteEntry], std.dir.RawWalkE
 }
 
 /// Yield directories and regular files. After a listing error the walk can resume.
-pub fn next(mut d: Discovery) -> Result[Option[std.dir.ByteEntry], std.dir.RawWalkError] waits {
+pub fn next(mut d: Discovery) -> Result[Option[std.dir.ByteEntry], std.dir.RawWalkError] {
     searchable(mut d, entry)
 }
 
 fn searchable[D](
     mut d: D,
-    advance: scoped fn(mut D) -> Result[Option[std.dir.ByteEntry], std.dir.RawWalkError] waits,
-) -> Result[Option[std.dir.ByteEntry], std.dir.RawWalkError] waits {
+    advance: scoped fn(mut D) -> Result[Option[std.dir.ByteEntry], std.dir.RawWalkError],
+) -> Result[Option[std.dir.ByteEntry], std.dir.RawWalkError] {
     while let Some(take e) = advance(mut d)? {
         match e.kind {
             File | Directory => return Ok(Some(take e)),
@@ -94,7 +94,7 @@ fn error_path(e: std.dir.RawWalkError) -> View[Bytes] in e {
 }
 
 /// Open a regular leaf without following links or retaining parent directories.
-pub fn open_regular(root: Dir, path: Bytes) -> Result[HostFile, IoError] waits {
+pub fn open_regular(root: Dir, path: Bytes) -> Result[HostFile, IoError] {
     match std.dir.raw_path(clone(path)) {
         Ok(name) => std.dir.open_regular(root, name),
         Error(TooLong) => Error(Other(36)),

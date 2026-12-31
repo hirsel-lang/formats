@@ -20,7 +20,7 @@ fn listing(
     take root: Dir,
     take path: Bytes,
     take metadata: Metadata,
-) -> Result[Listing, String] waits {
+) -> Result[Listing, String] {
     let shown = std.utf8.lossy(path)
     let at = if list.is_empty(path) {
         None
@@ -89,8 +89,8 @@ pub fn walk_tree[T](
     metadata: Metadata,
     mut folders: List[T],
     path: scoped fn(T) -> Bytes,
-    visit: scoped fn(mut List[T], u64, Listing) -> Result[(), String] waits,
-) -> Result[(), String] waits {
+    visit: scoped fn(mut List[T], u64, Listing) -> Result[(), String],
+) -> Result[(), String] {
     let width = order.max(1u64, order.min(jobs, 1u64 + int.widen(cores.available(grant))))
     let mut start = 0u64
     while start < list.len(folders) {

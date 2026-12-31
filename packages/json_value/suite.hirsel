@@ -3,7 +3,7 @@
 
 /// Every upstream file has one expected row, and every row has its file.
 @test
-fn json_test_suite(suite: Dir) -> Result[(), String] waits {
+fn json_test_suite(suite: Dir) -> Result[(), String] {
     let mut table = string.new()
     std.file.read_string_bounded(suite, mut table, "expected.tsv", 65536)
         ?=> |_| "expected.tsv: unreadable"

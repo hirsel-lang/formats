@@ -39,7 +39,7 @@ fn read_points(source: String) -> Result[List[Point], Exit] {
     Ok(take points)
 }
 
-pub fn main(out: Stdout) -> Result[(), Exit] waits {
+pub fn main(out: Stdout) -> Result[(), Exit] {
     let source = "\"north, upper\",2,,6,\"field note\",4\n\"south \"\"lower\"\"\",4,,10,,8\n"
     let points = read_points(source)?
     let mut total = Point(x: 0.0, y: 0.0, z: 0.0)

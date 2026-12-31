@@ -170,7 +170,7 @@ pub fn lookup(name: String) -> Result[Zone, Error] {
 /// are restricted to IANA name characters, with no empty components.
 /// A MAX_FILE+1 buffer detects files beyond the parser's size limit even
 /// if the file grows after stat. Reads and close go through replayable std.file.
-pub fn load(directory: Dir, name: String) -> Result[Zone, Error] waits {
+pub fn load(directory: Dir, name: String) -> Result[Zone, Error] {
     validate_name(string.as_bytes(name))?
     let mut file = match std.file.open(directory, name, Read) {
         Ok(take file) => take file,

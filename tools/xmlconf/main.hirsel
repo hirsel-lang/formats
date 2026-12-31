@@ -50,7 +50,7 @@ fn join(base: String, value: String) -> String {
     "\(base)/\(v)"
 }
 
-fn read(d: Dir, path: String) -> Result[Bytes, String] waits {
+fn read(d: Dir, path: String) -> Result[Bytes, String] {
     let mut raw: Bytes = list.new()
     std.file.read(d, mut raw, path) ?=> |_| "cannot read \(path)"
     Ok(take raw)
@@ -63,7 +63,7 @@ fn text(b: Bytes) -> Result[String, String] {
 }
 
 /// Every TEST element of the catalogue, with the xml:base path it resolves against.
-fn cases(suite: Dir) -> Result[List[Test], String] waits {
+fn cases(suite: Dir) -> Result[List[Test], String] {
     let catalogue = read(suite, "xmlconf.xml")?
     let Some((lo, hi)) = subset(catalogue) else {
         return Error("xmlconf.xml has no catalogue entity map")
@@ -242,7 +242,7 @@ fn prepare(
     suite_path: String,
     dest_path: String,
     err: Stderr,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let suite = std.dir.narrow(root, suite_path) ?=> |_| "cannot open \(suite_path)"
     let mut syntax = family("xmlconf_syntax_refusals", "malformed without a DTD, refused")
     let mut output = family("xmlconf_canonical_output", "well-formed, parsed")
@@ -342,7 +342,7 @@ fn prepare(
     Ok(())
 }
 
-pub fn main(argv: Args, root: Dir, work: Dir, err: Stderr) -> Result[(), Exit] waits {
+pub fn main(argv: Args, root: Dir, work: Dir, err: Stderr) -> Result[(), Exit] {
     if args.len(argv) != 2 {
         let _ = stderr.write_line(err, "usage: xmlconf SUITE DEST")
         return Error(Exit(status: 2))

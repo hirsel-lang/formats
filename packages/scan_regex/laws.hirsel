@@ -154,7 +154,7 @@ fn budget(workers: u64) -> scan_files.Limits {
     )
 }
 
-fn replay(pattern: scan_regex.Pattern, cut: u64, workers: u64, stop: bool) waits {
+fn replay(pattern: scan_regex.Pattern, cut: u64, workers: u64, stop: bool) {
     let walk: List[
         scan_files.Step,
     ] = [
@@ -206,7 +206,7 @@ fn replay(pattern: scan_regex.Pattern, cut: u64, workers: u64, stop: bool) waits
         fn(path: Bytes) -> bool {
             path != b"skip"
         },
-        fn(path: Bytes, result: scan_regex.Outcome) -> bool waits {
+        fn(path: Bytes, result: scan_regex.Outcome) -> bool {
             list.push(mut seen, clone(path))
             match result {
                 Ok(hits) => {
@@ -275,7 +275,7 @@ fn replay(pattern: scan_regex.Pattern, cut: u64, workers: u64, stop: bool) waits
 }
 
 @test
-fn scan_chunk_and_worker_invariance() -> Result[(), ()] waits {
+fn scan_chunk_and_worker_invariance() -> Result[(), ()] {
     let pattern = bytes_pattern()
     for workers in [1u64, 2u64, 12u64] {
         for cut in 0u64 .. 10 {
@@ -287,7 +287,7 @@ fn scan_chunk_and_worker_invariance() -> Result[(), ()] waits {
 }
 
 @test
-fn ordered_budget_refusals() -> Result[(), ()] waits {
+fn ordered_budget_refusals() -> Result[(), ()] {
     let pattern: scan_regex.Pattern = Unicode(shared.new(result.unwrap(regex.new("a*"))))
     let mut files: Map[Bytes, scan_files.Recording] = map.new()
     map.insert(mut files, b"a", scan_files.Recording(chunks: [b"\n"], error: None, completion: 4))
@@ -318,7 +318,7 @@ fn ordered_budget_refusals() -> Result[(), ()] waits {
             fn(_path: Bytes) -> bool {
                 true
             },
-            fn(path: Bytes, result: scan_regex.Outcome) -> bool waits {
+            fn(path: Bytes, result: scan_regex.Outcome) -> bool {
                 list.push(mut seen, clone(path))
                 match result {
                     Ok(hits) => {
@@ -369,7 +369,7 @@ fn ordered_budget_refusals() -> Result[(), ()] waits {
         fn(_path: Bytes) -> bool {
             true
         },
-        fn(_path: Bytes, _result: scan_regex.Outcome) -> bool waits {
+        fn(_path: Bytes, _result: scan_regex.Outcome) -> bool {
             fail("unexpected delivery")
         },
     ) else {

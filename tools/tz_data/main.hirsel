@@ -53,7 +53,7 @@ fn valid_name(name: String) -> bool {
 
 /// The index: a big-endian count, then for each name in sorted order its name offset and
 /// length and its TZif record's offset and length; then the names; then each distinct record.
-fn pack(zones: Dir) -> Result[(Bytes, u64, u64), String] waits {
+fn pack(zones: Dir) -> Result[(Bytes, u64, u64), String] {
     let mut names: List[String] = []
     let mut w = std.dir.walk(zones, None)
     while true {
@@ -261,7 +261,7 @@ fn committed_payload(source: String) -> Result[Bytes, String] {
     Ok(take compressed)
 }
 
-fn run(root: Dir, work: String, write: bool) -> Result[String, String] waits {
+fn run(root: Dir, work: String, write: bool) -> Result[String, String] {
     let w = std.dir.narrow(root, work) ?=> |_| "cannot open \(work)"
     let mut archive: Bytes = list.new()
     std.file.read(w, mut archive, "tzdata.tar.gz") ?=> |_| "cannot read \(work)/tzdata.tar.gz"
@@ -302,7 +302,7 @@ fn run(root: Dir, work: String, write: bool) -> Result[String, String] waits {
     Ok("\(summary), \(list.len(data)) bytes packed")
 }
 
-pub fn main(argv: Args, root: Dir, err: Stderr) -> Result[(), Exit] waits {
+pub fn main(argv: Args, root: Dir, err: Stderr) -> Result[(), Exit] {
     let mode = match args.get(argv, 0) {
         Some(s) => clone(s),
         None => ""

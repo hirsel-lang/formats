@@ -38,7 +38,7 @@ fn quoted(s: String) -> String {
     take out
 }
 
-fn read(d: Dir, name: String) -> Result[String, String] waits {
+fn read(d: Dir, name: String) -> Result[String, String] {
     let mut body = ""
     std.file.read_string(d, mut body, name) ?=> |_| "cannot read fixtures/\(name)"
     Ok(take body)
@@ -88,7 +88,7 @@ fn expected_text(source: String, name: String) -> Result[String, String] {
     }
 }
 
-fn generate(fixtures: Dir) -> Result[String, String] waits {
+fn generate(fixtures: Dir) -> Result[String, String] {
     let csvs = std.dir.narrow(fixtures, "csvs") ?=> |_| "cannot open fixtures/csvs"
     let json = std.dir.narrow(fixtures, "json") ?=> |_| "cannot open fixtures/json"
     let mut entries: List[std.dir.Entry] = list.new()
@@ -131,13 +131,13 @@ fn generate(fixtures: Dir) -> Result[String, String] waits {
     Ok(take out)
 }
 
-fn run(fixtures: Dir) -> Result[(), String] waits {
+fn run(fixtures: Dir) -> Result[(), String] {
     let out = generate(fixtures)?
     std.file.replace(fixtures, OUT, string.as_bytes(out)) ?=> |_| "cannot replace fixtures/\(OUT)"
     Ok(())
 }
 
-pub fn main(fixtures: Dir, err: Stderr) -> Result[(), Exit] waits {
+pub fn main(fixtures: Dir, err: Stderr) -> Result[(), Exit] {
     if let Error(why) = run(fixtures) {
         let _ = stderr.write_line(err, why)
         return Error(Exit(status: 1))

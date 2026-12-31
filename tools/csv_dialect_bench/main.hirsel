@@ -65,7 +65,7 @@ fn build_large_csv(rows_n: u64) -> Bytes {
     take out
 }
 
-pub fn main(out: Stdout, err: Stderr, clock: Clock) -> Result[(), Exit] waits {
+pub fn main(out: Stdout, err: Stderr, clock: Clock) -> Result[(), Exit] {
     let samples: List[
         (String, Bytes, u8),
     ] = [

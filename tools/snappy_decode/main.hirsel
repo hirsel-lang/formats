@@ -1,4 +1,4 @@
-pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] waits {
+pub fn main(input: Stdin, out: Stdout) -> Result[(), Exit] {
     let mut block: Bytes = list.new()
     let mut buf: Bytes = list.with_capacity(65536)
     loop {
