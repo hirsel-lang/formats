@@ -514,6 +514,18 @@ pub fn append_copy_boundaries_and_rollback() -> Result[(), String] {
         // The copy ends the block, or a literal of these lengths does.
         let rooms: List[u64] = [n, n + 1, n + 15, n + 16, n + 17, 63, 64, 65, n + 80]
         for offset in 0u64 .. 66 {
+            if offset <= 17 {
+                for literals in 1u64 .. 3 {
+                    let total = 16 * literals + n
+                    let mut block: Bytes = [int.narrow(total)]
+                    for i in 0u64 .. literals {
+                        push_literal_encoded(mut block, list.slice(seed, 16 * i, 16 * i + 16), 0)
+                    }
+                    list.append(mut block, [int.narrow(2 + 4 * (n - 1)), int.narrow(offset), 0u8])
+                    check_append(block, total)?
+                    check_append(block, total - 1)?
+                }
+            }
             for room in rooms {
                 let mut tags: Bytes = list.new()
                 push_literal_encoded(mut tags, seed, 1)

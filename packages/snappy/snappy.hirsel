@@ -373,7 +373,7 @@ type Cursor {
     pos: u64,
 }
 
-// The most that one turn of the wide loop writes.
+// The most that one tag writes, including the end of its last lane.
 const LANES: u64 = 64
 
 // Decodes in whole lanes while both ends are far away. It stops before the
@@ -390,10 +390,9 @@ fn wide(src: Bytes, mut out: Bytes, low: u64, first: u64, start: u64) -> Cursor 
     let in_last = n - 3
     let last = size - LANES
     while at <= in_last && pos <= last {
-        let tag: u64 = int.widen(src[at])
-        let next = int.wrapping_add(at, 1)
-        let kind = tag & 3
-        if kind == 0 {
+        let mut tag: u64 = int.widen(src[at])
+        if tag & 3 == 0 {
+            let next = int.wrapping_add(at, 1)
             let length = int.wrapping_add(tag >> 2, 1)
             let ahead = int.wrapping_sub(n, at)
             if ahead < 17 {
@@ -423,30 +422,44 @@ fn wide(src: Bytes, mut out: Bytes, low: u64, first: u64, start: u64) -> Cursor 
             list.set_lanes(mut out, pos, a)
             pos = int.wrapping_add(pos, length)
             at = int.wrapping_add(next, length)
-            continue
+            // Most literals precede a copy. Process that pair in one turn.
+            if at > in_last || pos > last {
+                break
+            }
+            tag = int.widen(src[at])
+            if tag & 3 == 0 {
+                continue
+            }
         }
+        let kind = tag & 3
+        let next = int.wrapping_add(at, 1)
         let entry: u64 = int.widen(TAGS[tag])
-        let word: u16 = list.word_le(src, int.wrapping_add(at, 1))
-        // A four-byte offset gives 0 here.
+        let word: u16 = list.word_le(src, next)
+        // Only the two common copy kinds can give a nonzero offset here.
         let offset = (int.widen(word) & (entry >> 16)) | (entry & 0x700)
         let length = entry & 0xff
         let from = int.wrapping_sub(pos, offset)
         if from >= pos || from < low {
             break
         }
-        if offset >= 16 {
-            let a: Simd[u8, 16] = list.lanes(out, from)
-            list.set_lanes(mut out, pos, a)
-            if length > 16 {
-                let b: Simd[u8, 16] = list.lanes(out, int.wrapping_add(from, 16))
-                list.set_lanes(mut out, int.wrapping_add(pos, 16), b)
-                let c: Simd[u8, 16] = list.lanes(out, int.wrapping_add(from, 32))
-                list.set_lanes(mut out, int.wrapping_add(pos, 32), c)
-                let d: Simd[u8, 16] = list.lanes(out, int.wrapping_add(from, 48))
-                list.set_lanes(mut out, int.wrapping_add(pos, 48), d)
+        let v: Simd[u8, 16] = list.lanes(out, from)
+        if length <= 16 {
+            if offset >= length {
+                list.set_lanes(mut out, pos, v)
+            } else {
+                let row = (offset & 15) << 6
+                let a: Simd[u8, 16] = inline.lanes(PATTERN, row)
+                list.set_lanes(mut out, pos, simd.swizzle(v, a))
             }
+        } else if offset >= 16 {
+            list.set_lanes(mut out, pos, v)
+            let b: Simd[u8, 16] = list.lanes(out, int.wrapping_add(from, 16))
+            list.set_lanes(mut out, int.wrapping_add(pos, 16), b)
+            let c: Simd[u8, 16] = list.lanes(out, int.wrapping_add(from, 32))
+            list.set_lanes(mut out, int.wrapping_add(pos, 32), c)
+            let d: Simd[u8, 16] = list.lanes(out, int.wrapping_add(from, 48))
+            list.set_lanes(mut out, int.wrapping_add(pos, 48), d)
         } else {
-            let v: Simd[u8, 16] = list.lanes(out, from)
             let row = (offset & 15) << 6
             let a: Simd[u8, 16] = inline.lanes(PATTERN, row)
             let b: Simd[u8, 16] = inline.lanes(PATTERN, row + 16)
@@ -474,15 +487,18 @@ fn body(
     let mut at = first
     let mut pos = start
     let end = list.len(data)
-    loop {
-        let far = wide(data, mut out, start, at, pos)
-        at = far.at
-        pos = far.pos
-        if pos - start > length {
-            return Error(LengthMismatch)
-        }
-        if at >= end {
-            break
+    while at < end {
+        // The first tag must be a literal. It needs one input lane for wide.
+        if end - at >= 3 && (end >= 16 || at != first) {
+            let far = wide(data, mut out, start, at, pos)
+            at = far.at
+            pos = far.pos
+            if pos - start > length {
+                return Error(LengthMismatch)
+            }
+            if at >= end {
+                break
+            }
         }
         let tag = read_tag(data, at)?
         if tag.offset > pos - start {
