@@ -10,13 +10,16 @@ const MAX_HASH_TABLE_BITS: u64 = 14
 
 const INPUT_MARGIN: u64 = 15
 
-// For the tag of a copy with a one- or two-byte offset: the length in the low
-// byte, above it the offset bits that the tag holds, in their place, and in the
-// upper half the mask of the offset bytes that follow.
+// For every tag that `wide` takes: the length in the low byte, above it the
+// offset bits that the tag holds, in their place, and in the upper half the mask
+// of the offset bytes that follow. A literal reads as a copy from far enough
+// back. Any other tag has a length and no offset.
 fn tags() -> Inline[u32, 256] noalloc {
-    let mut t: Inline[u32, 256] = [0; 256]
+    let mut t: Inline[u32, 256] = [255; 256]
     for i in 0u64 .. 256 {
-        if i & 3 == 1 {
+        if i & 3 == 0 && i >> 2 < 60 {
+            t[i] = int.truncate((i >> 2) + 1 + 0x100)
+        } else if i & 3 == 1 {
             t[i] = int.truncate(4 + ((i >> 2) & 7) + ((i >> 5) << 8) + 0xff0000)
         } else if i & 3 == 2 {
             t[i] = int.truncate((i >> 2) + 1 + 0xffff0000)
@@ -299,14 +302,14 @@ pub fn decode_into(data: Bytes, max_output: u64, mut out: Bytes) -> Result[(), F
     // No tag gives more than 64 bytes for 3 bytes of input, so a longer block
     // ends with a fault before it fills this much.
     let room = order.min(length, rest * 64 / 3)
-    // Lanes may run over the end of the block into spare capacity. Only an empty
-    // list grows for that alone, since it has nothing to move.
-    let spare = list.capacity(out) - start
-    if spare < room || (start == 0 && spare < room + LANES) {
-        list.reserve(mut out, room + LANES)
-    }
-    list.fill(mut out, order.min(room + LANES, list.capacity(out) - start), 0)
-    let result = body(data, at, length, start, mut out)
+    // The input moves behind the room for the block, which then grows into the
+    // part already read. Lanes may run over both ends.
+    let input = start + order.max(int.saturating_sub(room + AHEAD + rest / 1024, rest), at)
+    list.reserve(mut out, input - start + rest + LANES)
+    list.fill(mut out, input - start, 0)
+    list.append(mut out, list.slice(data, at, end))
+    list.fill(mut out, LANES, 0)
+    let result = body(data, at, length, start, input, mut out)
     list.truncate(
         mut out,
         if result == Ok(()) {
@@ -373,130 +376,128 @@ type Cursor {
     pos: u64,
 }
 
-// The most that one tag writes, including the end of its last lane.
+// The most that one tag reads or writes, including the end of its last lane.
 const LANES: u64 = 64
 
-// Decodes in whole lanes while both ends are far away. It stops before the
-// first tag that is long, unusual or refused, which the careful step reads
-// again. Without a call the length of out stays known, so few checks remain.
-fn wide(src: Bytes, mut out: Bytes, low: u64, first: u64, start: u64) -> Cursor noalloc {
-    let mut at = first
+// How far the input starts ahead of where the block would meet it.
+const AHEAD: u64 = 128
+
+// Decodes the input at `first .. end` of `out` to `start` while the block stays
+// behind it. Ends before the first tag that is long, unusual or refused, which
+// the careful step reads again. Nobody can guess what the next tag is or how long,
+// so nothing here branches on that: with both in one list a literal and a copy
+// differ only in where they read. Each waits one turn, by when the bytes that it
+// reads have settled.
+fn wide(mut out: Bytes, low: u64, first: u64, end: u64, start: u64) -> Cursor noalloc {
     let mut pos = start
-    let n = list.len(src)
-    let size = list.len(out)
-    if n < 3 || size < LANES {
+    let mut at = first
+    let floor: i64 = int.truncate(low)
+    if end + LANES > list.len(out) {
         return Cursor(at: at, pos: pos)
     }
-    let in_last = n - 3
-    let last = size - LANES
-    while at <= in_last && pos <= last {
-        let mut tag: u64 = int.widen(src[at])
-        if tag & 3 == 0 {
-            let next = int.wrapping_add(at, 1)
-            let length = int.wrapping_add(tag >> 2, 1)
-            let ahead = int.wrapping_sub(n, at)
-            if ahead < 17 {
-                if length >= ahead || n < 16 {
-                    break
-                }
-                // The last lane of the input, moved down to the literal.
-                let v: Simd[u8, 16] = list.lanes(src, int.wrapping_sub(n, 16))
-                let down: Simd[u8, 16] = inline.lanes(PATTERN, 17 - ahead)
-                list.set_lanes(mut out, pos, simd.swizzle(v, down))
-                pos = int.wrapping_add(pos, length)
-                at = int.wrapping_add(next, length)
-                continue
-            }
-            if length > 16 {
-                if length > 60 || ahead < 65 {
-                    break
-                }
-                let b: Simd[u8, 16] = list.lanes(src, int.wrapping_add(at, 17))
-                let c: Simd[u8, 16] = list.lanes(src, int.wrapping_add(at, 33))
-                let d: Simd[u8, 16] = list.lanes(src, int.wrapping_add(at, 49))
-                list.set_lanes(mut out, int.wrapping_add(pos, 16), b)
-                list.set_lanes(mut out, int.wrapping_add(pos, 32), c)
-                list.set_lanes(mut out, int.wrapping_add(pos, 48), d)
-            }
-            let a: Simd[u8, 16] = list.lanes(src, int.wrapping_add(at, 1))
-            list.set_lanes(mut out, pos, a)
-            pos = int.wrapping_add(pos, length)
-            at = int.wrapping_add(next, length)
-            // Most literals precede a copy. Process that pair in one turn.
-            if at > in_last || pos > last {
+    while at < end {
+        let mut source = low
+        let mut wait = 0u64
+        let mut tag: u64 = int.widen(out[at])
+        loop {
+            let to = int.wrapping_add(pos, wait)
+            if int.wrapping_add(to, LANES) > at {
                 break
             }
-            tag = int.widen(src[at])
-            if tag & 3 == 0 {
-                continue
+            let a: Simd[u8, 32] = list.lanes(out, source)
+            if wait > 32 {
+                let b: Simd[u8, 32] = list.lanes(out, int.wrapping_add(source, 32))
+                list.set_lanes(mut out, int.wrapping_add(pos, 32), b)
             }
+            list.set_lanes(mut out, pos, a)
+            pos = to
+            let next = int.wrapping_add(at, 1)
+            let entry: u64 = int.widen(TAGS[tag])
+            let word: u64 = int.widen(list.word_le::[u16](out, next))
+            let offset = (word & (entry >> 16)) | (entry & 0x700)
+            let kind = tag & 3
+            let run = int.wrapping_add(tag >> 2, 1)
+            source = int.wrapping_sub(pos, offset)
+            let mut skip = kind
+            if kind == 0 {
+                source = next
+                skip = run
+            }
+            wait = entry & 0xff
+            // Signed, as a copy from before the list wraps around.
+            let from: i64 = int.truncate(source)
+            if wait > offset || from < floor {
+                source = low
+                wait = 0
+                break
+            }
+            at = int.wrapping_add(next, skip)
+            if at >= end {
+                break
+            }
+            tag = int.widen(out[at])
         }
-        let kind = tag & 3
-        let next = int.wrapping_add(at, 1)
-        let entry: u64 = int.widen(TAGS[tag])
-        let word: u16 = list.word_le(src, next)
-        // Only the two common copy kinds can give a nonzero offset here.
-        let offset = (int.widen(word) & (entry >> 16)) | (entry & 0x700)
-        let length = entry & 0xff
-        let from = int.wrapping_sub(pos, offset)
-        if from >= pos || from < low {
+        if wait > 0 {
+            let a: Simd[u8, 32] = list.lanes(out, source)
+            let b: Simd[u8, 32] = list.lanes(out, source + 32)
+            list.set_lanes(mut out, pos, a)
+            list.set_lanes(mut out, pos + 32, b)
+            pos += wait
+        }
+        if at >= end || pos + LANES > at {
             break
         }
-        let v: Simd[u8, 16] = list.lanes(out, from)
-        if length <= 16 {
-            if offset >= length {
-                list.set_lanes(mut out, pos, v)
-            } else {
-                let row = (offset & 15) << 6
-                let a: Simd[u8, 16] = inline.lanes(PATTERN, row)
-                list.set_lanes(mut out, pos, simd.swizzle(v, a))
-            }
-        } else if offset >= 16 {
-            list.set_lanes(mut out, pos, v)
-            let b: Simd[u8, 16] = list.lanes(out, int.wrapping_add(from, 16))
-            list.set_lanes(mut out, int.wrapping_add(pos, 16), b)
-            let c: Simd[u8, 16] = list.lanes(out, int.wrapping_add(from, 32))
-            list.set_lanes(mut out, int.wrapping_add(pos, 32), c)
-            let d: Simd[u8, 16] = list.lanes(out, int.wrapping_add(from, 48))
-            list.set_lanes(mut out, int.wrapping_add(pos, 48), d)
-        } else {
-            let row = (offset & 15) << 6
-            let a: Simd[u8, 16] = inline.lanes(PATTERN, row)
-            let b: Simd[u8, 16] = inline.lanes(PATTERN, row + 16)
-            let c: Simd[u8, 16] = inline.lanes(PATTERN, row + 32)
-            let d: Simd[u8, 16] = inline.lanes(PATTERN, row + 48)
-            list.set_lanes(mut out, pos, simd.swizzle(v, a))
-            list.set_lanes(mut out, int.wrapping_add(pos, 16), simd.swizzle(v, b))
-            list.set_lanes(mut out, int.wrapping_add(pos, 32), simd.swizzle(v, c))
-            list.set_lanes(mut out, int.wrapping_add(pos, 48), simd.swizzle(v, d))
+        // The copy repeats bytes that it writes itself, or is refused.
+        let entry: u64 = int.widen(TAGS[tag])
+        let word: u64 = int.widen(list.word_le::[u32](out, at + 1))
+        let offset = (word & (entry >> 16)) | (entry & 0x700)
+        if offset == 0 || offset > pos - low {
+            break
         }
-        pos = int.wrapping_add(pos, length)
-        at = int.wrapping_add(next, kind)
+        let back = pos - offset
+        if offset >= 16 {
+            for k in 0u64 .. 4 {
+                let v: Simd[u8, 16] = list.lanes(out, back + k * 16)
+                list.set_lanes(mut out, pos + k * 16, v)
+            }
+        } else {
+            let v: Simd[u8, 16] = list.lanes(out, back)
+            for k in 0u64 .. 4 {
+                let row: Simd[u8, 16] = inline.lanes(PATTERN, offset * 64 + k * 16)
+                list.set_lanes(mut out, pos + k * 16, simd.swizzle(v, row))
+            }
+        }
+        pos += entry & 0xff
+        at += 1 + (tag & 3)
     }
     Cursor(at: at, pos: pos)
 }
 
-// Leaves up to LANES bytes after the block.
+// `data` is also at `input` in `out`, from `first` on.
 fn body(
     data: Bytes,
     first: u64,
     length: u64,
     start: u64,
+    input: u64,
     mut out: Bytes,
 ) -> Result[(), Fault] noalloc {
     let mut at = first
     let mut pos = start
     let end = list.len(data)
+    let moved = input - first
+    let mut ahead = true
     while at < end {
-        // The first tag must be a literal. It needs one input lane for wide.
-        if end - at >= 3 && (end >= 16 || at != first) {
-            let far = wide(data, mut out, start, at, pos)
-            at = far.at
-            pos = far.pos
-            if pos - start > length {
-                return Error(LengthMismatch)
+        if ahead {
+            let far = wide(mut out, start, at + moved, end + moved, pos)
+            if far.at > end + moved || far.pos - start > length {
+                // Refused: the careful step alone finds the tag that did it.
+                ahead = false
+                continue
             }
-            if at >= end {
+            at = far.at - moved
+            pos = far.pos
+            if at == end {
                 break
             }
         }
@@ -522,6 +523,8 @@ fn body(
             }
         }
         pos += tag.size
+        // Past this the block has written over its input.
+        ahead = ahead && pos <= at + moved
     }
     if pos - start != length {
         return Error(LengthMismatch)
