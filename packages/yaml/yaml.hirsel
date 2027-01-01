@@ -76,7 +76,7 @@ fn min_depth(depth: u64) -> u64 {
 
 fn within_limits[T](
     limits: Limits,
-    body: scoped[view] fn() -> Result[T, Error],
+    body: scoped[view] fn() -> Result[T, Error] nowait,
 ) -> Result[T, Error] {
     let isolated = isolate(
         scoped fn() -> Result[Result[Result[T, Error], OutOfTime], Capacity] {
