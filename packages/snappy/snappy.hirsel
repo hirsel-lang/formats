@@ -284,16 +284,30 @@ pub fn decode(data: Bytes, max_output: u64) -> Result[Bytes, Fault] {
 /// Appends a single block of at most `max_output` bytes. A fault leaves the
 /// original bytes intact. Copies may only refer to bytes from this block.
 pub fn decode_into(data: Bytes, max_output: u64, mut out: Bytes) -> Result[(), Fault] {
+    let start = list.len(out)
+    let end = decode_over(data, max_output, mut out, start)
+        ?=> |e| {
+            list.truncate(mut out, start)
+            e
+        }
+    list.truncate(mut out, end)
+    Ok(())
+}
+
+/// Decodes a single block of at most `max_output` bytes over `out` from `start` on
+/// and returns where it ends. `out` grows when it is too short and never shrinks, so
+/// one that is used again for block after block is not filled each time. Only the
+/// bytes before `start` and, without a fault, those of the block have a meaning.
+pub fn decode_over(data: Bytes, max_output: u64, mut out: Bytes, start: u64) -> Result[u64, Fault] {
     let mut at = 0u64
     let length = read_length(data, mut at)?
     if length > max_output {
         return Error(OutputLimit)
     }
-    let start = list.len(out)
     let end = list.len(data)
     if at == end {
         return if length == 0 {
-            Ok(())
+            Ok(start)
         } else {
             Error(LengthMismatch)
         }
@@ -309,8 +323,9 @@ pub fn decode_into(data: Bytes, max_output: u64, mut out: Bytes) -> Result[(), F
             tag.offset == 0 && tag.size == length && tag.next == next
         }
         if whole {
-            list.append(mut out, list.slice(data, next, end))
-            return Ok(())
+            lengthen(mut out, start, start + length)
+            list.copy_from_slice(mut out, start, list.slice(data, next, end))
+            return Ok(start + length)
         }
     }
     // No tag gives more than 64 bytes for 3 bytes of input, so a longer block
@@ -319,20 +334,22 @@ pub fn decode_into(data: Bytes, max_output: u64, mut out: Bytes) -> Result[(), F
     // The input moves behind the room for the block, which then grows into the
     // part already read. Lanes may run over both ends.
     let input = start + order.max(int.saturating_sub(room + AHEAD + rest / 1024, rest), at)
-    list.reserve(mut out, input - start + rest + LANES)
-    list.fill(mut out, input - start, 0)
-    list.append(mut out, list.slice(data, at, end))
-    list.fill(mut out, LANES, 0)
-    let result = body(data, at, length, start, input, mut out)
-    list.truncate(
-        mut out,
-        if result == Ok(()) {
-            start + length
-        } else {
-            start
-        },
-    )
-    result
+    lengthen(mut out, start, input + rest + LANES)
+    list.copy_from_slice(mut out, input, list.slice(data, at, end))
+    body(data, at, length, start, input, mut out)?
+    Ok(start + length)
+}
+
+// Gives `out` at least `want` bytes. One that has to move takes those before `start` along.
+fn lengthen(mut out: Bytes, start: u64, want: u64) {
+    if want > list.capacity(out) {
+        list.truncate(mut out, start)
+        list.reserve(mut out, want - start)
+    }
+    let held = list.len(out)
+    if held < want {
+        list.fill(mut out, want - held, 0)
+    }
 }
 
 type Tag {

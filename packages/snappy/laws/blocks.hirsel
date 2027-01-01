@@ -488,16 +488,26 @@ fn check_append(block: Bytes, limit: u64) -> Result[(), String] {
     let mut want: Bytes = [0x95, 0x37, 0xe7]
     let mut out = clone(want)
     let got = snappy.decode_into(block, limit, mut out)
+    // What an earlier, longer block left behind must not show.
+    let mut used = clone(want)
+    list.fill(mut used, 2 * list.len(block), 0xa5)
+    let end = snappy.decode_over(block, limit, mut used, list.len(want))
     match ref_decode(block, limit) {
         Ok(take decoded) => {
             list.append(mut want, decoded)
             if got != Ok(()) || out != want {
                 return Error("appended block differs from the reference")
             }
+            if end != Ok(list.len(want)) || list.slice(used, 0, list.len(want)) != want {
+                return Error("block over used bytes differs from the reference")
+            }
         },
         Error(fault) => {
             if got != Error(fault) || out != want {
                 return Error("fault or original bytes changed on append")
+            }
+            if end != Error(fault) || list.slice(used, 0, list.len(want)) != want {
+                return Error("fault or original bytes changed over used bytes")
             }
         },
     }
