@@ -537,7 +537,7 @@ fn byte_classes() -> Inline[u8, 256] {
             class = FLOW_STOP
         }
         match b {
-            b'#' | b'@' | b'`' | b'|' | b'>' | b'%' | b'!' | b'&' => {
+            b'#' | b'@' | b'`' | b'|' | b'>' | b'%' | b'!' | b'&' | b'*' | b'\'' | b'"' => {
                 class = class | NOT_PLAIN
             },
             b'~' | b'n' | b'N' | b't' | b'T' | b'f' | b'F' | b'+' | b'-' | b'.' => {

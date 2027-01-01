@@ -89,6 +89,27 @@ fn conformance() -> Result[(), String] {
     if let Error(InvalidCharacter(_)) = yaml.parse("plain \u{feff} text") {} else {
         string.push(mut failures, "embedded byte-order mark: expected InvalidCharacter\n")
     }
+    vector(
+        mut failures,
+        "plain block keys and folded values",
+        b"a: plain\n  folded\n+002: -3\n?a: value\n-d: true\nx:y: +004\nk \t: ok\n",
+        b"ms1:as12:plain foldedi1:2i2:-3s2:?as5:values2:-db1s3:x:yi1:4s1:ks2:ok;",
+        true,
+    )
+    if let Error(DuplicateKey(6)) = yaml.parse("15: a\n0xF: b\n") {} else {
+        string.push(mut failures, "equal plain keys: expected DuplicateKey at byte 6\n")
+    }
+    let mut key = string.new()
+    string.push_fill(mut key, 'é', 1024)
+    if let Ok(docs) = yaml.parse("\(key): yes\n") {
+        assert(list.len(docs) == 1)
+        assert(yaml.equal(docs[0], Mapping([yaml.Entry(key: text(key), value: text("yes"))])))
+    } else {
+        string.push(mut failures, "refused a 1024-character plain key\n")
+    }
+    if let Error(Syntax(_)) = yaml.parse("\(key)x: yes\n") {} else {
+        string.push(mut failures, "accepted an overlong plain key\n")
+    }
     vector(mut failures, "UTF-8 document start", b"\xf0\x9f\x90\x91", b"s4:\xf0\x9f\x90\x91", true)
     vector(
         mut failures,

@@ -16,7 +16,7 @@ type Ahead {
     at: u64,
     // Whether a block mapping entry starts here.
     pair: bool,
-    // No byte in at..stop ends a plain scalar that starts here.
+    // End of the known plain scalar prefix, or at when the scalar needs full parsing.
     stop: u64,
     // Where a quoted scalar that starts here and stays on its line ends, or at.
     close: u64,
@@ -413,6 +413,9 @@ fn block_child(
         }
     }
     let is_collection = b == b'-' && separated(byte(s, p.at + 1)) || pair_here(s, mut p)
+    if !is_collection && p.ahead.stop > p.at {
+        return plain(s, mut p, indent + 1, Block, Default)
+    }
     if is_collection && p.line.start == start_line && (!compact || has_tab(s, sep, p.at)) {
         return Error(Syntax(p.at))
     }
@@ -445,6 +448,12 @@ fn block_mapping(s: String, mut p: Reader, depth: u64, indent: u64) -> Result[Va
             take key
         } else if marked {
             Null
+        } else if p.ahead.stop > at
+            && indicator(s, p.ahead.stop, b':')
+            && !white(byte(s, p.ahead.stop - 1))
+            && simple_key_width(s, at, p.ahead.stop) {
+            p.at = p.ahead.stop
+            resolve_span(string.slice(s, at, p.at), Default, at)?
         } else {
             let key = inline_node(s, mut p, depth, indent, Key)?
             horizontal(s, mut p)
@@ -635,6 +644,11 @@ fn look_ahead(s: String, start: u64) -> Ahead {
         ahead.pair = first != b'-'
         return ahead
     }
+    if BYTES[int.widen(first)] & NOT_PLAIN == 0 {
+        ahead.stop = scalar_end(raw, start, BLOCK_STOP)
+        ahead.pair = pair_after(raw, start, ahead.stop)
+        return ahead
+    }
     let mut at = start
     while at < n {
         let b = raw[at]
@@ -663,9 +677,6 @@ fn look_ahead(s: String, start: u64) -> Ahead {
         }
     }
     let stop = scalar_end(raw, at, BLOCK_STOP)
-    if at == start {
-        ahead.stop = stop
-    }
     ahead.pair = pair_after(raw, start, stop)
     ahead
 }
