@@ -21,24 +21,30 @@ const TARGET: String = "data.hirsel"
 
 const BLOCK_RECORDS: u64 = 64
 
+const MAX_NAME: u64 = 255
+
+const MAX_COMPONENTS: u64 = 16
+
 fn push_be32(mut out: Bytes, v: u64) {
-    list.push(mut out, int.truncate((v >> 24) & 0xFF))
-    list.push(mut out, int.truncate((v >> 16) & 0xFF))
-    list.push(mut out, int.truncate((v >> 8) & 0xFF))
-    list.push(mut out, int.truncate(v & 0xFF))
+    list.put_word_be(mut out, (int.truncate(v) : u32))
 }
 
 fn valid_name(name: String) -> bool {
     let b = string.as_bytes(name)
     let n = list.len(b)
-    if n == 0 {
+    if n == 0 || n > MAX_NAME {
         return false
     }
+    let mut depth: u64 = 1
     let mut segment: u64 = 0
     for i in 0 .. n {
         let c = b[i]
         if c == b'/' {
             if segment == 0 {
+                return false
+            }
+            depth += 1
+            if depth > MAX_COMPONENTS {
                 return false
             }
             segment = 0
@@ -261,7 +267,7 @@ fn committed_payload(source: String) -> Result[Bytes, String] {
     Ok(take compressed)
 }
 
-fn run(root: Dir, work: String, write: bool) -> Result[String, String] {
+fn run(root: Dir, tz: Dir, work: String, write: bool) -> Result[String, String] {
     let w = std.dir.narrow(root, work) ?=> |_| "cannot open \(work)"
     let mut archive: Bytes = list.new()
     std.file.read(w, mut archive, "tzdata.tar.gz") ?=> |_| "cannot read \(work)/tzdata.tar.gz"
@@ -279,7 +285,6 @@ fn run(root: Dir, work: String, write: bool) -> Result[String, String] {
     if list.len(data) > MAX_DATA {
         return Error("database exceeds the Hirsel decoder's size limit")
     }
-    let tz = std.dir.narrow(root, "packages/tz") ?=> |_| "run from the repository root"
     let summary = "\(VERSION): \(names) names, \(unique) TZif records, \(list.len(data)) bytes unpacked"
     if !write {
         let mut old = ""
@@ -302,7 +307,7 @@ fn run(root: Dir, work: String, write: bool) -> Result[String, String] {
     Ok("\(summary), \(list.len(data)) bytes packed")
 }
 
-pub fn main(argv: Args, root: Dir, err: Stderr) -> Result[(), Exit] {
+pub fn main(argv: Args, root: Dir, tz: Dir, err: Stderr) -> Result[(), Exit] {
     let mode = match args.get(argv, 0) {
         Some(s) => clone(s),
         None => ""
@@ -311,7 +316,7 @@ pub fn main(argv: Args, root: Dir, err: Stderr) -> Result[(), Exit] {
         let _ = stderr.write_line(err, "usage: tz_data --check|--write WORK")
         return Error(Exit(status: 2))
     }
-    match run(root, clone(option.unwrap(args.get(argv, 1))), mode == "--write") {
+    match run(root, tz, clone(option.unwrap(args.get(argv, 1))), mode == "--write") {
         Ok(summary) => {
             let _ = stderr.write_line(err, summary)
             Ok(())

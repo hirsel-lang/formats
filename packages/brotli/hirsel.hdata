@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/brotli",
     version: "1.0.0",
-    min_hirsel: "0.6.0",
+    min_hirsel: "0.7.0",
     description: Some("Pure-Hirsel RFC 7932 Brotli codec with whole-buffer and streaming APIs."),
     topics: Some(["brotli", "compression", "codec", "streaming"]),
     license: Some("MIT"),

@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/snappy",
     version: "1.0.0",
-    min_hirsel: "0.5.1",
+    min_hirsel: "0.7.0",
     description: Some("Bounded encoding and decoding of raw Snappy blocks."),
     topics: Some(["snappy", "compression", "codec"]),
     charge: ChargeV1,

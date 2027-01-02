@@ -257,11 +257,7 @@ pub fn run_with[Q: cross, E: cross](
             assert(task.add(mut jobs, take t) == id)
             Ok(())
         },
-        fn(
-            mut jobs: TaskSet[FileOutcome[E]],
-            _slots: Deque[Slot],
-            _head: u64,
-        ) -> (u64, Joined[E]) {
+        fn(mut jobs: TaskSet[FileOutcome[E]], _slots: Deque[Slot], _head: u64) -> (u64, Joined[E]) {
             let Done(id, take row) = task.next(mut jobs, Never) else {
                 fail("missing worker")
             }

@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/jsonl",
     version: "1.0.0",
-    min_hirsel: "0.5.0",
+    min_hirsel: "0.7.0",
     description: Some("Streaming JSON Lines and NDJSON with bounded records and line diagnostics."),
     topics: Some(["json", "jsonl", "ndjson", "streaming"]),
     charge: ChargeV1,

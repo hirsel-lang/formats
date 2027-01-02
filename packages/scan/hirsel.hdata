@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/scan",
     version: "1.0.0",
-    min_hirsel: "0.5.1",
+    min_hirsel: "0.7.0",
     description: Some("Bounded literal sets for leftmost-first and overlapping byte search."),
     topics: Some(["search", "bytes", "patterns"]),
     charge: ChargeV1,

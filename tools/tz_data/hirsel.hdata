@@ -1,13 +1,13 @@
 pkg_v1.Package(
     name: "local/tz_data",
     version: "1.0.0",
-    min_hirsel: "0.6.0",
+    min_hirsel: "0.7.0",
     charge: ChargeV1,
     sources: [("main.hirsel", "main")],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         ("tz", Path(package: "hirsel.ai/tz", major: 2, path: "../../packages/tz", authority: [Dir])),
     ],
-    program: Some(Program(module: Some("main"), grants: Some([Stderr, Dir(".")]))),
+    program: Some(Program(module: Some("main"), grants: Some([Stderr, ReadOnlyDir("."), Dir("packages/tz")]))),
     build: Some(Build(root_limit: Some(1073741824))),
 )

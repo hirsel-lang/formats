@@ -16,11 +16,7 @@ pub type Listing: cross {
 
 pub type Metadata: key + cross = Names | Measure
 
-fn listing(
-    take root: Dir,
-    take path: Bytes,
-    take metadata: Metadata,
-) -> Result[Listing, String] {
+fn listing(take root: Dir, take path: Bytes, take metadata: Metadata) -> Result[Listing, String] {
     let shown = std.utf8.lossy(path)
     let at = if list.is_empty(path) {
         None
