@@ -1,11 +1,11 @@
-fn hash_cells(mut h: std.sha256.Sha256, rows: List[csv.Row]) -> (u64, u64) {
-    let mut rc = 0u64
+fn hash_cells(mut h: std.sha256.Sha256, t: csv.Table) -> (u64, u64) {
+    let rc = csv.row_count(t)
     let mut cc = 0u64
-    for r in rows {
-        rc += 1
-        for c in r.cells {
-            cc += 1
-            let vb = string.as_bytes(c.value)
+    for row in 0u64 .. rc {
+        let columns = csv.column_count(t, row)
+        cc += columns
+        for column in 0u64 .. columns {
+            let vb = string.as_bytes(csv.cell(t, row, column))
             std.sha256.add(mut h, vb, 0, list.len(vb))
             std.sha256.add_byte(mut h, 31u8)
         }
@@ -21,7 +21,7 @@ fn stream_csv(
     step: u64,
 ) -> Result[(u64, u64, String), Exit] {
     let mut r = csv.reader(d, caps)
-    let mut out: List[csv.Row] = list.new()
+    let mut out = csv.table()
     let mut h = std.sha256.start()
     let mut total_rows = 0u64
     let mut total_cells = 0u64
@@ -37,14 +37,14 @@ fn stream_csv(
         let (rc, cc) = hash_cells(mut h, out)
         total_rows += rc
         total_cells += cc
-        list.clear(mut out)
+        csv.clear(mut out)
         i = stop
     }
     csv.finish(mut r, mut out) ?=> |_| Exit(status: 1u8)
     let (rc, cc) = hash_cells(mut h, out)
     total_rows += rc
     total_cells += cc
-    list.clear(mut out)
+    csv.clear(mut out)
     Ok((total_rows, total_cells, std.sha256.hex_of(std.sha256.finish(h))))
 }
 

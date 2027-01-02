@@ -3,17 +3,47 @@
 `hirsel.ai/csv` reads and writes RFC 4180 comma-separated values. The reader copies nothing. It
 finds one record at a time in a byte buffer the caller owns and reports each field as a span
 of that buffer, so a field is copied only when the caller asks. It can resume, so a file is
-read in chunks. A second reader copies: it appends the unquoted bytes of every field of a chunk
-to flat columns, for a caller that wants all of them. The writer appends quoted fields to a
+read in chunks. A second reader copies: it puts every value of a text in one `Table`, whose cells
+are views, and the same scan can fill flat columns the caller owns. The writer appends quoted fields to a
 caller-owned String, or whole flat columns to a byte buffer. Reading and writing are strict.
 Any input that RFC 4180 does not give a meaning, and on which Go and Python disagree, is an
 error with a byte offset, not a guess. A record is a list of fields. Checking the field
 count, headers and types is the caller's job.
 
-The package is `hirsel.ai/csv@1`: pure Hirsel, `authority: []`, and it depends on
+The package is `hirsel.ai/csv@2`: pure Hirsel, `authority: []`, and it depends on
 `std@1` only.
 
 ## Usage
+
+`rows` reads a complete text. A table holds all its values in one text, so a cell is a view and
+neither a cell nor a row allocates:
+
+```hirsel
+let d = csv.Dialect(delimiter: 44, crlf: false)
+let t = csv.rows(b"name,qty\nbolt,4\n", d, csv.default_limits())?
+for row in 1u64 .. csv.row_count(t) {
+    let name = csv.cell(t, row, 0) // View[String] in t
+    // csv.column_count(t, row) is the number of cells in this row
+}
+```
+
+For a text that arrives in chunks, feed a `Reader` and clear the table between chunks. `clear`
+drops the complete rows, keeps the record that is still open, and keeps the storage:
+
+```hirsel
+let mut r = csv.reader(d, csv.default_limits())
+let mut t = csv.table()
+loop {
+    // chunk = the next bytes, of any length, or break at the end
+    csv.feed(mut r, chunk, mut t)?
+    // ... use the rows of t
+    csv.clear(mut t)
+}
+csv.finish(mut r, mut t)?
+// ... use the last row, if the text had no final line end
+```
+
+To read records without copying, scan the buffer with `record`:
 
 ```hirsel
 let d = csv.Dialect(delimiter: 44, crlf: false)
@@ -39,7 +69,7 @@ csv.field(mut w, mut out, "c")
 csv.end(mut w, mut out) // "\"a,b\",c\n"
 ```
 
-To copy every field, feed chunks of any size to the flat reader. `ends` holds the length of
+To fill columns of bytes that you own, feed chunks of any size to the flat reader. `ends` holds the length of
 `text` after each field, and `rows` the length of `ends` after each record. `flat_write` writes
 the same columns back:
 
@@ -65,6 +95,11 @@ pub type Next: key = Record(u64) | End | Need
 pub type Error = Invalid(u64) | NotUtf8(u64)
 pub opaque type Writer
 pub opaque type FlatReader
+pub type Limits: key { max_rows: u64, max_columns: u64, max_field_bytes: u64, max_total_bytes: u64 }
+pub type ReadError: key = Parse(Error) | RowLimit(u64) | ColumnLimit(u64) | FieldBytesLimit(u64)
+    | TotalBytesLimit(u64) | Finished
+pub opaque type Table: key
+pub opaque type Reader
 ```
 
 - `Dialect.delimiter` is one ASCII byte other than `"`, CR and LF, such as `,` `;` `\t` or
@@ -81,6 +116,13 @@ pub opaque type FlatReader
 - `flat_feed` and `flat_finish` report `Invalid(i)` for the same byte `record` does, with `i`
   counted from the start of the text. The columns then hold every record that ended before it.
   They never report `NotUtf8`: the bytes in `text` are not checked.
+- `Table` rows and columns count from zero, and an empty line is a row with no cells.
+  `row_offset(t, row)` is where the row starts in the whole text. `record` at that offset gives
+  the span of each cell and whether it was quoted.
+- `feed`, `finish` and `rows` check UTF-8 and `Limits`, and their error offsets count from the
+  start of the text. The chunk sizes change neither the rows nor the error, except that
+  `TotalBytesLimit` refuses the whole chunk that passes the limit. After an error the
+  table holds the rows before it, and the reader gives `Finished` from then on.
 
 ## Grammar
 

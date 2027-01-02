@@ -1,0 +1,278 @@
+/// The records a `Reader` has finished: one text that holds every value, and where each ends.
+/// Cells are views of that text, so a table makes no allocation for a cell or a row.
+pub opaque type Table: key {
+    text: String,
+    ends: List[u64],
+    rows: List[u64],
+    nexts: List[u64]
+}
+
+/// Reads records from chunks of any size into a `Table`, under `Limits`.
+pub opaque type Reader {
+    flat: FlatReader,
+    caps: Limits,
+    values: Bytes,
+    split: Bytes,
+    total_bytes: u64,
+    rows_seen: u64,
+    closed: bool
+}
+
+const TABLE_STEP: u64 = 16384
+
+/// Makes a table without rows. Alloc: O(1). Cost: O(1).
+pub fn table() -> Table {
+    Table(text: string.new(), ends: [0], rows: [1], nexts: [0])
+}
+
+/// The number of complete rows, with a row of no cells for each empty line.
+/// Alloc: nothing. Cost: O(1).
+pub fn row_count(t: Table) -> u64 noalloc {
+    list.len(t.rows) - 1
+}
+
+/// The number of cells in a zero-based row. Fails: Bounds for a row the table does not have.
+/// Alloc: nothing. Cost: O(1).
+pub fn column_count(t: Table, row: u64) -> u64 noalloc {
+    t.rows[row + 1] - t.rows[row]
+}
+
+/// The value at a zero-based row and column, unquoted and with doubled quotes as one.
+/// Fails: Bounds for a row the table does not have, Fail for a column its row does not have.
+/// Alloc: nothing. Cost: O(1).
+/// Ex: `let name = csv.cell(t, 1, 0)`.
+pub fn cell(t: Table, row: u64, column: u64) -> View[String] in t noalloc {
+    let i = t.rows[row] + column
+    if i >= t.rows[row + 1] {
+        fail("csv: column outside its row")
+    }
+    string.slice(t.text, t.ends[i - 1], t.ends[i])
+}
+
+/// The offset of a zero-based row's first byte in the whole text. `record` at that offset gives
+/// the span of each cell and whether it was quoted.
+/// Fails: Bounds for a row the table does not have. Alloc: nothing. Cost: O(1).
+pub fn row_offset(t: Table, row: u64) -> u64 noalloc {
+    let _ = t.nexts[row + 1]
+    t.nexts[row]
+}
+
+/// Removes the complete rows and keeps the record that is still open, so the next `feed` goes
+/// on with it. Keeps the storage. Alloc: a copy of the open record. Cost: O(open record).
+pub fn clear(mut t: Table) {
+    let last = list.len(t.rows) - 1
+    let first = t.rows[last]
+    let from = t.ends[first - 1]
+    let open = string.from(string.slice(t.text, from, string.byte_len(t.text)))
+    string.truncate(mut t.text, 0)
+    string.push(mut t.text, open)
+    let fields = list.len(t.ends) - first
+    for i in 0u64 .. fields {
+        t.ends[i + 1] = t.ends[first + i] - from
+    }
+    list.truncate(mut t.ends, fields + 1)
+    list.truncate(mut t.rows, 1)
+    t.nexts[0] = t.nexts[last]
+    list.truncate(mut t.nexts, 1)
+}
+
+/// Starts a reader at the beginning of a text. Fails: Fail for an invalid delimiter.
+/// Alloc: nothing. Cost: O(1).
+pub fn reader(d: Dialect, caps: Limits) -> Reader {
+    Reader(
+        flat: flat_reader(d.delimiter),
+        caps,
+        values: [],
+        split: [],
+        total_bytes: 0,
+        rows_seen: 0,
+        closed: false,
+    )
+}
+
+// Ends the reader and leaves the first `rows` rows of the table.
+fn stop_at(mut r: Reader, mut t: Table, rows: u64, why: ReadError) -> Result[(), ReadError] {
+    r.closed = true
+    let fields = t.rows[rows]
+    list.truncate(mut t.rows, rows + 1)
+    list.truncate(mut t.nexts, rows + 1)
+    list.truncate(mut t.ends, fields)
+    string.truncate(mut t.text, t.ends[fields - 1])
+    Error(why)
+}
+
+fn broken_limit(t: Table, row: u64, caps: Limits) -> Option[ReadError] noalloc {
+    let first = t.rows[row]
+    let end = t.rows[row + 1]
+    if end - first > caps.max_columns {
+        return Some(ColumnLimit(caps.max_columns))
+    }
+    for i in first .. end {
+        if t.ends[i] - t.ends[i - 1] > caps.max_field_bytes {
+            return Some(FieldBytesLimit(caps.max_field_bytes))
+        }
+    }
+    None
+}
+
+// Checks the rows from `from` on, which are new.
+fn check_rows(mut r: Reader, mut t: Table, from: u64) -> Result[(), ReadError] {
+    let count = row_count(t)
+    let first = t.rows[from]
+    let end = t.rows[count]
+    let fits = end - first <= r.caps.max_columns
+        && t.ends[end - 1] - t.ends[first - 1] <= r.caps.max_field_bytes
+    if count - from > r.caps.max_rows - r.rows_seen || !fits {
+        for row in from .. count {
+            if r.rows_seen >= r.caps.max_rows {
+                let most = r.caps.max_rows
+                return stop_at(mut r, mut t, row, RowLimit(most))
+            }
+            if let Some(why) = broken_limit(t, row, r.caps) {
+                return stop_at(mut r, mut t, row, why)
+            }
+            r.rows_seen += 1
+        }
+        return Ok(())
+    }
+    r.rows_seen += count - from
+    Ok(())
+}
+
+// Reads a part of the text that holds only whole scalars.
+fn feed_whole(mut r: Reader, part: Bytes, mut t: Table) -> Result[(), ReadError] {
+    let from = row_count(t)
+    let base = string.byte_len(t.text)
+    list.clear(mut r.values)
+    let read = flat_scan(
+        mut r.flat,
+        part,
+        base,
+        mut r.values,
+        mut t.ends,
+        mut t.rows,
+        mut t.nexts,
+        true,
+    )
+    if let Error(Invalid(at)) = read {
+        // The values can stop inside a scalar. Only those of complete rows stay.
+        let end = t.ends[t.rows[row_count(t)] - 1]
+        if end > base {
+            list.truncate(mut r.values, end - base)
+        } else {
+            list.clear(mut r.values)
+        }
+        push_values(mut t.text, r.values)
+        check_rows(mut r, mut t, from)?
+        let count = row_count(t)
+        return stop_at(mut r, mut t, count, Parse(Invalid(at)))
+    }
+    push_values(mut t.text, r.values)
+    check_rows(mut r, mut t, from)
+}
+
+// The source is valid and only ASCII bytes left it, so the values are valid too.
+fn push_values(mut text: String, values: Bytes) {
+    if !string.try_append_utf8(mut text, values) {
+        fail("csv: values of a valid text are not valid UTF-8")
+    }
+}
+
+/// Reads the next chunk of the text and appends each record that ends in it to `t`. `t` also
+/// carries the record that is still open, so give every call the same table, and use `clear` to
+/// drop the rows already handled.
+/// Fails: the first error of the text in order of its bytes, or of the first row past a limit,
+/// with the rows before it in `t`. The reader is then done, and every later call gives
+/// `Finished`. Raises Capacity. Alloc: GROWTH of `t`. Cost: O(chunk).
+/// Ex: `csv.feed(mut r, chunk, mut t)?`.
+pub fn feed(mut r: Reader, chunk: Bytes, mut t: Table) -> Result[(), ReadError] {
+    if r.closed {
+        return Error(Finished)
+    }
+    let n = list.len(chunk)
+    if n > r.caps.max_total_bytes - r.total_bytes {
+        let count = row_count(t)
+        let most = r.caps.max_total_bytes
+        return stop_at(mut r, mut t, count, TotalBytesLimit(most))
+    }
+    r.total_bytes += n
+    let mut at = 0u64
+    while at < n && list.len(r.split) > 0 {
+        list.push(mut r.split, chunk[at])
+        at += 1
+        match std.utf8.validate(r.split) {
+            Ok(()) => {
+                let scalar = clone(r.split)
+                list.clear(mut r.split)
+                feed_whole(mut r, scalar, mut t)?
+            },
+            Error(e) => {
+                if e.error_len != None {
+                    let count = row_count(t)
+                    let offset = r.flat.offset
+                    return stop_at(mut r, mut t, count, Parse(NotUtf8(offset)))
+                }
+            },
+        }
+    }
+    while at < n {
+        let part = list.slice(chunk, at, order.min(at + TABLE_STEP, n))
+        let mut whole = list.len(part)
+        let mut bad = false
+        if let Error(e) = std.utf8.validate(part) {
+            whole = e.valid_up_to
+            bad = e.error_len != None
+        }
+        feed_whole(mut r, list.slice(part, 0, whole), mut t)?
+        at += whole
+        if bad {
+            let count = row_count(t)
+            let offset = r.flat.offset
+            return stop_at(mut r, mut t, count, Parse(NotUtf8(offset)))
+        }
+        let rest = list.slice(part, whole, list.len(part))
+        if at + list.len(rest) == n {
+            list.append(mut r.split, rest)
+            break
+        }
+    }
+    Ok(())
+}
+
+/// Ends the text, and with it a last record that has no line end. The reader is then done.
+/// Fails: as `feed`, and Invalid for an open quote at that quote and for a final CR.
+/// Alloc: GROWTH of `t` by one row. Cost: O(1).
+pub fn finish(mut r: Reader, mut t: Table) -> Result[(), ReadError] {
+    if r.closed {
+        return Error(Finished)
+    }
+    let count = row_count(t)
+    if list.len(r.split) > 0 {
+        let offset = r.flat.offset
+        return stop_at(mut r, mut t, count, Parse(NotUtf8(offset)))
+    }
+    if let Error(e) = flat_end(mut r.flat, string.byte_len(t.text), mut t.ends, mut t.rows) {
+        return stop_at(mut r, mut t, count, Parse(e))
+    }
+    if row_count(t) > count {
+        list.push(mut t.nexts, r.flat.offset)
+    }
+    check_rows(mut r, mut t, count)?
+    r.closed = true
+    Ok(())
+}
+
+/// Reads a complete text into a table. Fails: as `feed` and `finish`. Raises Capacity.
+/// Alloc: the length of the text, and 8 bytes for each cell and 16 for each row, with GROWTH.
+/// Cost: O(len text).
+/// Ex: `let t = csv.rows(text, dialect, csv.default_limits())?`.
+pub fn rows(text: Bytes, d: Dialect, caps: Limits) -> Result[Table, ReadError] {
+    let mut r = reader(d, caps)
+    let mut t = table()
+    if list.len(text) <= caps.max_total_bytes {
+        string.reserve(mut t.text, list.len(text))
+    }
+    feed(mut r, text, mut t)?
+    finish(mut r, mut t)?
+    Ok(take t)
+}

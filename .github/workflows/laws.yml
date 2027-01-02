@@ -102,34 +102,34 @@ jobs:
         hirsel.ai/cbor@1/cbor_laws/rfc8949_appendix_a_rows_decode_and_canonical_rows_roundtrip
         hirsel.ai/cbor@1/cbor_laws/rfc8949_two_byte_simple_values_below_32_are_not_well_formed
         hirsel.ai/cbor@1/cbor_laws/text_string_chunks_must_each_be_valid_utf8
-        hirsel.ai/csv@1/csv_laws/bad_read_cr
-        hirsel.ai/csv@1/csv_laws/bad_read_lf
-        hirsel.ai/csv@1/csv_laws/bad_read_non_ascii
-        hirsel.ai/csv@1/csv_laws/bad_read_quote
-        hirsel.ai/csv@1/csv_laws/bad_write_delimiter
-        hirsel.ai/csv@1/csv_laws/binary_field
-        hirsel.ai/csv@1/csv_laws/caller_buffer_field_matches_writer
-        hirsel.ai/csv@1/csv_laws/cpython_sniffer_cases
-        hirsel.ai/csv@1/csv_laws/csv_spectrum
-        hirsel.ai/csv@1/csv_laws/detect_all_four_delimiters_and_multiline_quotes
-        hirsel.ai/csv@1/csv_laws/detect_bounded_sample_ignores_truncated_tail
-        hirsel.ai/csv@1/csv_laws/detect_reports_ties_and_undetermined
-        hirsel.ai/csv@1/csv_laws/every_split
-        hirsel.ai/csv@1/csv_laws/field_markers_cross_blocks
-        hirsel.ai/csv@1/csv_laws/flat_columns_agree_with_records_at_every_chunk_size
-        hirsel.ai/csv@1/csv_laws/fuzz_random_tables_writer_roundtrip_and_limit_matrix
-        hirsel.ai/csv@1/csv_laws/fuzz_record_reader_detect_and_chunk_invariance
-        hirsel.ai/csv@1/csv_laws/go_reader
-        hirsel.ai/csv@1/csv_laws/go_writer
-        hirsel.ai/csv@1/csv_laws/invalid_utf8_is_atomic
-        hirsel.ai/csv@1/csv_laws/large_csv_streaming_parity_and_bounded_memory
-        hirsel.ai/csv@1/csv_laws/python_reader
-        hirsel.ai/csv@1/csv_laws/python_writer
-        hirsel.ai/csv@1/csv_laws/raw_quoted_span
-        hirsel.ai/csv@1/csv_laws/rows_citations_preserve_coordinates_spans_and_verbatim_values
-        hirsel.ai/csv@1/csv_laws/rows_limits_and_fail_closed_reader
-        hirsel.ai/csv@1/csv_laws/writer_quotes_only_field_bytes_and_doubles_each_quote_once
-        hirsel.ai/csv@1/csv_laws/writer_round_trip
+        hirsel.ai/csv@2/csv_laws/bad_read_cr
+        hirsel.ai/csv@2/csv_laws/bad_read_lf
+        hirsel.ai/csv@2/csv_laws/bad_read_non_ascii
+        hirsel.ai/csv@2/csv_laws/bad_read_quote
+        hirsel.ai/csv@2/csv_laws/bad_write_delimiter
+        hirsel.ai/csv@2/csv_laws/binary_field
+        hirsel.ai/csv@2/csv_laws/caller_buffer_field_matches_writer
+        hirsel.ai/csv@2/csv_laws/cpython_sniffer_cases
+        hirsel.ai/csv@2/csv_laws/csv_spectrum
+        hirsel.ai/csv@2/csv_laws/detect_all_four_delimiters_and_multiline_quotes
+        hirsel.ai/csv@2/csv_laws/detect_bounded_sample_ignores_truncated_tail
+        hirsel.ai/csv@2/csv_laws/detect_reports_ties_and_undetermined
+        hirsel.ai/csv@2/csv_laws/every_split
+        hirsel.ai/csv@2/csv_laws/field_markers_cross_blocks
+        hirsel.ai/csv@2/csv_laws/flat_columns_agree_with_records_at_every_chunk_size
+        hirsel.ai/csv@2/csv_laws/fuzz_random_tables_writer_roundtrip_and_limit_matrix
+        hirsel.ai/csv@2/csv_laws/fuzz_record_reader_detect_and_chunk_invariance
+        hirsel.ai/csv@2/csv_laws/go_reader
+        hirsel.ai/csv@2/csv_laws/go_writer
+        hirsel.ai/csv@2/csv_laws/invalid_utf8_is_atomic
+        hirsel.ai/csv@2/csv_laws/large_csv_streaming_parity_and_bounded_memory
+        hirsel.ai/csv@2/csv_laws/python_reader
+        hirsel.ai/csv@2/csv_laws/python_writer
+        hirsel.ai/csv@2/csv_laws/raw_quoted_span
+        hirsel.ai/csv@2/csv_laws/rows_citations_preserve_coordinates_spans_and_verbatim_values
+        hirsel.ai/csv@2/csv_laws/rows_limits_and_fail_closed_reader
+        hirsel.ai/csv@2/csv_laws/writer_quotes_only_field_bytes_and_doubles_each_quote_once
+        hirsel.ai/csv@2/csv_laws/writer_round_trip
         hirsel.ai/dotenv@1/laws/adversarial_expansion_bombs_cycles_and_depth_limits
         hirsel.ai/dotenv@1/laws/deterministic_formatting_and_roundtrip
         hirsel.ai/dotenv@1/laws/dotenvy_vectors_and_escapes
@@ -274,7 +274,7 @@ jobs:
         hirsel.ai/yaml@1/laws/text_run_boundaries
         hirsel.ai/cbor@1/cbor_laws/duplicate_offsets_survive_the_transition_from_ordered_keys
         hirsel.ai/cbor@1/cbor_laws/map_reservation_is_bounded_by_items_and_available_pairs
-        hirsel.ai/csv@1/csv_laws/contiguous_projection_stops_before_special_records
+        hirsel.ai/csv@2/csv_laws/contiguous_projection_stops_before_special_records
         hirsel.ai/fasta@1/laws/payload_limit_at_every_split
         hirsel.ai/plist@1/laws/array_reservation_respects_wire_and_object_limits
         hirsel.ai/plist@1/laws/object_boundaries_follow_physical_order_for_every_table_width

@@ -7,7 +7,7 @@ Public Hirsel format packages. Each member is its own package.
 | --- | --- |
 | [hirsel.ai/brotli](packages/brotli/) | Pure-Hirsel RFC 7932 Brotli codec with whole-buffer and streaming APIs |
 | [hirsel.ai/cbor](packages/cbor/) | CBOR (RFC 8949) values, bounded decoding and deterministic encoding |
-| [hirsel.ai/csv](packages/csv/) | Strict RFC 4180 CSV: a resumable zero-copy record reader, a flat column reader, and quoting writers |
+| [hirsel.ai/csv](packages/csv/) | Strict RFC 4180 CSV: a table reader whose cells are views, a resumable zero-copy record reader, a flat column reader, and quoting writers |
 | [hirsel.ai/dotenv](packages/dotenv/) | Pure `.env` parser, variable expander with cycle detection and deterministic formatter |
 | [hirsel.ai/fasta](packages/fasta/) | Bounded streaming FASTA reader and wrapped sequence writer |
 | [hirsel.ai/ids](packages/ids/) | RFC 9562 UUID v4 and v7, monotonic ULID and Crockford Base32 |

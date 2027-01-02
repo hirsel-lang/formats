@@ -121,6 +121,22 @@ pub fn flat_feed(
     mut ends: List[u64],
     mut rows: List[u64],
 ) -> Result[(), Error] {
+    let mut nexts: List[u64] = []
+    flat_scan(mut r, chunk, 0, mut out, mut ends, mut rows, mut nexts, false)
+}
+
+// Each end is `base` more than the length of `out`. With `offsets`, `nexts` gets the offset in
+// the whole text after each record's line end.
+fn flat_scan(
+    mut r: FlatReader,
+    chunk: Bytes,
+    base: u64,
+    mut out: Bytes,
+    mut ends: List[u64],
+    mut rows: List[u64],
+    mut nexts: List[u64],
+    offsets: bool,
+) -> Result[(), Error] {
     if r.done {
         fail("csv: flat reader used after its end")
     }
@@ -157,6 +173,18 @@ pub fn flat_feed(
                 last = left - 1
             }
             let m = marks(lo, hi, delimiter)
+            if left >= 64
+                && (m.quotes | ((m.delimiters | m.lines | m.returns) & ~inside) | closed_quote | cr)
+                    == 0 {
+                list.set_lanes(mut out, to, lo)
+                list.set_lanes(mut out, to + 32, hi)
+                to += 64
+                at += 64
+                started = 0
+                fresh = 0
+                blank_cr = 0
+                continue
+            }
             let quotes = m.quotes & valid
             let mut within = inside
             if quotes != 0 {
@@ -195,11 +223,11 @@ pub fn flat_feed(
             let blank = lines & (line_starts | (blank_returns << 1) | blank_cr)
             let mut records = lines
             if let Some(offset) = failed {
-                let base = r.offset + at
-                let before = if offset <= base {
+                let block = r.offset + at
+                let before = if offset <= block {
                     0
                 } else {
-                    (1u64 << (offset - base)) - 1
+                    (1u64 << (offset - block)) - 1
                 }
                 records &= before
                 splits &= before
@@ -210,11 +238,14 @@ pub fn flat_feed(
             while left_rows != 0 {
                 let line = left_rows & int.wrapping_neg(left_rows)
                 list.push(mut rows, first + int.widen(int.count_ones(splits & (line | (line - 1)))))
+                if offsets {
+                    list.push(mut nexts, r.offset + at + int.widen(int.trailing_zeros(line)) + 1)
+                }
                 left_rows &= left_rows - 1
             }
             while splits != 0 {
                 let below = (splits & int.wrapping_neg(splits)) - 1
-                list.push(mut ends, to + int.widen(int.count_ones(kept & below)))
+                list.push(mut ends, base + to + int.widen(int.count_ones(kept & below)))
                 splits &= splits - 1
             }
             if kept == 0xffff_ffff_ffff_ffff {
@@ -263,6 +294,15 @@ pub fn flat_finish(
     mut ends: List[u64],
     mut rows: List[u64],
 ) -> Result[(), Error] {
+    flat_end(mut r, list.len(out), mut ends, mut rows)
+}
+
+fn flat_end(
+    mut r: FlatReader,
+    end: u64,
+    mut ends: List[u64],
+    mut rows: List[u64],
+) -> Result[(), Error] {
     if r.done {
         fail("csv: flat reader used after its end")
     }
@@ -274,7 +314,7 @@ pub fn flat_finish(
         return Error(Invalid(r.offset - 1))
     }
     if r.fresh == 0 {
-        list.push(mut ends, list.len(out))
+        list.push(mut ends, end)
         list.push(mut rows, list.len(ends))
     }
     Ok(())

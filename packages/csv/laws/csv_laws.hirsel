@@ -1048,22 +1048,36 @@ fn stream_rows_by_step(
     d: csv.Dialect,
     caps: csv.Limits,
     step: u64,
-) -> Result[List[csv.Row], csv.ReadError] {
+) -> Result[csv.Table, csv.ReadError] {
     let mut r = csv.reader(d, caps)
-    let mut out: List[csv.Row] = list.new()
+    let mut out = csv.table()
     let n = list.len(text)
     let mut i = 0u64
     while i < n {
-        let stop = if i + step > n {
-            n
-        } else {
-            i + step
-        }
+        let stop = order.min(i + step, n)
         csv.feed(mut r, list.slice(text, i, stop), mut out)?
         i = stop
     }
     csv.finish(mut r, mut out)?
     Ok(take out)
+}
+
+// The values `record` and `field_text` give for the record at `offset`.
+fn row_matches_record(t: csv.Table, row: u64, raw: Bytes, d: csv.Dialect) -> bool {
+    let mut fields: List[csv.Field] = list.new()
+    let Ok(Record(_)) = csv.record(raw, csv.row_offset(t, row), d, true, mut fields) else {
+        return false
+    }
+    if list.len(fields) != csv.column_count(t, row) {
+        return false
+    }
+    for i in 0u64 .. list.len(fields) {
+        let mut value = string.new()
+        if csv.field_text(raw, fields[i], mut value) != Ok(()) || csv.cell(t, row, i) != value {
+            return false
+        }
+    }
+    true
 }
 
 @test
@@ -1073,63 +1087,37 @@ fn rows_citations_preserve_coordinates_spans_and_verbatim_values() -> Result[(),
     let d = dialect(44, false)
     let caps = csv.default_limits()
     let parsed = result.unwrap(csv.rows(raw, d, caps))
-    holds(list.len(parsed) == 4, "expected 4 logical rows including blank line")?
+    holds(csv.row_count(parsed) == 4, "expected 4 logical rows including blank line")?
 
-    holds(parsed[0].row == 1 && list.len(parsed[0].cells) == 3, "row 1 header")?
-    holds(
-        parsed[0].cells[0].row == 1
-            && parsed[0].cells[0].column == 1
-            && parsed[0].cells[0].value == "sku"
-            && !parsed[0].cells[0].quoted,
-        "row 1 col 1",
-    )?
-    holds(
-        parsed[0].cells[2].row == 1
-            && parsed[0].cells[2].column == 3
-            && parsed[0].cells[2].value == "price",
-        "row 1 col 3",
-    )?
+    holds(csv.column_count(parsed, 0) == 3, "row 1 header")?
+    holds(csv.cell(parsed, 0, 0) == "sku" && csv.cell(parsed, 0, 2) == "price", "header cells")?
 
-    holds(parsed[1].row == 2 && list.len(parsed[1].cells) == 3, "row 2 multiline record")?
+    holds(csv.column_count(parsed, 1) == 3, "row 2 multiline record")?
+    holds(csv.cell(parsed, 1, 0) == "0042", "leading zeroes preserved verbatim")?
     holds(
-        parsed[1].cells[0].row == 2
-            && parsed[1].cells[0].column == 1
-            && parsed[1].cells[0].value == "0042",
-        "leading zeroes preserved verbatim",
-    )?
-    holds(
-        parsed[1].cells[1].row == 2
-            && parsed[1].cells[1].column == 2
-            && parsed[1].cells[1].value == "bolt, \"M4\"\r\nsteel"
-            && parsed[1].cells[1].quoted,
+        csv.cell(parsed, 1, 1) == "bolt, \"M4\"\r\nsteel",
         "quoted multiline value undoubled with CRLF kept",
     )?
-    holds(
-        parsed[1].cells[2].row == 2
-            && parsed[1].cells[2].column == 3
-            && parsed[1].cells[2].value == "12.40",
-        "trailing zeroes preserved verbatim",
-    )?
-    let cited_span = parsed[1].cells[2].span
-    let cited_raw = string.view_utf8(list.slice(raw, cited_span.start, cited_span.end))
-    holds(cited_raw == Some("12.40"), "cell span indexes exact source bytes")?
+    holds(csv.cell(parsed, 1, 2) == "12.40", "trailing zeroes preserved verbatim")?
+    let mut fields: List[csv.Field] = list.new()
+    let _ = result.unwrap(csv.record(raw, csv.row_offset(parsed, 1), d, true, mut fields))
+    let cited_raw = string.view_utf8(list.slice(raw, fields[2].span.start, fields[2].span.end))
+    holds(cited_raw == Some("12.40"), "row offset leads to the cell's exact source bytes")?
 
-    holds(parsed[2].row == 3 && list.len(parsed[2].cells) == 0, "row 3 blank line")?
+    holds(csv.column_count(parsed, 2) == 0, "row 3 blank line")?
     holds(
-        parsed[3].row == 4
-            && list.len(parsed[3].cells) == 3
-            && parsed[3].cells[1].value == "€5"
-            && parsed[3].cells[2].column == 3
-            && parsed[3].cells[2].value == "0.50",
+        csv.column_count(parsed, 3) == 3
+            && csv.cell(parsed, 3, 1) == "€5"
+            && csv.cell(parsed, 3, 2) == "0.50",
         "row 4 after blank line keeps exact row and column",
     )?
 
     let by_1 = result.unwrap(stream_rows_by_step(raw, d, caps, 1))
     let by_2 = result.unwrap(stream_rows_by_step(raw, d, caps, 2))
     let by_7 = result.unwrap(stream_rows_by_step(raw, d, caps, 7))
-    holds(by_1 == parsed, "1-byte streaming matches whole-buffer rows and spans")?
-    holds(by_2 == parsed, "2-byte streaming matches whole-buffer rows and spans")?
-    holds(by_7 == parsed, "7-byte streaming matches whole-buffer rows and spans")?
+    holds(by_1 == parsed, "1-byte streaming matches whole-buffer rows and offsets")?
+    holds(by_2 == parsed, "2-byte streaming matches whole-buffer rows and offsets")?
+    holds(by_7 == parsed, "7-byte streaming matches whole-buffer rows and offsets")?
     Ok(())
 }
 
@@ -1180,7 +1168,7 @@ fn rows_limits_and_fail_closed_reader() -> Result[(), ()] {
 
     let total_cap = csv.Limits(max_rows: 8, max_columns: 8, max_field_bytes: 64, max_total_bytes: 5)
     let mut r = csv.reader(d, total_cap)
-    let mut out: List[csv.Row] = list.new()
+    let mut out = csv.table()
     holds(
         csv.feed(mut r, string.as_bytes("a,b\n"), mut out) == Ok(()),
         "first chunk within total limit",
@@ -1199,7 +1187,7 @@ fn rows_limits_and_fail_closed_reader() -> Result[(), ()] {
     )?
 
     let mut r2 = csv.reader(d, csv.default_limits())
-    let mut out2: List[csv.Row] = list.new()
+    let mut out2 = csv.table()
     holds(csv.feed(mut r2, string.as_bytes("a,b\n"), mut out2) == Ok(()), "feed valid row")?
     let bad_utf8: Bytes = [b'x', b',', 0xFFu8, b'\n']
     holds(
@@ -1208,7 +1196,7 @@ fn rows_limits_and_fail_closed_reader() -> Result[(), ()] {
     )?
 
     let mut r3 = csv.reader(d, csv.default_limits())
-    let mut out3: List[csv.Row] = list.new()
+    let mut out3 = csv.table()
     holds(
         csv.feed(mut r3, string.as_bytes("a,b\n\"open"), mut out3) == Ok(()),
         "feed unclosed quote",
@@ -1319,23 +1307,19 @@ fn cpython_sniffer_cases() -> Result[(), ()] {
     Ok(())
 }
 
-fn hash_row(mut h: std.sha256.Sha256, r: csv.Row) {
-    let header = "\(r.row):\(list.len(r.cells))\n"
-    let hb = string.as_bytes(header)
-    std.sha256.add(mut h, hb, 0, list.len(hb))
-    for c in r.cells {
-        let q = if c.quoted {
-            "1"
-        } else {
-            "0"
+fn hash_rows(mut h: std.sha256.Sha256, t: csv.Table) -> u64 {
+    let mut cells = 0u64
+    for row in 0u64 .. csv.row_count(t) {
+        let header = "\(csv.row_offset(t, row)):\(csv.column_count(t, row))\n"
+        std.sha256.add(mut h, string.as_bytes(header), 0, string.byte_len(header))
+        for column in 0u64 .. csv.column_count(t, row) {
+            let value = csv.cell(t, row, column)
+            std.sha256.add(mut h, string.as_bytes(value), 0, string.byte_len(value))
+            std.sha256.add_byte(mut h, 10u8)
+            cells += 1
         }
-        let meta = "\(c.row),\(c.column),\(q),\(c.span.start),\(c.span.end),"
-        let mb = string.as_bytes(meta)
-        std.sha256.add(mut h, mb, 0, list.len(mb))
-        let vb = string.as_bytes(c.value)
-        std.sha256.add(mut h, vb, 0, list.len(vb))
-        std.sha256.add_byte(mut h, 10u8)
     }
+    cells
 }
 
 fn stream_hash_bounded(
@@ -1345,7 +1329,7 @@ fn stream_hash_bounded(
     step: u64,
 ) -> Result[(u64, u64, u64, String), csv.ReadError] {
     let mut r = csv.reader(d, caps)
-    let mut out: List[csv.Row] = list.new()
+    let mut out = csv.table()
     let mut h = std.sha256.start()
     let mut row_count = 0u64
     let mut cell_count = 0u64
@@ -1353,35 +1337,18 @@ fn stream_hash_bounded(
     let n = list.len(raw)
     let mut i = 0u64
     while i < n {
-        let stop = if i + step > n {
-            n
-        } else {
-            i + step
-        }
+        let stop = order.min(i + step, n)
         csv.feed(mut r, list.slice(raw, i, stop), mut out)?
-        let batch = list.len(out)
-        if batch > max_batch {
-            max_batch = batch
-        }
-        for row in out {
-            row_count += 1
-            cell_count += list.len(row.cells)
-            hash_row(mut h, row)
-        }
-        list.clear(mut out)
+        max_batch = order.max(max_batch, csv.row_count(out))
+        row_count += csv.row_count(out)
+        cell_count += hash_rows(mut h, out)
+        csv.clear(mut out)
         i = stop
     }
     csv.finish(mut r, mut out)?
-    let tail_batch = list.len(out)
-    if tail_batch > max_batch {
-        max_batch = tail_batch
-    }
-    for row in out {
-        row_count += 1
-        cell_count += list.len(row.cells)
-        hash_row(mut h, row)
-    }
-    list.clear(mut out)
+    max_batch = order.max(max_batch, csv.row_count(out))
+    row_count += csv.row_count(out)
+    cell_count += hash_rows(mut h, out)
     Ok((row_count, cell_count, max_batch, std.sha256.hex_of(std.sha256.finish(h))))
 }
 
@@ -1416,12 +1383,8 @@ fn large_csv_streaming_parity_and_bounded_memory() -> Result[(), ()] {
     )
     let whole_rows = result.unwrap(csv.rows(raw, d, caps))
     let mut whole_hash = std.sha256.start()
-    let mut whole_cells = 0u64
-    for row in whole_rows {
-        whole_cells += list.len(row.cells)
-        hash_row(mut whole_hash, row)
-    }
-    let want_rows = list.len(whole_rows)
+    let whole_cells = hash_rows(mut whole_hash, whole_rows)
+    let want_rows = csv.row_count(whole_rows)
     let want_digest = std.sha256.hex_of(std.sha256.finish(whole_hash))
     holds(want_rows == row_count_target + 1, "expected header + 6000 rows")?
     holds(whole_cells == (row_count_target + 1) * 4, "expected 4 cells per row")?
@@ -1437,7 +1400,7 @@ fn large_csv_streaming_parity_and_bounded_memory() -> Result[(), ()] {
         ) = result.unwrap(stream_hash_bounded(raw, d, caps, step))
         holds(got_rows == want_rows, "chunked row count matches whole")?
         holds(got_cells == whole_cells, "chunked cell count matches whole")?
-        holds(got_digest == want_digest, "chunked rows/spans/values match whole")?
+        holds(got_digest == want_digest, "chunked rows/offsets/values match whole")?
         if step <= 4096 {
             holds(max_batch <= 128, "per-chunk emitted rows stay strictly bounded")?
         }
@@ -1488,9 +1451,9 @@ fn run_csv_chunked(
     caps: csv.Limits,
     mut rng: std.rand.Pcg,
     one_byte: bool,
-) -> (Result[(), csv.ReadError], List[csv.Row]) {
+) -> (Result[(), csv.ReadError], csv.Table) {
     let mut r = csv.reader(d, caps)
-    let mut out: List[csv.Row] = list.new()
+    let mut out = csv.table()
     let mut at = 0u64
     let mut res: Result[(), csv.ReadError] = Ok(())
     while at < list.len(raw) && result.is_ok(res) {
@@ -1507,10 +1470,10 @@ fn run_csv_chunked(
         res = csv.finish(mut r, mut out)
     }
     // Fail-closed invariant after finish or any error.
-    let saved = list.len(out)
+    let saved = clone(out)
     assert(csv.feed(mut r, b"a,b\n", mut out) == Error(Finished))
     assert(csv.finish(mut r, mut out) == Error(Finished))
-    assert(list.len(out) == saved)
+    assert(out == saved)
     (take res, take out)
 }
 
@@ -1518,7 +1481,7 @@ fn check_csv_differential(raw: Bytes, d: csv.Dialect, caps: csv.Limits, mut rng:
     let _ = csv.detect(raw)
 
     let mut whole_r = csv.reader(d, caps)
-    let mut whole_out: List[csv.Row] = list.new()
+    let mut whole_out: csv.Table = csv.table()
     let whole_res = match csv.feed(mut whole_r, raw, mut whole_out) {
         Ok(()) => csv.finish(mut whole_r, mut whole_out),
         Error(e) => Error(e),
@@ -1530,43 +1493,33 @@ fn check_csv_differential(raw: Bytes, d: csv.Dialect, caps: csv.Limits, mut rng:
     assert(whole_res == rand_res && whole_res == byte_res)
     assert(whole_out == rand_out && whole_out == byte_out)
 
+    for row in 0u64 .. csv.row_count(whole_out) {
+        assert(row_matches_record(whole_out, row, raw, d))
+    }
     if result.is_ok(whole_res) {
-        // Verify cell spans against raw input and writer -> reader roundtrip.
         let mut rewritten = string.new()
         let mut w = csv.writer(d)
-        for row_idx in 0u64 .. list.len(whole_out) {
-            let row = whole_out[row_idx]
-            assert(row.row == row_idx + 1)
-            for col_idx in 0u64 .. list.len(row.cells) {
-                let cell = row.cells[col_idx]
-                assert(cell.row == row.row && cell.column == col_idx + 1)
-                let mut decoded = string.new()
-                result
-                    .unwrap(csv.field_text(
-                    raw,
-                    csv.Field(span: cell.span, quoted: cell.quoted),
-                    mut decoded,
-                ))
-                assert(decoded == cell.value)
-                csv.field(mut w, mut rewritten, cell.value)
+        for row in 0u64 .. csv.row_count(whole_out) {
+            for column in 0u64 .. csv.column_count(whole_out, row) {
+                csv.field(mut w, mut rewritten, csv.cell(whole_out, row, column))
             }
             csv.end(mut w, mut rewritten)
         }
         let back = result.unwrap(csv.rows(string.as_bytes(rewritten), d, csv.default_limits()))
-        assert(list.len(back) == list.len(whole_out))
-        for i in 0u64 .. list.len(whole_out) {
-            assert(list.len(back[i].cells) == list.len(whole_out[i].cells))
-            for j in 0u64 .. list.len(whole_out[i].cells) {
-                assert(back[i].cells[j].value == whole_out[i].cells[j].value)
+        assert(csv.row_count(back) == csv.row_count(whole_out))
+        for row in 0u64 .. csv.row_count(back) {
+            assert(csv.column_count(back, row) == csv.column_count(whole_out, row))
+            for column in 0u64 .. csv.column_count(back, row) {
+                assert(csv.cell(back, row, column) == csv.cell(whole_out, row, column))
             }
         }
     }
 }
 
 /// bug: Arbitrary or adversarial CSV inputs panic, desynchronize chunked vs whole-buffer
-/// streaming (`rows`/`feed`/`finish`), corrupt cumulative spans, or fail writer roundtrip.
+/// streaming (`rows`/`feed`/`finish`), give a row another offset, or fail writer roundtrip.
 /// oracle: 3-way differential parity (whole vs random chunks vs 1-byte chunks) across 350 raw
-/// PRNG inputs and 350 grammar-guided inputs, plus `field_text` span and writer roundtrip.
+/// PRNG inputs and 350 grammar-guided inputs, plus `record` with `field_text` at each row offset and writer roundtrip.
 @test
 fn fuzz_record_reader_detect_and_chunk_invariance() -> Result[(), ()] {
     let mut rng = std.rand.new(0xc5f00001u64, 0x51a7u64)
@@ -1667,14 +1620,14 @@ fn fuzz_random_tables_writer_roundtrip_and_limit_matrix() -> Result[(), ()] {
         let raw = string.as_bytes(encoded)
         holds(read_is(raw, d, table), "random table failed record roundtrip")?
         let parsed = result.unwrap(stream_rows_by_step(raw, d, csv.default_limits(), 5))
-        holds(list.len(parsed) == list.len(table), "random table row count mismatch")?
+        holds(csv.row_count(parsed) == list.len(table), "random table row count mismatch")?
         for r in 0u64 .. list.len(table) {
             holds(
-                list.len(parsed[r].cells) == list.len(table[r]),
+                csv.column_count(parsed, r) == list.len(table[r]),
                 "random table col count mismatch",
             )?
             for c in 0u64 .. list.len(table[r]) {
-                holds(parsed[r].cells[c].value == table[r][c], "random table cell value mismatch")?
+                holds(csv.cell(parsed, r, c) == table[r][c], "random table cell value mismatch")?
             }
         }
     }
@@ -1682,7 +1635,7 @@ fn fuzz_random_tables_writer_roundtrip_and_limit_matrix() -> Result[(), ()] {
     // Zero limits and bounded memory enforcement.
     let d = dialect(44, false)
     let zero_rows = csv.Limits(max_rows: 0, max_columns: 8, max_field_bytes: 8, max_total_bytes: 64)
-    holds(csv.rows(b"", d, zero_rows) == Ok(list.new()), "zero max_rows accepts empty input")?
+    holds(csv.rows(b"", d, zero_rows) == Ok(csv.table()), "zero max_rows accepts empty input")?
     holds(csv.rows(b"\n", d, zero_rows) == Error(RowLimit(0)), "zero max_rows rejects blank line")?
 
     let zero_cols = csv.Limits(max_rows: 8, max_columns: 0, max_field_bytes: 8, max_total_bytes: 64)
@@ -1709,7 +1662,7 @@ fn fuzz_random_tables_writer_roundtrip_and_limit_matrix() -> Result[(), ()] {
 
     let zero_total = csv.Limits(max_rows: 8, max_columns: 8, max_field_bytes: 8, max_total_bytes: 0)
     holds(
-        csv.rows(b"", d, zero_total) == Ok(list.new()),
+        csv.rows(b"", d, zero_total) == Ok(csv.table()),
         "zero max_total_bytes accepts empty input",
     )?
     holds(
@@ -1731,7 +1684,7 @@ fn fuzz_random_tables_writer_roundtrip_and_limit_matrix() -> Result[(), ()] {
     let Ok(Error(TotalBytesLimit(64))) = (
         bound bytes (4096) {
             let mut r = csv.reader(d, small_total)
-            let mut out: List[csv.Row] = list.new()
+            let mut out = csv.table()
             csv.feed(mut r, big_chunk, mut out)
         }
     ) else {
