@@ -300,6 +300,23 @@ fn push_literal_encoded(mut out: Bytes, chunk: Bytes, form: u64) {
     list.append(mut out, chunk)
 }
 
+fn push_copy(mut out: Bytes, size: u64, offset: u64, kind: u64) {
+    let short = if kind == 1 {
+        (size - 4) << 2 | offset >> 8 << 5
+    } else {
+        (size - 1) << 2
+    }
+    list.push(mut out, int.narrow(kind | short))
+    let held = if kind == 3 {
+        4
+    } else {
+        kind
+    }
+    for i in 0u64 .. held {
+        list.push(mut out, int.truncate(offset >> (8 * i)))
+    }
+}
+
 @test
 pub fn fuzz_differential_and_roundtrip_oracle() -> Result[(), String] {
     let mut rng = std.rand.new(0x5a4ea9910001u64, 1)
@@ -367,21 +384,7 @@ pub fn fuzz_differential_and_roundtrip_oracle() -> Result[(), String] {
                 } else {
                     1 + std.rand.below(mut rng, 64)
                 }
-                if kind == 1 {
-                    let tag: u8 = int.narrow(1 | ((size - 4) << 2) | ((offset >> 8) << 5))
-                    list.push(mut ops, tag)
-                    list.push(mut ops, int.narrow(offset & 0xff))
-                } else if kind == 2 {
-                    list.push(mut ops, int.narrow(2 | ((size - 1) << 2)))
-                    list.push(mut ops, int.narrow(offset & 0xff))
-                    list.push(mut ops, int.narrow((offset >> 8) & 0xff))
-                } else {
-                    list.push(mut ops, int.narrow(3 | ((size - 1) << 2)))
-                    list.push(mut ops, int.narrow(offset & 0xff))
-                    list.push(mut ops, int.narrow((offset >> 8) & 0xff))
-                    list.push(mut ops, int.narrow((offset >> 16) & 0xff))
-                    list.push(mut ops, int.narrow((offset >> 24) & 0xff))
-                }
+                push_copy(mut ops, size, offset, kind)
                 for _ in 0u64 .. size {
                     let b = plain[list.len(plain) - offset]
                     list.push(mut plain, b)
@@ -643,6 +646,95 @@ pub fn encode_into_appends_and_matches_reference() -> Result[(), String] {
     }
     if snappy.max_encoded_len(0x100000000u64) != None {
         return Error("max_encoded_len did not reject >u32::MAX")
+    }
+    Ok(())
+}
+
+// Numbers of 8 bytes that take their high bytes from an earlier one, with every now and
+// then something else: a second literal, a near or a refused offset, a long run, or
+// copies that take more input than they give, so that the block catches up with it.
+@test
+pub fn numbers_that_share_their_high_bytes() -> Result[(), String] {
+    let mut rng = std.rand.new(0x6e756d62657273u64, 1)
+    for case_i in 0u64 .. 400 {
+        let odd = [0u64, 2u64, 12u64, 40u64][case_i % 4]
+        // Bytes that read as tags show when the block runs over what is still to come.
+        let late = case_i % 8 >= 4
+        let mask: u8 = if late {
+            13
+        } else {
+            255
+        }
+        let mut first: Bytes = list.new()
+        for _ in 0u64 .. 8 {
+            list.push(mut first, int.narrow(std.rand.below(mut rng, 256)) & mask)
+        }
+        let mut ops: Bytes = list.new()
+        push_literal_encoded(mut ops, first, 0)
+        let mut made = 8u64
+        for _ in 0u64 .. 24 + std.rand.below(mut rng, 160) {
+            let mut other = 0u64
+            let mut most = 4u64
+            if std.rand.below(mut rng, 100) < odd {
+                other = 1 + std.rand.below(mut rng, 9)
+                most = 7
+            }
+            let short = 1 + std.rand.below(mut rng, most)
+            let mut literal: Bytes = list.new()
+            for _ in 0u64 .. 8 {
+                list.push(mut literal, int.narrow(std.rand.below(mut rng, 256)) & mask)
+            }
+            push_literal_encoded(mut ops, list.slice(literal, 0, short), 0)
+            made += short
+            let back = 8 * (1 + std.rand.below(mut rng, order.min(made / 8, 300)))
+            let rest = 8 - short
+            if other == 1 {
+                push_literal_encoded(mut ops, list.slice(literal, short, 8), 0)
+                made += rest
+            } else if other == 2 {
+                let size = 1 + std.rand.below(mut rng, 64)
+                push_copy(mut ops, size, 1 + std.rand.below(mut rng, made), 2)
+                made += size
+            } else if other == 3 {
+                for _ in 0u64 .. std.rand.below(mut rng, 120) {
+                    push_copy(mut ops, 1, back, 3)
+                    made += 1
+                }
+            } else {
+                let offset = match other {
+                    0 => back,
+                    4 => std.rand.below(mut rng, 9),
+                    5 => made + int.saturating_sub(std.rand.below(mut rng, 40), 30),
+                    6 => made - short,
+                    7 => made,
+                    _ => 1 + std.rand.below(mut rng, made),
+                }
+                let kind = if offset < 2048 && rest >= 4 && std.rand.below(mut rng, 4) > 0 {
+                    1u64
+                } else {
+                    2
+                }
+                push_copy(mut ops, rest, offset, kind)
+                made += rest
+            }
+        }
+        if late {
+            for _ in 0u64 .. std.rand.below(mut rng, 250) {
+                push_copy(mut ops, 1, 8, 3)
+                made += 1
+            }
+        }
+        let mut block: Bytes = list.new()
+        push_varint(mut block, made)
+        list.append(mut block, ops)
+        check_append(block, made)?
+        for _ in 0u64 .. 4 {
+            let mut damaged = clone(block)
+            let at = std.rand.below(mut rng, list.len(damaged))
+            damaged[at] ^= int.narrow(1 + std.rand.below(mut rng, 255))
+            check_append(damaged, 1 << 16)?
+            check_append(list.slice(block, 0, at), made)?
+        }
     }
     Ok(())
 }

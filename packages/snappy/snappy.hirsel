@@ -334,7 +334,7 @@ pub fn decode_over(data: Bytes, max_output: u64, mut out: Bytes, start: u64) -> 
     // The input moves behind the room for the block, which then grows into the
     // part already read. Lanes may run over both ends.
     let input = start + order.max(int.saturating_sub(room + AHEAD + rest / 1024, rest), at)
-    lengthen(mut out, start, input + rest + LANES)
+    lengthen(mut out, start, input + rest + ROOM)
     list.copy_from_slice(mut out, input, list.slice(data, at, end))
     body(data, at, length, start, input, mut out)?
     Ok(start + length)
@@ -407,67 +407,111 @@ type Cursor {
     pos: u64,
 }
 
-// The most that one tag reads or writes, including the end of its last lane.
-const LANES: u64 = 64
+// How far from the block its input has to stay. Farther than one tag reaches with the
+// largest size that an entry of the tags can hold, so nothing below needs a check.
+const ROOM: u64 = 384
 
 // How far the input starts ahead of where the block would meet it.
-const AHEAD: u64 = 128
+const AHEAD: u64 = 448
 
 // Decodes the input at `first .. end` of `out` to `start` while the block stays
 // behind it. Ends before the first tag that is long, unusual or refused, which
-// the careful step reads again. Nobody can guess what the next tag is or how long,
-// so nothing here branches on that: with both in one list a literal and a copy
-// differ only in where they read. Each waits one turn, by when the bytes that it
-// reads have settled.
-fn wide(mut out: Bytes, tags: Tags, low: u64, first: u64, end: u64, start: u64) -> Cursor noalloc {
+// the careful step reads again.
+//
+// `pairs` says that most of the block is numbers of 8 bytes that share all but their
+// lowest few with an earlier one: a short literal and the copy of the rest. One word
+// of input holds both tags, and they give one word of the block.
+//
+// For any other tag nobody can guess what it is or how long, so nothing branches on
+// that: with both in one list a literal and a copy differ only in where they read.
+// Each waits one turn, by when the bytes that it reads have settled.
+fn wide(
+    mut out: Bytes,
+    tags: Tags,
+    low: u64,
+    first: u64,
+    end: u64,
+    start: u64,
+    pairs: bool,
+) -> Cursor noalloc {
     let mut pos = start
     let mut at = first
-    let floor: i64 = int.truncate(low)
-    if end + LANES > list.len(out) {
+    let held = list.len(out)
+    if end > held || held - end < ROOM {
         return Cursor(at: at, pos: pos)
     }
-    while at < end {
+    let last = held - 64
+    loop {
+        if pairs {
+            while pos + ROOM <= at && at < end {
+                let w: u64 = list.word_le(out, at)
+                let twice = int.wrapping_mul(w, 2)
+                let rest = w >> (int.wrapping_add(twice, 16) & 63)
+                let kind = rest & 3
+                if w & 0xf3 != 0 || kind == 0 {
+                    break
+                }
+                let short = (w >> 2 & 63) + 1
+                let entry = tags.sizes[rest & 0xff]
+                let word: u32 = int.truncate(rest >> 8)
+                let offset: u64 = int.widen((word & tags.masks[rest & 0xff]) | entry >> 8)
+                let wait: u64 = int.widen(entry & 0xff)
+                let source = int.wrapping_sub(pos, offset)
+                if short + wait != 8 || offset < 8 || source < low || source > last {
+                    break
+                }
+                let fresh = w >> 8
+                let old: u64 = list.word_le(out, source)
+                let kept = (old ^ fresh) & (int.U64_MAX << (int.wrapping_add(twice, 8) & 63))
+                list.set_word_le(mut out, pos, kept ^ fresh)
+                pos += 8
+                at = int.wrapping_add(at, int.wrapping_add(short + 2, kind))
+            }
+        }
         let mut source = low
         let mut wait = 0u64
-        let mut tag: u64 = int.widen(out[at])
         loop {
-            let to = int.wrapping_add(pos, wait)
-            if int.wrapping_add(to, LANES) > at {
+            if pos + ROOM > at || at >= end || source > last {
                 break
             }
             let a: Simd[u8, 32] = list.lanes(out, source)
-            let b: Simd[u8, 32] = list.lanes(out, int.wrapping_add(source, 32))
-            list.set_lanes(mut out, int.wrapping_add(pos, 32), b)
+            let b: Simd[u8, 32] = list.lanes(out, source + 32)
+            list.set_lanes(mut out, pos + 32, b)
             list.set_lanes(mut out, pos, a)
-            pos = to
+            pos += wait
+            wait = 0
+            source = low
             // The next tag waits for this one, so its place takes the fewest steps.
-            let kind = tag & 3
+            let tag: u64 = int.widen(out[at])
+            let next = int.wrapping_add(at, 1)
+            let entry = tags.sizes[tag]
+            let word: u32 = int.widen(list.word_le::[u16](out, next))
+            let offset: u64 = int.widen((word & tags.masks[tag]) | entry >> 8)
+            let length: u64 = int.widen(entry & 0xff)
+            if length > offset {
+                break
+            }
+            let mut from = int.wrapping_sub(pos, offset)
             let literal = int.wrapping_add(at, int.wrapping_add(tag >> 2, 2))
-            let mut after = int.wrapping_add(at, int.wrapping_add(kind, 1))
-            if kind == 0 {
+            let mut after = int.wrapping_add(next, tag & 3)
+            if tag & 3 == 0 {
                 after = literal
             }
-            let next = int.wrapping_add(at, 1)
-            let word: u32 = int.widen(list.word_le::[u16](out, next))
-            let entry = tags.sizes[tag]
-            let offset: u64 = int.widen((word & tags.masks[tag]) | entry >> 8)
-            source = int.wrapping_sub(pos, offset)
-            if kind == 0 {
-                source = next
+            if tag & 3 == 0 {
+                from = next
             }
-            wait = int.widen(entry & 0xff)
-            // Signed, as a copy from before the list wraps around.
-            let from: i64 = int.truncate(source)
-            if wait > offset || from < floor {
-                source = low
-                wait = 0
+            if from < low {
                 break
             }
+            source = from
+            wait = length
             at = after
-            if at >= end {
+            if pairs {
                 break
             }
-            tag = int.widen(out[at])
+        }
+        if source > last {
+            return Cursor(at: end + 1, pos: pos)
         }
         if wait > 0 {
             let a: Simd[u8, 32] = list.lanes(out, source)
@@ -475,11 +519,13 @@ fn wide(mut out: Bytes, tags: Tags, low: u64, first: u64, end: u64, start: u64) 
             list.set_lanes(mut out, pos, a)
             list.set_lanes(mut out, pos + 32, b)
             pos += wait
+            continue
         }
-        if at >= end || pos + LANES > at {
+        if at >= end || pos + ROOM > at {
             break
         }
         // The copy repeats bytes that it writes itself, or is refused.
+        let tag: u64 = int.widen(out[at])
         let entry = tags.sizes[tag]
         let word: u32 = list.word_le(out, at)
         let offset: u64 = int.widen((word >> 8 & tags.masks[tag]) | entry >> 8)
@@ -505,6 +551,26 @@ fn wide(mut out: Bytes, tags: Tags, low: u64, first: u64, end: u64, start: u64) 
     Cursor(at: at, pos: pos)
 }
 
+// Whether at least 2 in 5 of the first tags are literals of up to 4 bytes.
+fn paired(b: Bytes, first: u64, end: u64) -> bool noalloc {
+    let mut at = first
+    let mut tags = 0u64
+    let mut short = 0u64
+    while tags < 64 && at < end {
+        let tag: u64 = int.widen(b[at])
+        if tag & 0xf3 == 0 {
+            short += 1
+        }
+        at += if tag & 3 == 0 {
+            (tag >> 2) + 2
+        } else {
+            (tag & 3) + 1
+        }
+        tags += 1
+    }
+    short * 5 >= tags * 2
+}
+
 // `data` is also at `input` in `out`, from `first` on.
 fn body(
     data: Bytes,
@@ -520,9 +586,10 @@ fn body(
     let moved = input - first
     let mut ahead = true
     let tags = TAGS
+    let pairs = paired(data, first, end)
     while at < end {
         if ahead {
-            let far = wide(mut out, tags, start, at + moved, end + moved, pos)
+            let far = wide(mut out, tags, start, at + moved, end + moved, pos, pairs)
             if far.at > end + moved || far.pos - start > length {
                 // Refused: the careful step alone finds the tag that did it.
                 ahead = false
