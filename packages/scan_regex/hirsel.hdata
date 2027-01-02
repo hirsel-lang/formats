@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/scan_regex",
     version: "1.0.0",
-    min_hirsel: "0.6.0",
+    min_hirsel: "0.7.0",
     description: Some("Bounded regular expression search over records and files."),
     topics: Some(["regex", "files", "streaming"]),
     charge: ChargeV1,
@@ -15,13 +15,8 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/regex",
                 major: 2,
-                root: "sha256:00ffb1dabf4b50c773fa0e890c31533a62f9cc6f787af9a8380f7970ab7e62f6",
-                locator: Git(
-                    url: "https://github.com/hirsel-lang/regex",
-                    rev: "90b56d07f7fb57c0f7a9b3c8925259a22913f096",
-                    reference: None,
-                    dir: None,
-                ),
+                root: "sha256:0fc551d1183ae7d211ad79b30e1c5ef6578b9954a06e8d869dc457d27d3b89aa",
+                locator: Registry("https://pkg.hirsel.ai"),
                 authority: [],
             ),
         ),
